@@ -6,14 +6,22 @@ import { dataErrorMessage } from '../../../../data/errors';
 import { Alert, Dialog, Drawer } from '../../../../design/feedback';
 import { Button, Input, NativeSelect, Surface, cn } from '../../../../design/primitives';
 import { formatMillisecondTimecode } from '../../../../design/timeline/timeScale';
+import { CS2_TICK_RATE } from '../../../../domain/match/matchTime';
 import { mediaAssetEditDuration } from '../../../../domain/editing/mediaDrag';
 import { ProjectExecutionCard } from '../../../../domain/editing/ProjectExecutionCard';
 import { resolveSourceMediaFit, type SourceMediaFitMode } from '../../../../domain/editing/sourceMediaEditing';
-import type { PendingExportChain, Project, ProjectDeliveryGate, TimelineClip } from '../../../../shared/desktop/dto';
+import type { CaptureIntent, PendingExportChain, Project, ProjectDeliveryGate, TimelineClip } from '../../../../shared/desktop/dto';
 import type { ActivityItem } from '../../../../shared/desktop/viewModels';
 import { RouteLink } from '../../../shared/navigation/RouteLink';
-import { recordingEstimate } from '../recordingEstimate';
 import type { ExternalConfirmation, PendingFitEdit, ProjectExportDraft } from './workspaceHelpers';
+
+function recordingWallMinutes(intents: readonly CaptureIntent[]): number {
+  const recordedSeconds = intents.reduce(
+    (total, intent) => total + (intent.end_tick - intent.start_tick) / CS2_TICK_RATE + intent.pre_roll_seconds + intent.post_roll_seconds,
+    0,
+  );
+  return Math.max(1, Math.ceil((60 + recordedSeconds + intents.length * 20) / 60));
+}
 
 export interface ProjectWorkspaceDialogsProps {
   readonly current: Project;
@@ -141,11 +149,10 @@ export function ProjectWorkspaceDialogs({
       });
   const mutationErrorDetail = dataErrorMessage(visibleMutationError);
   const queryErrorDetail = dataErrorMessage(visibleQueryError);
-  const exportRecordEstimate = exportRecordClips === null
-    ? null
-    : recordingEstimate(exportRecordClips.flatMap((clip) => clip.capture_intent ?? []));
   const exportRecordCount = exportRecordClips?.length ?? 0;
-  const exportRecordMinutes = exportRecordEstimate?.wallMinutes ?? 0;
+  const exportRecordMinutes = exportRecordClips === null
+    ? 0
+    : recordingWallMinutes(exportRecordClips.flatMap((clip) => clip.capture_intent ?? []));
   const exportBlockedReason = exportRecordClips === null
     ? (currentDeliveryGate?.ready !== true ? t`时间线仍有未就绪素材` : undefined)
     : exportDisabledReason;

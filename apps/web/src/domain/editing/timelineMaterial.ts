@@ -2,7 +2,6 @@ import type { TimelineClipMaterial, TimelinePlacement } from '../../shared/deskt
 
 export type TimelineWaveformLocator =
   | { readonly kind: 'asset'; readonly id: string }
-  | { readonly kind: 'take'; readonly id: string }
   | null;
 
 export interface TimelineMaterialView {
@@ -32,7 +31,7 @@ export function resolveTimelineMaterial(
     return {
       streamAssetId: material.asset_id,
       nestedProjectId: null,
-      waveform: { kind: 'take', id: material.take_id },
+      waveform: { kind: 'asset', id: material.asset_id },
       state: mediaCoversPlacement(material.media_duration_seconds, placement) ? 'recorded' : 'stale',
     };
   }

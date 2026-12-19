@@ -87,10 +87,10 @@ describe('unified project workspace — delivery and export', () => {
     expect(document.getElementById(exportButton.getAttribute('aria-describedby')!)?.textContent).toContain('时间线还没有片段');
   });
   it('shows the recording preflight reason instead of a generic workspace failure', async () => {
-    const createProjectRecordingPlan = vi.fn(() => Promise.reject(new Error(
+    const startProjectRecording = vi.fn(() => Promise.reject(new Error(
       'external dependency is unavailable: this shot needs at least four spatial replay samples for camera movement',
     )));
-    renderWorkspace({ project: RECORDABLE_PROJECT, createProjectRecordingPlan });
+    renderWorkspace({ project: RECORDABLE_PROJECT, startProjectRecording });
 
     fireEvent.click(await screen.findByRole('button', { name: '导出成片' }));
     fireEvent.click(screen.getByRole('button', { name: '录制并导出' }));
@@ -104,8 +104,7 @@ describe('unified project workspace — delivery and export', () => {
   it('refreshes the Project Head and media library when a recording reaches a terminal state', async () => {
     const getProject = vi.fn(() => Promise.resolve(RECORDABLE_PROJECT));
     const listMediaAssets = vi.fn(() => Promise.resolve({ items: [] }));
-    const createProjectRecordingPlan = vi.fn(() => Promise.resolve({ plan_id: 'plan-a' }));
-    const executeRecordingPlan = vi.fn(() => Promise.resolve({ job_id: 'job-a', status: 'running' }));
+    const startProjectRecording = vi.fn(() => Promise.resolve({ job_id: 'job-a', status: 'running' }));
     const getActivity = vi.fn(() => Promise.resolve({
       id: 'recording:job-a',
       kind: 'recording',
@@ -131,8 +130,7 @@ describe('unified project workspace — delivery and export', () => {
       getProject,
       getActivity,
       listMediaAssets,
-      createProjectRecordingPlan,
-      executeRecordingPlan,
+      startProjectRecording,
     });
 
     fireEvent.click(await screen.findByRole('button', { name: '导出成片' }));
@@ -166,7 +164,7 @@ describe('unified project workspace — delivery and export', () => {
         available_actions: [],
       };
     });
-    const executeRecordingPlan = vi.fn(() => Promise.resolve({ job_id: 'job-a', status: 'running' }));
+    const startProjectRecording = vi.fn(() => Promise.resolve({ job_id: 'job-a', status: 'running' }));
     renderWorkspace({
       project: before, getProject, getProjectDeliveryGate, getActivity, listMediaAssets, exportProject,
       groups: [{
@@ -175,12 +173,13 @@ describe('unified project workspace — delivery and export', () => {
         operations: [], inverse_operations: [], reverts_change_group_id: null,
         created_at: before.created_at, completed_at: after.updated_at,
       }],
-      createProjectRecordingPlan: vi.fn(() => Promise.resolve({ plan_id: 'plan-a' })),
-      executeRecordingPlan,
+      startProjectRecording,
     });
     fireEvent.click(await screen.findByRole('button', { name: '导出成片' }));
     fireEvent.click(screen.getByRole('button', { name: '录制并导出' }));
-    await waitFor(() => expect(executeRecordingPlan).toHaveBeenCalledWith(PROJECT.id, 'plan-a', {
+    await waitFor(() => expect(startProjectRecording).toHaveBeenCalledWith(PROJECT.id, {
+      expected_revision: 3,
+      clip_ids: deliveryGateFor(before).blockers.map((blocker) => blocker.clip_id),
       auto_export: { expected_revision: 3, encoder: 'auto', quality: 80 },
     }));
     await waitFor(() => expect(getProject.mock.calls.length).toBeGreaterThanOrEqual(3));

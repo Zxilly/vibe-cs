@@ -9,9 +9,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  capabilityReason,
   ECONOMY_SIDES,
-  economyPurchaseTotal,
   economyRows,
   economySide,
   UTILITY_ITEM_LABEL,
@@ -184,29 +182,8 @@ describe('the economy rows', () => {
     expect([...ECONOMY_SIDES]).toEqual(['CT', 'T']);
   });
 
-  it('totals every decoded purchase, attributed or not', () => {
-    expect(economyPurchaseTotal(rows)).toBe(63);
-  });
-
   it('is empty when the insight block has no economy', () => {
     expect(economyRows(BARE_ANALYSIS.insights, ANALYSIS.rounds)).toEqual([]);
     expect(economyRows(undefined, ANALYSIS.rounds)).toEqual([]);
-  });
-});
-
-describe('the capability reason', () => {
-  it('is null while the capability is available', () => {
-    expect(capabilityReason(INSIGHTS.availability.matchups)).toBeNull();
-  });
-
-  it('is the service’s own sentence once it is not', () => {
-    expect(capabilityReason(BARE_ANALYSIS.insights?.availability.utility_events)).toBe(
-      'no grenade lifecycle events were decoded',
-    );
-  });
-
-  it('is null rather than an empty line when the service sent no reason', () => {
-    expect(capabilityReason({ available: false, reason: '  ' })).toBeNull();
-    expect(capabilityReason(undefined)).toBeNull();
   });
 });

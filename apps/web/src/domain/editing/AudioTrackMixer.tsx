@@ -25,14 +25,13 @@ function automationModeLabel(mode: MixerAutomationMode): string {
   }
 }
 
-export function AudioTrackMixer({ tracks, storyTrackId, timelineTimeSeconds, durationSeconds, fps, playing, readOnly, showHeader = true, onReplaceTrack }: {
+export function AudioTrackMixer({ tracks, storyTrackId, timelineTimeSeconds, durationSeconds, fps, playing, showHeader = true, onReplaceTrack }: {
   readonly tracks: readonly TimelineTrack[];
   readonly storyTrackId: string;
   readonly timelineTimeSeconds: number;
   readonly durationSeconds: number;
   readonly fps: number;
   readonly playing: boolean;
-  readonly readOnly: boolean;
   /** Off when the Dock already names the panel in its tab. */
   readonly showHeader?: boolean;
   readonly onReplaceTrack: (track: TimelineTrack) => void;
@@ -51,7 +50,6 @@ export function AudioTrackMixer({ tracks, storyTrackId, timelineTimeSeconds, dur
             durationSeconds={durationSeconds}
             fps={fps}
             playing={playing}
-            readOnly={readOnly}
             mode={modes[track.id] ?? (track.keyframes.length > 0 ? 'read' : 'off')}
             onModeChange={(mode) => setModes((current) => ({ ...current, [track.id]: mode }))}
             onReplaceTrack={onReplaceTrack}
@@ -62,13 +60,12 @@ export function AudioTrackMixer({ tracks, storyTrackId, timelineTimeSeconds, dur
   );
 }
 
-function AudioMixerStrip({ track, timelineTimeSeconds, durationSeconds, fps, playing, readOnly, mode, onModeChange, onReplaceTrack }: {
+function AudioMixerStrip({ track, timelineTimeSeconds, durationSeconds, fps, playing, mode, onModeChange, onReplaceTrack }: {
   readonly track: TimelineTrack;
   readonly timelineTimeSeconds: number;
   readonly durationSeconds: number;
   readonly fps: number;
   readonly playing: boolean;
-  readonly readOnly: boolean;
   readonly mode: MixerAutomationMode;
   readonly onModeChange: (mode: MixerAutomationMode) => void;
   readonly onReplaceTrack: (track: TimelineTrack) => void;
@@ -115,12 +112,10 @@ function AudioMixerStrip({ track, timelineTimeSeconds, durationSeconds, fps, pla
     if (pending === undefined) return;
     commitValue(property, pending);
   };
-  const stripReadOnly = readOnly || track.locked;
-  const stripDisabledReason = readOnly
-    ? t`Agent 正在编辑，完成后才能调整`
-    : track.locked
-      ? t`轨道已锁定，解锁后才能调整`
-      : undefined;
+  const stripReadOnly = track.locked;
+  const stripDisabledReason = track.locked
+    ? t`轨道已锁定，解锁后才能调整`
+    : undefined;
   const faderDisabledReason = stripDisabledReason
     ?? (mode === 'read'
       ? t`「读取」模式只回放自动化；切到「关」或「写入」后才能手动调整`

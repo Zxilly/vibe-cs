@@ -7,7 +7,23 @@ export const PROJECT_WORKSPACE_PANELS = [
   'project', 'program', 'source', 'tactical', 'timeline', 'inspector', 'agent', 'mixer',
 ] as const;
 export type ProjectWorkspacePanel = typeof PROJECT_WORKSPACE_PANELS[number];
-export type ProjectWorkspacePreset = 'editing' | 'compare' | 'agent';
+export type ProjectWorkspacePanelId = ProjectWorkspacePanel;
+export type ProjectWorkspacePreset = 'simple' | 'editing' | 'compare' | 'agent';
+export type ProjectEditingLens = 'quick' | 'multitrack';
+
+export const PROJECT_EDITING_LENS_KEY = 'vibe-cs:project-editing-lens';
+
+export function loadProjectEditingLens(storage: WorkspaceLayoutStorage | null): ProjectEditingLens {
+  try {
+    return storage?.getItem(PROJECT_EDITING_LENS_KEY) === 'multitrack' ? 'multitrack' : 'quick';
+  } catch {
+    return 'quick';
+  }
+}
+
+export function saveProjectEditingLens(storage: WorkspaceLayoutStorage | null, lens: ProjectEditingLens): boolean {
+  return writeRawStorage(storage, PROJECT_EDITING_LENS_KEY, lens);
+}
 
 export interface WorkspaceLayoutStorage {
   getItem(key: string): string | null;
@@ -40,12 +56,13 @@ function panelTab(panel: ProjectWorkspacePanel): IJsonTabNode {
 }
 
 export function createProjectWorkspaceLayout(preset: ProjectWorkspacePreset = 'editing'): IJsonModel {
+  const isAgentFirst = preset === 'agent' || preset === 'simple';
   const monitors: IJsonRowNode['children'] = [
     {
       type: 'tabset',
       id: 'project-group',
       weight: preset === 'editing' ? 21 : 22,
-      children: preset === 'agent' ? [panelTab('project')] : [panelTab('project'), panelTab('agent')],
+      children: isAgentFirst ? [panelTab('project')] : [panelTab('project'), panelTab('agent')],
     },
     ...(preset === 'compare'
       ? [{ type: 'tabset' as const, id: 'source-group', weight: 34, children: [panelTab('source')] }]
@@ -53,23 +70,26 @@ export function createProjectWorkspaceLayout(preset: ProjectWorkspacePreset = 'e
     {
       type: 'tabset',
       id: 'program-group',
-      weight: preset === 'compare' ? 44 : preset === 'agent' ? 50 : 57,
-      children: preset === 'compare'
-        ? [panelTab('program'), panelTab('tactical')]
-        : [panelTab('program'), panelTab('source'), panelTab('tactical')],
+      weight: preset === 'compare' ? 44 : isAgentFirst ? 50 : 57,
+      children: preset === 'simple'
+        ? [panelTab('program')]
+        : preset === 'compare'
+          ? [panelTab('program'), panelTab('tactical')]
+          : [panelTab('program'), panelTab('source'), panelTab('tactical')],
     },
     ...(preset === 'compare'
       ? []
       : [{
           type: 'tabset' as const,
           id: 'support-group',
-          weight: preset === 'agent' ? 28 : preset === 'editing' ? 22 : 24,
-          children: preset === 'agent'
+          weight: isAgentFirst ? 28 : preset === 'editing' ? 22 : 24,
+          children: isAgentFirst
             ? [panelTab('agent'), panelTab('inspector')]
             : [panelTab('inspector'), panelTab('mixer')],
         }]),
   ];
   const parked: IJsonTabNode[] = [
+    ...(preset === 'simple' ? [panelTab('source'), panelTab('tactical')] : []),
     ...(preset === 'compare' ? [panelTab('inspector')] : []),
     ...(preset === 'editing' ? [] : [panelTab('mixer')]),
   ];
@@ -283,14 +303,18 @@ export function projectWorkspaceSnapshot(model: Model): IJsonModel {
   return snapshot;
 }
 
-export function loadProjectWorkspaceLayout(projectId: string, storage: WorkspaceLayoutStorage | null): IJsonModel {
+export function loadProjectWorkspaceLayout(
+  projectId: string,
+  storage: WorkspaceLayoutStorage | null,
+  fallbackPreset: ProjectWorkspacePreset = 'editing',
+): IJsonModel {
   try {
     const serialized = storage?.getItem(projectWorkspaceLayoutKey(projectId));
-    if (!serialized || serialized.length > 100_000) return createProjectWorkspaceLayout();
+    if (!serialized || serialized.length > 100_000) return createProjectWorkspaceLayout(fallbackPreset);
     const parsed: unknown = JSON.parse(serialized);
-    return isCurrentProjectWorkspaceLayout(parsed) ? parsed : createProjectWorkspaceLayout();
+    return isCurrentProjectWorkspaceLayout(parsed) ? parsed : createProjectWorkspaceLayout(fallbackPreset);
   } catch {
-    return createProjectWorkspaceLayout();
+    return createProjectWorkspaceLayout(fallbackPreset);
   }
 }
 
@@ -324,16 +348,24 @@ export function saveSavedProjectWorkspaceLayouts(storage: WorkspaceLayoutStorage
   return writeStorage(storage, SAVED_LAYOUTS_KEY, layouts);
 }
 
-export function loadProjectWorkspaceChoice(projectId: string, storage: WorkspaceLayoutStorage | null): string {
-  try { return storage?.getItem(`vibe-cs:project-workspace-choice:${projectId}`) ?? 'editing'; } catch { return 'editing'; }
+export function loadProjectWorkspaceChoice(
+  projectId: string,
+  storage: WorkspaceLayoutStorage | null,
+  fallbackChoice: string = 'editing',
+): string {
+  try { return storage?.getItem(`vibe-cs:project-workspace-choice:${projectId}`) ?? fallbackChoice; } catch { return fallbackChoice; }
 }
 
 export function saveProjectWorkspaceChoice(projectId: string, storage: WorkspaceLayoutStorage | null, choice: string): boolean {
-  try { storage?.setItem(`vibe-cs:project-workspace-choice:${projectId}`, choice); return storage !== null; } catch { return false; }
+  return writeRawStorage(storage, `vibe-cs:project-workspace-choice:${projectId}`, choice);
 }
 
 function writeStorage(storage: WorkspaceLayoutStorage | null, key: string, value: unknown): boolean {
-  try { storage?.setItem(key, JSON.stringify(value)); return storage !== null; } catch { return false; }
+  return writeRawStorage(storage, key, JSON.stringify(value));
+}
+
+function writeRawStorage(storage: WorkspaceLayoutStorage | null, key: string, value: string): boolean {
+  try { storage?.setItem(key, value); return storage !== null; } catch { return false; }
 }
 
 export function browserWorkspaceStorage(): Storage | null {

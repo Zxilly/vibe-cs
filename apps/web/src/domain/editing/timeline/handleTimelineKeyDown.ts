@@ -87,7 +87,20 @@ export function handleTimelineKeyDown(
   event: ReactKeyboardEvent<HTMLElement>,
   ctx: TimelineKeyDownContext,
 ): void {
-  if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
+  if (event.target instanceof HTMLTextAreaElement) return;
+  if (event.target instanceof HTMLInputElement) {
+    if (event.target.type !== 'range') return;
+    if (
+      event.key === 'ArrowLeft' ||
+      event.key === 'ArrowRight' ||
+      event.key === 'ArrowUp' ||
+      event.key === 'ArrowDown' ||
+      event.key === 'Home' ||
+      event.key === 'End'
+    ) {
+      return;
+    }
+  }
   if (event.key === ' ' && event.target instanceof HTMLButtonElement) return;
   const key = event.key.toLowerCase();
   const hasMod = event.ctrlKey || event.metaKey;

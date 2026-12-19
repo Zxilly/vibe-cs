@@ -50,8 +50,19 @@ function CaptureIntentNumberField({
   );
 }
 
+const COMMON_FONT_FAMILIES = [
+  'Noto Sans SC',
+  'Microsoft YaHei',
+  'SimHei',
+  'Arial',
+  'Impact',
+  'Georgia',
+  'Roboto Mono',
+] as const;
+
 export function ClipCaptureAndTextSection({
   clip,
+  simpleMode = false,
   readOnly,
   readOnlyReason,
   cameraPreview,
@@ -59,6 +70,7 @@ export function ClipCaptureAndTextSection({
   commitNumber,
 }: {
   readonly clip: TimelineClip;
+  readonly simpleMode?: boolean | undefined;
   readonly readOnly: boolean;
   readonly readOnlyReason: string | undefined;
   readonly cameraPreview: ReactNode;
@@ -103,42 +115,88 @@ export function ClipCaptureAndTextSection({
             </div>
           )}
           {clip.capture_intent.camera_style === 'free' && <CameraFields editor={editor} />}
-          <ClipCaptureCameraFields clip={clip} intent={clip.capture_intent} readOnly={readOnly} commit={commit} />
-          <div className="mt-2 grid grid-cols-2 gap-2">
-            <CaptureIntentNumberField
-              label={t`开始 tick`}
-              value={clip.capture_intent.start_tick}
-              step={1}
-              readOnly={readOnly}
-              onCommit={(text) => {
-                const parsed = parseInspectorNumber(text);
-                if (parsed === null) return t`请输入数字`;
-                const nextStart = Math.max(0, Math.trunc(parsed));
-                if (clip.capture_intent !== null && nextStart >= clip.capture_intent.end_tick) {
-                  return t`开始 tick 须小于结束 tick`;
-                }
-                return commit(updateCaptureIntent(clip, { start_tick: nextStart }));
-              }}
-            />
-            <CaptureIntentNumberField
-              label={t`结束 tick`}
-              value={clip.capture_intent.end_tick}
-              step={1}
-              readOnly={readOnly}
-              onCommit={(text) => {
-                const parsed = parseInspectorNumber(text);
-                if (parsed === null) return t`请输入数字`;
-                const nextEnd = Math.max(0, Math.trunc(parsed));
-                if (clip.capture_intent !== null && nextEnd <= clip.capture_intent.start_tick) {
-                  return t`结束 tick 须大于开始 tick`;
-                }
-                return commit(updateCaptureIntent(clip, { end_tick: nextEnd }));
-              }}
-            />
-            <CaptureIntentNumberField label={t`前留白（秒）`} value={clip.capture_intent.pre_roll_seconds} step={0.1} readOnly={readOnly} onCommit={commitNumber((value) => updateCaptureIntent(clip, { pre_roll_seconds: Math.max(0, value) }))} />
-            <CaptureIntentNumberField label={t`后留白（秒）`} value={clip.capture_intent.post_roll_seconds} step={0.1} readOnly={readOnly} onCommit={commitNumber((value) => updateCaptureIntent(clip, { post_roll_seconds: Math.max(0, value) }))} />
-          </div>
-          {cameraPreview}
+          {simpleMode ? (
+            <details className="mt-2 border-t border-divider pt-2">
+              <summary className="cursor-pointer select-none text-xs font-medium text-neutral-600 hover:text-text">
+                <Trans>展开高级录制与视角参数</Trans>
+              </summary>
+              <ClipCaptureCameraFields clip={clip} intent={clip.capture_intent} readOnly={readOnly} commit={commit} />
+              <div className="mt-2 grid grid-cols-2 gap-2">
+                <CaptureIntentNumberField
+                  label={t`开始 tick`}
+                  value={clip.capture_intent.start_tick}
+                  step={1}
+                  readOnly={readOnly}
+                  onCommit={(text) => {
+                    const parsed = parseInspectorNumber(text);
+                    if (parsed === null) return t`请输入数字`;
+                    const nextStart = Math.max(0, Math.trunc(parsed));
+                    if (clip.capture_intent !== null && nextStart >= clip.capture_intent.end_tick) {
+                      return t`开始 tick 须小于结束 tick`;
+                    }
+                    return commit(updateCaptureIntent(clip, { start_tick: nextStart }));
+                  }}
+                />
+                <CaptureIntentNumberField
+                  label={t`结束 tick`}
+                  value={clip.capture_intent.end_tick}
+                  step={1}
+                  readOnly={readOnly}
+                  onCommit={(text) => {
+                    const parsed = parseInspectorNumber(text);
+                    if (parsed === null) return t`请输入数字`;
+                    const nextEnd = Math.max(0, Math.trunc(parsed));
+                    if (clip.capture_intent !== null && nextEnd <= clip.capture_intent.start_tick) {
+                      return t`结束 tick 须大于开始 tick`;
+                    }
+                    return commit(updateCaptureIntent(clip, { end_tick: nextEnd }));
+                  }}
+                />
+                <CaptureIntentNumberField label={t`前留白（秒）`} value={clip.capture_intent.pre_roll_seconds} step={0.1} readOnly={readOnly} onCommit={commitNumber((value) => updateCaptureIntent(clip, { pre_roll_seconds: Math.max(0, value) }))} />
+                <CaptureIntentNumberField label={t`后留白（秒）`} value={clip.capture_intent.post_roll_seconds} step={0.1} readOnly={readOnly} onCommit={commitNumber((value) => updateCaptureIntent(clip, { post_roll_seconds: Math.max(0, value) }))} />
+              </div>
+              {cameraPreview}
+            </details>
+          ) : (
+            <>
+              <ClipCaptureCameraFields clip={clip} intent={clip.capture_intent} readOnly={readOnly} commit={commit} />
+              <div className="mt-2 grid grid-cols-2 gap-2">
+                <CaptureIntentNumberField
+                  label={t`开始 tick`}
+                  value={clip.capture_intent.start_tick}
+                  step={1}
+                  readOnly={readOnly}
+                  onCommit={(text) => {
+                    const parsed = parseInspectorNumber(text);
+                    if (parsed === null) return t`请输入数字`;
+                    const nextStart = Math.max(0, Math.trunc(parsed));
+                    if (clip.capture_intent !== null && nextStart >= clip.capture_intent.end_tick) {
+                      return t`开始 tick 须小于结束 tick`;
+                    }
+                    return commit(updateCaptureIntent(clip, { start_tick: nextStart }));
+                  }}
+                />
+                <CaptureIntentNumberField
+                  label={t`结束 tick`}
+                  value={clip.capture_intent.end_tick}
+                  step={1}
+                  readOnly={readOnly}
+                  onCommit={(text) => {
+                    const parsed = parseInspectorNumber(text);
+                    if (parsed === null) return t`请输入数字`;
+                    const nextEnd = Math.max(0, Math.trunc(parsed));
+                    if (clip.capture_intent !== null && nextEnd <= clip.capture_intent.start_tick) {
+                      return t`结束 tick 须大于开始 tick`;
+                    }
+                    return commit(updateCaptureIntent(clip, { end_tick: nextEnd }));
+                  }}
+                />
+                <CaptureIntentNumberField label={t`前留白（秒）`} value={clip.capture_intent.pre_roll_seconds} step={0.1} readOnly={readOnly} onCommit={commitNumber((value) => updateCaptureIntent(clip, { pre_roll_seconds: Math.max(0, value) }))} />
+                <CaptureIntentNumberField label={t`后留白（秒）`} value={clip.capture_intent.post_roll_seconds} step={0.1} readOnly={readOnly} onCommit={commitNumber((value) => updateCaptureIntent(clip, { post_roll_seconds: Math.max(0, value) }))} />
+              </div>
+              {cameraPreview}
+            </>
+          )}
           {clip.material.kind === 'planned' ? null : (
             <Button
               className="mt-2 w-full"
@@ -177,13 +235,30 @@ export function ClipCaptureAndTextSection({
           <div className="mt-2 grid grid-cols-2 gap-2">
             <label className="flex flex-col gap-1 text-xs">
               <Trans>字体</Trans>
-              <CommitInput
-                ground="bg"
-                aria-label={t`字体`}
-                disabled={readOnly}
-                value={textStyle.font_family}
-                onCommit={(text) => text.trim() === '' ? t`字体不能为空` : commit({ ...clip, text: { ...textStyle, font_family: text.trim() } })}
-              />
+              {simpleMode ? (
+                <NativeSelect
+                  size="sm"
+                  aria-label={t`字体`}
+                  disabled={readOnly}
+                  value={textStyle.font_family}
+                  onChange={(event) => commit({ ...clip, text: { ...textStyle, font_family: event.currentTarget.value } })}
+                >
+                  {!COMMON_FONT_FAMILIES.includes(textStyle.font_family as (typeof COMMON_FONT_FAMILIES)[number]) ? (
+                    <option value={textStyle.font_family}>{textStyle.font_family}</option>
+                  ) : null}
+                  {COMMON_FONT_FAMILIES.map((family) => (
+                    <option key={family} value={family}>{family}</option>
+                  ))}
+                </NativeSelect>
+              ) : (
+                <CommitInput
+                  ground="bg"
+                  aria-label={t`字体`}
+                  disabled={readOnly}
+                  value={textStyle.font_family}
+                  onCommit={(text) => text.trim() === '' ? t`字体不能为空` : commit({ ...clip, text: { ...textStyle, font_family: text.trim() } })}
+                />
+              )}
             </label>
             <label className="flex flex-col gap-1 text-xs">
               <Trans>字号</Trans>

@@ -20,7 +20,8 @@ const TRACK_SWITCH_CLASS = 'size-5 flex-none rounded-sm text-neutral-500 hover:n
 const TRACK_SWITCH_IDLE_CLASS = 'opacity-0 transition-opacity group-hover/track-head:opacity-100 group-focus-within/track-head:opacity-100 focus-visible:opacity-100 disabled:opacity-0 group-hover/track-head:disabled:opacity-45 group-focus-within/track-head:disabled:opacity-45';
 const TRACK_SWITCH_ENGAGED_CLASS = 'bg-accent-100 text-accent-700 hover:not-disabled:bg-accent-100 hover:not-disabled:text-accent-700';
 
-export function TimelineTrackHead({ icon, targetLabel = '', label, controls, track, readOnly = true, removable = false, renamable = false, canMoveUp = false, canMoveDown = false, targeted = false, syncLocked = false, syncLockVisible = true, collapsed = false, showAutomationControls = false, timelineTimeSeconds = 0, fps = 60, automationProperty = 'volume', onReplaceTrack, onRemoveTrack, onMoveTrack, onTargetTrack, onToggleSyncLock, onToggleCollapse, onAutomationPropertyChange }: {
+export function TimelineTrackHead({ simpleMode = false, icon, targetLabel = '', label, controls, track, readOnly = true, removable = false, renamable = false, canMoveUp = false, canMoveDown = false, targeted = false, syncLocked = false, syncLockVisible = true, collapsed = false, showAutomationControls = false, timelineTimeSeconds = 0, fps = 60, automationProperty = 'volume', onReplaceTrack, onRemoveTrack, onMoveTrack, onTargetTrack, onToggleSyncLock, onToggleCollapse, onAutomationPropertyChange }: {
+  readonly simpleMode?: boolean | undefined;
   readonly icon: ReactNode;
   readonly targetLabel?: string | undefined;
   readonly label: string;
@@ -78,7 +79,7 @@ export function TimelineTrackHead({ icon, targetLabel = '', label, controls, tra
           {collapsed ? <ChevronRight className="size-3.5" aria-hidden="true" /> : <ChevronDown className="size-3.5" aria-hidden="true" />}
         </Button>
       )}
-      {controls === 'none' ? (
+      {controls === 'none' || simpleMode ? (
         <span className="flex h-5 min-w-6 flex-none items-center justify-center text-neutral-500">{icon}</span>
       ) : (
         <Button

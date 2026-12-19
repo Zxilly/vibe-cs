@@ -9,7 +9,6 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { MATCH_ROSTER_SIZE, OVERTIME_ROUNDS } from '../../../../domain/densityFixtures';
 import { renderMarkup } from '../../../../test/render';
 import { markupAt } from '../test/renderWorkspace';
 import type { MatchVideoAction } from '../viewContract';
@@ -157,12 +156,12 @@ describe('one player’s detail', () => {
 });
 
 describe('density — the real volumes of `domain/densityFixtures`', () => {
-  const analysis = densityAnalysis(OVERTIME_ROUNDS, 4);
+  const analysis = densityAnalysis(30, 4);
   const rows = scoreboardRows(analysis);
 
   it('is one row per roster member and no more', () => {
-    expect(rows).toHaveLength(MATCH_ROSTER_SIZE);
-    expect(scoreboard({ rows }).match(/data-row-id="/gu)).toHaveLength(MATCH_ROSTER_SIZE);
+    expect(rows).toHaveLength(10);
+    expect(scoreboard({ rows }).match(/data-row-id="/gu)).toHaveLength(10);
   });
 
   it('keeps the weapon panel to its stated limit plus 其他, over 30 rounds', () => {

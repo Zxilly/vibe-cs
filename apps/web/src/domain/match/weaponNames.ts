@@ -73,21 +73,7 @@ function canonicalWeaponId(value: string): string {
   return id.startsWith('knife') || id === 'bayonet' ? 'knife' : id;
 }
 
-const WEAPON_ID_BY_NAME: ReadonlyMap<string, string> = new Map(
-  Object.entries(WEAPON_NAME).map(([id, name]) => [name.toLowerCase(), id]),
-);
-
 /** 「AK-47」 for `ak47`; an unknown id comes back as it was written. */
 export function formatWeaponName(weapon: string): string {
   return WEAPON_NAME[canonicalWeaponId(weapon)] ?? weapon;
-}
-
-/**
- * The id the index filters on, from either spelling. 「AK-47」, 「ak-47」 and
- * `ak47` all become `ak47`; text that is neither a known name nor a known id is
- * passed on as typed, lower-cased the way the index keys it.
- */
-export function weaponSearchId(text: string): string {
-  const trimmed = text.trim();
-  return WEAPON_ID_BY_NAME.get(trimmed.toLowerCase()) ?? canonicalWeaponId(trimmed);
 }

@@ -6,7 +6,6 @@ import {
   activeExportChain,
   deliveryForRange,
   exportChainsByRecordingJobId,
-  exportDraftFromChain,
   exportReadiness,
 } from './oneClickExport';
 
@@ -62,23 +61,5 @@ describe('one-click export', () => {
     const byJob = exportChainsByRecordingJobId([started, waiting]);
     expect(byJob.get('job-waiting')).toEqual(waiting);
     expect(byJob.get('job-done')).toEqual(started);
-  });
-
-  it('reconstructs export drafts from persisted chains', () => {
-    expect(exportDraftFromChain(chain({ encoder: 'auto', quality: 80 }))).toEqual({
-      encoder: 'auto',
-      quality: 80,
-      sourceRange: 'sequence',
-    });
-    expect(exportDraftFromChain(chain({
-      encoder: 'libopenh264',
-      quality: 92,
-      range_start_seconds: 1,
-      range_end_seconds: 4,
-    }))).toEqual({
-      encoder: 'libopenh264',
-      quality: 92,
-      sourceRange: 'in_out',
-    });
   });
 });

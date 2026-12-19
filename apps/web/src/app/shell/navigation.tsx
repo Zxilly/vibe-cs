@@ -12,8 +12,6 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 
-import { UI_TERMINOLOGY } from '../../terminology';
-
 export type ShellNavItemId =
   | 'home'
   | 'library'
@@ -57,14 +55,14 @@ const EDIT_NAV_GROUPS: readonly ShellNavGroup[] = [
     id: 'production',
     label: msg`制作`,
     items: [
-      { id: 'projects', label: UI_TERMINOLOGY.project.current, icon: Clapperboard, to: '/projects' },
+      { id: 'projects', label: msg`作品`, icon: Clapperboard, to: '/projects' },
     ],
   },
   {
     id: 'delivery',
     label: msg`交付`,
     items: [
-      { id: 'outputs', label: UI_TERMINOLOGY.outputFile.current, icon: Archive, to: '/delivery?view=outputs' },
+      { id: 'outputs', label: msg`成品文件`, icon: Archive, to: '/delivery?view=outputs' },
     ],
   },
 ];
@@ -148,7 +146,6 @@ export function workspaceModeForPath(pathname: string, search = ''): WorkspaceMo
 const PREFIX_RULES: readonly (readonly [string, ShellNavItemId])[] = [
   ['/library', 'library'],
   ['/match', 'library'],
-  ['/history', 'library'],
   ['/players', 'players'],
   ['/projects', 'projects'],
   ['/settings', 'settings'],

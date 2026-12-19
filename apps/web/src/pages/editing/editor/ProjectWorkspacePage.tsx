@@ -7,11 +7,22 @@ import { useNativeShell } from '../../../data/nativeShell';
 import { activityIsActive } from '../../../data/tasks';
 import { toast } from '../../../design/feedback';
 import { Page, TitleBarPortal } from '../../../design/layout';
+import { useAgentStore } from '../../../domain/agent/agentStore';
+import {
+  deriveAgentCursorFromToolCall,
+  dispatchAgentUiCommand,
+  extractUiCommandFromToolCall,
+  subscribeAgentUiCommands,
+} from '../../../domain/agent/agentUiBridge';
 import { mediaAssetEditDuration } from '../../../domain/editing/mediaDrag';
-import { pendingDeliveryGroup } from '../../../domain/editing/projectAgentReview';
-import { projectHistoryCommands } from '../../../domain/editing/projectHistory';
+import { latestActiveAgentChangeGroup, projectHistoryCommands } from '../../../domain/editing/projectHistory';
 import type { ProjectWorkspaceDockHandle } from '../../../domain/editing/ProjectWorkspaceDock';
-import type { ProjectWorkspacePanel } from '../../../domain/editing/projectWorkspaceLayout';
+import {
+  browserWorkspaceStorage,
+  loadProjectEditingLens,
+  saveProjectEditingLens,
+  type ProjectWorkspacePanel,
+} from '../../../domain/editing/projectWorkspaceLayout';
 import { ProjectWorkspaceLayoutProvider } from '../../../domain/editing/ProjectWorkspaceManager';
 import { resolveSourceMediaFit } from '../../../domain/editing/sourceMediaEditing';
 import { clipIndexAtTimelineTime } from '../../../domain/editing/programMonitor/programMonitorHelpers';
@@ -68,9 +79,38 @@ export function ProjectWorkspacePage() {
     redo: () => undefined,
   });
   const showSourcePanel = useCallback(() => workspaceDock.current?.showPanel('source'), []);
-  const lens: EditingLens = 'multitrack';
+  const [lens, setLensState] = useState<EditingLens>(() => loadProjectEditingLens(browserWorkspaceStorage()));
+  const changeLens = useCallback((next: EditingLens) => {
+    setLensState(next);
+    saveProjectEditingLens(browserWorkspaceStorage(), next);
+    workspaceDock.current?.chooseLayout(next === 'quick' ? 'simple' : 'editing');
+  }, []);
 
-  const queries = useWorkspaceQueries({ canonicalId, agentSessionId });
+  const rawAgentCursor = useAgentStore((state) => state.agentCursor);
+  const followAgent = useAgentStore((state) => state.followAgent);
+  const toggleFollowAgent = useAgentStore((state) => state.toggleFollowAgent);
+  const setAgentCursor = useAgentStore((state) => state.setAgentCursor);
+  const projectAgentCursor = useMemo(
+    () => (rawAgentCursor !== null && (rawAgentCursor.projectId === null || rawAgentCursor.projectId === canonicalId)
+      ? rawAgentCursor
+      : null),
+    [canonicalId, rawAgentCursor],
+  );
+
+  const queries = useWorkspaceQueries({
+    canonicalId,
+    agentSessionId,
+    onAgentToolStarted: (call) => {
+      const cursor = deriveAgentCursorFromToolCall(canonicalId, call);
+      if (cursor !== null) setAgentCursor(cursor);
+    },
+    onAgentToolFinished: (call) => {
+      const cursor = deriveAgentCursorFromToolCall(canonicalId, call);
+      if (cursor !== null) setAgentCursor(cursor);
+      const command = extractUiCommandFromToolCall(call, agentSessionId);
+      if (command !== null) dispatchAgentUiCommand(command);
+    },
+  });
   const session = useWorkspaceSession({
     projectId,
     canonicalId,
@@ -86,6 +126,68 @@ export function ProjectWorkspacePage() {
   });
 
   const loadedDurationSeconds = queries.project.data?.document.duration_seconds;
+  const loadedDocument = queries.project.data?.document;
+
+  useEffect(() => {
+    if (!followAgent || projectAgentCursor === null || loadedDocument === undefined) return;
+    let targetTime = projectAgentCursor.timeSeconds;
+    if (targetTime === null && projectAgentCursor.clipId !== null) {
+      for (const track of loadedDocument.tracks) {
+        const found = track.clips.find((clip) => clip.id === projectAgentCursor.clipId);
+        if (found !== undefined) {
+          targetTime = found.placement.start;
+          break;
+        }
+      }
+    }
+    if (targetTime === null) return;
+    const clamped = Math.min(loadedDocument.duration_seconds, Math.max(0, targetTime));
+    session.setPlaying(false);
+    session.setTimelineTimeSeconds(clamped);
+    session.setSeekRevision((revision) => revision + 1);
+  // oxlint-disable-next-line react-hooks/exhaustive-deps -- follows Agent Cursor position updates without mutating Human Selection
+  }, [followAgent, loadedDocument, projectAgentCursor]);
+
+  useEffect(() => subscribeAgentUiCommands((command) => {
+    if (command.action === 'set_timeline_view') {
+      if (command.projectId !== undefined && command.projectId !== canonicalId) return;
+      if (command.playheadSeconds !== undefined) {
+        const maxDur = loadedDurationSeconds ?? command.playheadSeconds;
+        session.setPlaying(false);
+        session.setTimelineTimeSeconds(Math.min(maxDur, Math.max(0, command.playheadSeconds)));
+        session.setSeekRevision((revision) => revision + 1);
+      }
+      if (command.rangeInSeconds !== undefined) session.setRangeInSeconds(command.rangeInSeconds);
+      if (command.rangeOutSeconds !== undefined) session.setRangeOutSeconds(command.rangeOutSeconds);
+      if (command.selectedClipIds !== undefined) session.setSelectedClipIds(command.selectedClipIds);
+      if (command.targetTrackIds !== undefined) {
+        session.setTargetTrackIds(new Set(command.targetTrackIds));
+        session.setTargetTrackId(command.targetTrackIds.at(-1) ?? null);
+      }
+      if (command.playing !== undefined) session.setPlaying(command.playing);
+      return;
+    }
+    if (command.action === 'set_workspace_layout') {
+      if (command.lens !== undefined) changeLens(command.lens);
+      if (command.layoutPreset !== undefined) workspaceDock.current?.chooseLayout(command.layoutPreset);
+      if (command.showPanels !== undefined) {
+        for (const panel of command.showPanels) workspaceDock.current?.showPanel(panel);
+      }
+      if (command.hidePanels !== undefined) {
+        for (const panel of command.hidePanels) workspaceDock.current?.hidePanel(panel);
+      }
+      return;
+    }
+    if (command.action === 'focus_agent_cursor') {
+      setAgentCursor({
+        projectId: command.projectId ?? canonicalId,
+        trackId: command.cursorTrackId ?? null,
+        clipId: command.cursorClipId ?? null,
+        timeSeconds: command.cursorTimeSeconds ?? null,
+        label: command.cursorLabel ?? t`Agent 正在定位时间线位置`,
+      });
+    }
+  }), [canonicalId, changeLens, loadedDurationSeconds, session, setAgentCursor]);
   const agentWorkspaceContext = useMemo(() => ({
     projectId: queries.project.data?.id ?? projectId,
     lens,
@@ -156,7 +258,6 @@ export function ProjectWorkspacePage() {
 
   const current = queries.project.data;
   const previewProject = projectWithPreviewClips(current, session.timelinePreviewClips);
-  const readOnly = queries.agentChat.streaming || (queries.lease.data !== null && queries.lease.data !== undefined);
   const selected = findClip(current, session.selectedClipId);
   const transportTimeSeconds = Math.min(current.document.duration_seconds, Math.max(0, session.timelineTimeSeconds));
   const exportRangeStart = session.rangeInSeconds === null || session.rangeOutSeconds === null
@@ -191,8 +292,16 @@ export function ProjectWorkspacePage() {
     previewProject.document.fps,
   );
   const transportClip = transportClipIndex < 0 ? null : storyClips[transportClipIndex] ?? null;
-  const latestAgentChangeGroup = (queries.groups.data ?? []).find((group) => group.author.kind === 'agent') ?? null;
-  const pendingAgentReviewGroup = pendingDeliveryGroup(queries.groups.data ?? [], queries.agentSession.data ?? null);
+  const latestAgentChangeGroup = latestActiveAgentChangeGroup(queries.groups.data ?? []);
+  const hasProCrossLensChange = lens === 'quick'
+    && latestAgentChangeGroup !== null
+    && current.document.tracks.some((track) =>
+      track.keyframes.length > 0
+      || (track.id !== current.document.story_track_id && (track.kind === 'video' || track.kind === 'overlay') && track.clips.length > 0)
+      || track.clips.some((clip) =>
+        clip.keyframes.length > 0
+        || clip.speed_segments.length > 0
+        || clip.material.kind === 'sequence'));
   const historyCommands = projectHistoryCommands(queries.groups.data ?? []);
   const currentDeliveryGate = queries.deliveryGate.data?.revision === current.revision ? queries.deliveryGate.data : null;
   const deliveryGatePending = queries.deliveryGate.isPending || (queries.deliveryGate.error === null && currentDeliveryGate === null);
@@ -209,23 +318,21 @@ export function ProjectWorkspacePage() {
       ? { start: exportRangeStart, end: exportRangeEnd } : null);
   const readiness = exportReadiness(exportGate, recordableClipIds);
   const recordingActive = queries.externalExecutions.some((item) => item.kind === 'recording' && activityIsActive(item));
-  const exportDisabledReason = readOnly
-    ? t`Agent 正在编辑，完成后再导出`
-    : deliveryGatePending
-      ? t`正在检查交付状态`
-      : queries.exportProject.isPending
-        ? t`正在开始导出`
-        : currentDeliveryGate === null
-          ? t`没能检查交付状态`
-          : timelineEmpty
-            ? t`时间线还没有片段`
-            : oneClickExport.pending !== null
-              ? t`录制完成后会自动导出`
-              : readiness.kind === 'ready'
-                ? undefined
-                : readiness.kind === 'record_first'
-                  ? (recordingActive || queries.startRecording.isPending ? t`录制进行中，完成后再导出` : undefined)
-                  : t`${deliveryBlockers.length} 个素材未就绪，点「定位未就绪片段」在时间线上找到它们`;
+  const exportDisabledReason = deliveryGatePending
+    ? t`正在检查交付状态`
+    : queries.exportProject.isPending
+      ? t`正在开始导出`
+      : currentDeliveryGate === null
+        ? t`没能检查交付状态`
+        : timelineEmpty
+          ? t`时间线还没有片段`
+          : oneClickExport.pending !== null
+            ? t`录制完成后会自动导出`
+            : readiness.kind === 'ready'
+              ? undefined
+              : readiness.kind === 'record_first'
+                ? (recordingActive || queries.startRecording.isPending ? t`录制进行中，完成后再导出` : undefined)
+                : t`${deliveryBlockers.length} 个素材未就绪，点「定位未就绪片段」在时间线上找到它们`;
   /* Export blockers name clips the user has to find; one action selects
      them on the timeline and moves the playhead to the earliest one, so a
      disabled export never leaves the user hunting for red marks. */
@@ -242,7 +349,6 @@ export function ProjectWorkspacePage() {
     navigate,
     searchParams,
     setSearchParams,
-    readOnly,
     selected,
     transportTimeSeconds,
     exportRangeStart,
@@ -259,7 +365,7 @@ export function ProjectWorkspacePage() {
 
   // oxlint-disable-next-line react/refs -- latest-value ref read only by the global keydown listener
   shortcutStateRef.current = {
-    readOnly: readOnly || queries.apply.isPending || queries.revertChange.isPending,
+    readOnly: queries.apply.isPending || queries.revertChange.isPending,
     canUndo: historyCommands.undo !== null,
     canRedo: historyCommands.redo !== null,
     canDelete: actions.canDeleteSelectedClips,
@@ -291,7 +397,11 @@ export function ProjectWorkspacePage() {
   };
 
   return (
-    <ProjectWorkspaceLayoutProvider key={current.id} projectId={current.id}>
+    <ProjectWorkspaceLayoutProvider
+      key={current.id}
+      projectId={current.id}
+      defaultPreset={lens === 'quick' ? 'simple' : 'editing'}
+    >
       <Page
         className="review-workbench"
         scroll={false}
@@ -299,7 +409,9 @@ export function ProjectWorkspacePage() {
         <TitleBarPortal>
           <ProjectWorkspaceHeader
             current={current}
-            readOnly={readOnly}
+            lens={lens}
+            onChangeLens={changeLens}
+            agentStreaming={queries.agentChat.streaming}
             deliveryGatePending={deliveryGatePending}
             deliveryGateError={queries.deliveryGate.error}
             currentDeliveryGate={currentDeliveryGate}
@@ -308,7 +420,6 @@ export function ProjectWorkspacePage() {
             deliveryBlockers={deliveryBlockers}
             exportReadiness={readiness.kind}
             exportDisabledReason={exportDisabledReason}
-            pendingAgentReviewGroup={pendingAgentReviewGroup}
             activeExecutions={activeExecutions}
             pendingExportChain={oneClickExport.pending}
             panelLabels={panelLabels}
@@ -322,14 +433,12 @@ export function ProjectWorkspacePage() {
             onOpenOutputs={() => void navigate(`/delivery?project=${encodeURIComponent(current.id)}`)}
             onImportInterchange={() => importTimelineInterchangeFile({
               nativeShell,
-              readOnly,
               current,
               assets: queries.mediaAssets.data?.items ?? [],
               mutate: actions.mutate,
             })}
             onExportInterchange={(format) => exportTimelineInterchangeFile({
               nativeShell,
-              readOnly,
               current,
               assets: queries.mediaAssets.data?.items ?? [],
               format,
@@ -359,13 +468,30 @@ export function ProjectWorkspacePage() {
         <WorkspaceDockContent
           current={current}
           previewProject={previewProject}
+          lens={lens}
+          onChangeLens={changeLens}
           selected={selected}
           transportClip={transportClip}
           transportTimeSeconds={transportTimeSeconds}
           activePlaybackRange={activePlaybackRange}
-          readOnly={readOnly}
           currentDeliveryGate={currentDeliveryGate}
           deliveryGatePending={deliveryGatePending}
+          recordableClipIds={recordableClipIds}
+          onStartOneClickExport={({ clipIds, encoder, quality, range }) => oneClickExport.start({
+            projectId: current.id,
+            revision: current.revision,
+            clipIds,
+            draft: {
+              encoder: encoder === 'libopenh264' ? 'libopenh264' : 'auto',
+              quality,
+              sourceRange: range === null ? 'sequence' : 'in_out',
+            },
+            range,
+          })}
+          agentCursor={projectAgentCursor}
+          followAgent={followAgent}
+          onToggleFollowAgent={toggleFollowAgent}
+          crossLensChangeNotice={hasProCrossLensChange}
           latestAgentChangeGroup={latestAgentChangeGroup}
           historyCommands={historyCommands}
           queries={queries}

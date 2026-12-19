@@ -3,11 +3,13 @@ import { useMemo, type ReactNode } from 'react';
 
 import { Empty } from '../../../../design/data';
 import { Button } from '../../../../design/primitives';
+import type { AnalysisWorkspace } from '../../../../shared/desktop/viewModels';
 import type { MatchViewProps } from '../viewContract';
+import { openingEvidence } from './openingEvidence';
 import {
   capabilityGaps,
+  displayName,
   matchupInsight,
-  openingKillInsight,
   resolveCitations,
   utilityInsight,
   type CapabilityGap,
@@ -16,14 +18,38 @@ import {
 
 /* ── the insight cards ───────────────────────────────────────────────────── */
 
+export function openingLeader(analysis: AnalysisWorkspace | undefined) {
+  if (analysis === undefined) return null;
+  const evidence = openingEvidence(analysis.rounds, analysis.players);
+  if (!evidence.complete) return null;
+  let leaderId: string | null = null;
+  let leaderCount = 0;
+  for (const [id, tally] of evidence.tallies) {
+    if (tally.kills > leaderCount) {
+      leaderId = id;
+      leaderCount = tally.kills;
+    }
+  }
+  const firstDuel = leaderId === null ? undefined : evidence.duels.find((duel) => duel.killerId === leaderId);
+  if (leaderId === null || firstDuel === undefined) return null;
+  return {
+    leaderId,
+    leaderName: displayName(analysis, leaderId),
+    leaderCount,
+    roundsWithOpening: evidence.rounds,
+    round: firstDuel.round,
+    tick: firstDuel.tick,
+  };
+}
+
 export function InsightCards({
   analysis,
   updateContext,
 }: {
-  readonly analysis: Parameters<typeof openingKillInsight>[0];
+  readonly analysis: AnalysisWorkspace | undefined;
   readonly updateContext: MatchViewProps['updateContext'];
 }) {
-  const opening = useMemo(() => openingKillInsight(analysis), [analysis]);
+  const opening = useMemo(() => openingLeader(analysis), [analysis]);
   const matchup = useMemo(() => matchupInsight(analysis), [analysis]);
   const utility = useMemo(() => utilityInsight(analysis), [analysis]);
   const gaps = useMemo(() => capabilityGaps(analysis), [analysis]);

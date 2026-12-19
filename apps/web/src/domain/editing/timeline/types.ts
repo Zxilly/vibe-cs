@@ -9,6 +9,7 @@ import type {
   TimelineClipMaterializationState,
   TimelineTrack,
 } from '../../../shared/desktop/dto';
+import type { AgentCursorSummary } from '../agentPanel/types';
 import type { TimelineTimeDisplayMode } from '../../../design/timeline/timelineTimecode';
 import type { TimelineThumbnailMode } from '../timelineFilmstripGeometry';
 import type { TimelineGap } from '../timelineGaps';
@@ -46,6 +47,8 @@ export interface TimelineMediaDrop {
 
 export interface ProjectTimelineProps {
   readonly docked?: boolean;
+  readonly simpleMode?: boolean | undefined;
+  readonly agentCursor?: AgentCursorSummary | null | undefined;
   readonly project: ProjectTimelineProject;
   readonly evidence: ProjectTimelineEvidence;
   readonly selection: ProjectTimelineSelection;

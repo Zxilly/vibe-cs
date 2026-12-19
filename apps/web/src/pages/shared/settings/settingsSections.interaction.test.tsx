@@ -12,7 +12,6 @@
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
-import type { AppConfig } from '../../../shared/desktop/dto';
 import { AppSection } from './AppSection';
 import { FilesSection } from './FilesSection';
 import { GameSection } from './GameSection';
@@ -67,63 +66,12 @@ describe('应用', () => {
     expect(document.body.textContent).toContain('下次启动应用时生效');
   });
 
-  it('groups the current controls into two bounded settings panels', async () => {
+  it('groups the current controls into one bounded appearance settings panel', async () => {
     render(<AppSection />);
     await loaded('语言');
 
-    expect(document.querySelectorAll('[data-settings-block]')).toHaveLength(2);
-    expect(document.querySelectorAll('[data-settings-row]')).toHaveLength(3);
-  });
-
-  it('refuses a non-HTTPS update source at the field, not at the service', async () => {
-    const { written } = render(<AppSection />);
-    await loaded('更新源');
-
-    const input = screen.getByLabelText('更新源地址');
-    fireEvent.change(input, { target: { value: 'http://example.com/manifest.json' } });
-    fireEvent.blur(input);
-
-    expect(document.body.textContent).toContain('只接受 https://');
-    expect(written).toHaveLength(0);
-  });
-
-  it('accepts an HTTPS one', async () => {
-    const { written } = render(<AppSection />);
-    await loaded('更新源');
-
-    const input = screen.getByLabelText('更新源地址');
-    fireEvent.change(input, { target: { value: 'https://example.com/manifest.json' } });
-    fireEvent.blur(input);
-
-    await waitFor(() => expect(written).toHaveLength(1));
-    expect(written[0]?.update_manifest_url).toBe('https://example.com/manifest.json');
-  });
-
-  it('preserves a failed update-source draft and retries the same value with Enter', async () => {
-    const updateConfig = vi.fn()
-      .mockRejectedValueOnce(new Error('disk is full'))
-      .mockImplementation((config: AppConfig) => Promise.resolve(config));
-    render(<AppSection />, { updateConfig });
-    const input = await screen.findByLabelText<HTMLInputElement>('更新源地址');
-    fireEvent.change(input, { target: { value: 'https://example.com/manifest.json' } });
-    fireEvent.blur(input);
-
-    expect((await screen.findByRole('alert')).textContent).toContain('设置未能保存');
-    expect(input.value).toBe('https://example.com/manifest.json');
-    fireEvent.keyDown(input, { key: 'Enter' });
-    await waitFor(() => expect(updateConfig).toHaveBeenCalledTimes(2));
-    expect(updateConfig.mock.calls[1]?.[0]).toEqual({ ...CONFIG, update_manifest_url: 'https://example.com/manifest.json' });
-    expect((await screen.findByRole('status')).textContent).toContain('设置已保存');
-  });
-
-  it('rejects incomplete HTTPS URLs and associates the explanation with the field', async () => {
-    const { written } = render(<AppSection />);
-    const input = await screen.findByLabelText('更新源地址');
-    fireEvent.change(input, { target: { value: 'https://' } });
-    fireEvent.blur(input);
-    expect(written).toHaveLength(0);
-    expect(input.getAttribute('aria-describedby')).toBe('update-manifest-error');
-    expect(screen.getByRole('alert').textContent).toContain('完整地址');
+    expect(document.querySelectorAll('[data-settings-block]')).toHaveLength(1);
+    expect(document.querySelectorAll('[data-settings-row]')).toHaveLength(2);
   });
 });
 

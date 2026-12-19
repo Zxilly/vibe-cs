@@ -3,6 +3,7 @@ import type { RefObject } from 'react';
 
 import { toast } from '../../../../design/feedback';
 import { projectMediaAssetKind } from '../../../../domain/editing/mediaDrag';
+import type { AgentCursorSummary } from '../../../../domain/editing/ProjectAgentPanel';
 import { ProjectTimeline } from '../../../../domain/editing/ProjectTimeline';
 import type { ProjectWorkspaceDockHandle } from '../../../../domain/editing/ProjectWorkspaceDock';
 import type { TimelineCrossTrackMovePlan } from '../../../../domain/editing/timelineEditing';
@@ -13,21 +14,23 @@ import type { WorkspaceActions } from './workspaceActions';
 
 export function WorkspaceTimelinePanel({
   current,
+  simpleMode = false,
+  agentCursor = null,
   queries,
   session,
   actions,
   workspaceDock,
-  readOnly,
   transportTimeSeconds,
   latestAgentChangeGroup,
   historyCommands,
 }: {
   readonly current: Project;
+  readonly simpleMode?: boolean | undefined;
+  readonly agentCursor?: AgentCursorSummary | null | undefined;
   readonly queries: WorkspaceQueries;
   readonly session: WorkspaceSession;
   readonly actions: WorkspaceActions;
   readonly workspaceDock: RefObject<ProjectWorkspaceDockHandle | null>;
-  readonly readOnly: boolean;
   readonly transportTimeSeconds: number;
   readonly latestAgentChangeGroup: ProjectChangeGroup | null;
   readonly historyCommands: { readonly undo: ProjectChangeGroup | null; readonly redo: ProjectChangeGroup | null };
@@ -35,11 +38,13 @@ export function WorkspaceTimelinePanel({
   return (
     <ProjectTimeline
       docked
+      simpleMode={simpleMode}
+      agentCursor={agentCursor}
       project={{
         id: current.id,
         revision: current.revision,
         document: current.document,
-        readOnly: readOnly || queries.apply.isPending || queries.revertChange.isPending,
+        readOnly: queries.apply.isPending || queries.revertChange.isPending,
       }}
       evidence={{
         deliveryStateByClipId: queries.deliveryStateByClipId,

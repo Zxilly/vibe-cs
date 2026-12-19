@@ -11,8 +11,7 @@ import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { renderPage } from '../../../test/renderPage';
-import { GuidePage } from './GuidePage';
-import { FIRST_RUN_STEPS } from './firstRunSteps';
+import { FIRST_RUN_STEPS, GuidePage } from './GuidePage';
 import { FirstRunStrip } from './FirstRunStrip';
 
 /* `listDemos` answers a `Paginated<DemoSummary>`; only `items.length` is read

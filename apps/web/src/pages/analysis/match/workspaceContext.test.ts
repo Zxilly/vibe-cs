@@ -12,7 +12,6 @@ import { describe, expect, it } from 'vitest';
 
 import {
   DEFAULT_MATCH_VIEW,
-  matchWorkspaceHref,
   patchWorkspaceContext,
   readWorkspaceContext,
   writeWorkspaceContext,
@@ -102,12 +101,6 @@ describe('writing the address', () => {
       evidence: 'e-9',
     };
     expect(read(writeWorkspaceContext(context).toString())).toEqual(context);
-  });
-
-  it('builds a shareable href with the demo id encoded', () => {
-    expect(matchWorkspaceHref('demo/one', { ...EMPTY, round: 7 })).toBe(
-      '/match/demo%2Fone?view=overview&round=7',
-    );
   });
 });
 

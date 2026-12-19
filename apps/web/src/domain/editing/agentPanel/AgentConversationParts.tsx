@@ -6,11 +6,14 @@ import remarkGfm from 'remark-gfm';
 
 import { Drawer, toast } from '../../../design/feedback';
 import { Button, cn } from '../../../design/primitives';
-import { deliveryDecisionChangeGroupId } from '../../../shared/desktop/deliveryReview';
 import type { AgentSessionEntry } from '../../../shared/desktop/dto';
 import { conversationTime } from './agentPanelHelpers';
 import { ToolCallCard } from './ToolCallCard';
-import type { ExternalExecutionConfirmation, ToolDecisionEntry } from './types';
+import type {
+  AppExternalExecutionConfirmation,
+  ProjectExecutionConfirmation,
+  ToolDecisionEntry,
+} from './types';
 
 /** Markdown elements in the panel's type scale. Module-level, so a streamed draft re-renders them in place. */
 const MARKDOWN_ELEMENTS = {
@@ -101,8 +104,10 @@ export function ConversationEntry({
   confirming,
   deliveryReady,
   deliveryGatePending,
+  canRecordAndExport = false,
   onConfirmRecording,
   onConfirmExport,
+  onConfirmExternalExecution,
   onRejectConfirmation,
   toolDecisions,
   projectId,
@@ -114,11 +119,13 @@ export function ConversationEntry({
   readonly confirming: boolean;
   readonly deliveryReady: boolean;
   readonly deliveryGatePending: boolean;
-  readonly onConfirmRecording: (toolCallId: string, confirmation: ExternalExecutionConfirmation) => Promise<void>;
-  readonly onConfirmExport: (toolCallId: string, confirmation: ExternalExecutionConfirmation) => Promise<void>;
+  readonly canRecordAndExport?: boolean | undefined;
+  readonly onConfirmRecording?: ((toolCallId: string, confirmation: ProjectExecutionConfirmation) => Promise<void>) | undefined;
+  readonly onConfirmExport?: ((toolCallId: string, confirmation: ProjectExecutionConfirmation) => Promise<void>) | undefined;
+  readonly onConfirmExternalExecution?: ((toolCallId: string, confirmation: AppExternalExecutionConfirmation) => Promise<void>) | undefined;
   readonly onRejectConfirmation: (toolCallId: string) => Promise<void>;
   readonly toolDecisions: ReadonlyMap<string, ToolDecisionEntry>;
-  readonly projectId: string;
+  readonly projectId: string | null;
   readonly projectRevision: number;
   readonly onOpenExternalUrl: (url: string) => Promise<boolean>;
 }) {
@@ -131,17 +138,7 @@ export function ConversationEntry({
     );
   }
   if (entry.kind === 'tool_decision') {
-    const changeGroupId = deliveryDecisionChangeGroupId(entry);
-    if (changeGroupId === null) return null;
-    return (
-      <ConversationShell actor={t`你 · 交付审阅`} at={entry.at} tone="human">
-        <p className="text-base font-medium">
-          {entry.decision === 'approved' ? <Trans>已接受 Agent 修改</Trans> : <Trans>已要求 Agent 继续修改</Trans>}
-        </p>
-        <p className="mt-1 whitespace-pre-wrap text-base text-neutral-600">{entry.content}</p>
-        <span className="mt-1 block font-mono text-xs text-neutral-600">{changeGroupId}</span>
-      </ConversationShell>
-    );
+    return null;
   }
   return (
     <ConversationShell actor="Agent" at={entry.at} tone={entry.status === 'failed' ? 'error' : 'agent'}>
@@ -168,8 +165,10 @@ export function ConversationEntry({
           confirming={confirming}
           deliveryReady={deliveryReady}
           deliveryGatePending={deliveryGatePending}
+          canRecordAndExport={canRecordAndExport}
           onConfirmRecording={onConfirmRecording}
           onConfirmExport={onConfirmExport}
+          onConfirmExternalExecution={onConfirmExternalExecution}
           onRejectConfirmation={onRejectConfirmation}
           decision={toolDecisions.get(call.id) ?? null}
           projectId={projectId}

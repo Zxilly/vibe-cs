@@ -55,6 +55,7 @@ export const EMPTY_CLIPS: readonly TimelineClip[] = [];
 
 export interface TimelineProgramMonitorProps {
   readonly showHeader?: boolean;
+  readonly simpleMode?: boolean | undefined;
   readonly project: Project;
   readonly deliveryStateByClipId?: ReadonlyMap<string, TimelineClipMaterializationState>;
   readonly mediaAssetsById?: ReadonlyMap<string, MediaAsset>;

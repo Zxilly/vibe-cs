@@ -5,14 +5,14 @@ import { Plural, Trans } from '@lingui/react/macro';
 import { useHref, useNavigate } from 'react-router-dom';
 
 import { dataErrorMessage } from '../../../data/errors';
+import { useOutputList } from '../../../data/outputs';
 import { useApplyProjectPatch, useCreateProject, useDeleteProject, useProjects, useProjectDeliveryGate } from '../../../data/projects';
 import { Empty, Skeleton } from '../../../design/data';
 import { Alert, Dialog, StatusDot, toast, type StatusDotStatus } from '../../../design/feedback';
 import { OverflowMenu, Page, Toolbar } from '../../../design/layout';
-import { Button, Input, InputGroup, InputGroupAddon, InputGroupInput, NativeSelect, Surface, cn } from '../../../design/primitives';
+import { Button, Input, InputGroup, InputGroupAddon, InputGroupInput, Link, NativeSelect, Surface, cn } from '../../../design/primitives';
 import { formatTimecode } from '../../../design/timeline';
 import type { Project, ProjectDeliveryGate } from '../../../shared/desktop/dto';
-import { ProjectOutputLink } from '../../../domain/project/ProjectOutputLink';
 import { formatTaskClock } from '../../../domain/task';
 import { RouteLink } from '../../shared/navigation/RouteLink';
 
@@ -361,7 +361,7 @@ function ProjectCard({ project, onRename, onDelete }: {
       {/* oxlint-disable-next-line react/purity -- relative dates read the clock at render, as they always have */}
       <time dateTime={project.updated_at} title={t`最近更新`} className="text-xs tabular-nums text-neutral-600">{formatTaskClock(project.updated_at, { now: new Date() })}</time>
       <div className="flex items-center gap-2">
-        <ProjectOutputLink projectId={project.id} inline className="relative z-10" />
+        <ProjectOutputLink projectId={project.id} />
         <Button asChild size="sm" variant="secondary" className="relative z-10 flex-none rounded-md">
           <a href={editorHref} data-project-continue className="no-underline">
             <Trans>继续剪辑</Trans>
@@ -372,4 +372,17 @@ function ProjectCard({ project, onRename, onDelete }: {
     </div>
     </article>
   </Surface>;
+}
+
+function ProjectOutputLink({ projectId }: { readonly projectId: string }) {
+  const outputs = useOutputList({ project_id: projectId, kind: 'export', status: 'completed', page: 1, page_size: 1 });
+  const href = useHref(`/delivery?project=${encodeURIComponent(projectId)}`);
+  const output = outputs.data?.items[0];
+  if (output === undefined) return null;
+  const revision = output.project_revision;
+  return (
+    <Link href={href} size="sm" className="relative z-10 whitespace-nowrap">
+      {revision === null ? <Trans>成片</Trans> : <Trans>第 {revision} 版成片</Trans>}
+    </Link>
+  );
 }

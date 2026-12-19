@@ -44,18 +44,19 @@ export function useProjectWorkspaceLayout(): WorkspaceLayoutContextValue {
 }
 
 export function ProjectWorkspaceLayoutProvider({
-  projectId, children, storage = browserWorkspaceStorage(),
+  projectId, children, storage = browserWorkspaceStorage(), defaultPreset = 'editing',
 }: {
   readonly projectId: string;
   readonly children: ReactNode;
   readonly storage?: WorkspaceLayoutStorage | null;
+  readonly defaultPreset?: ProjectWorkspacePreset;
 }) {
   const [saved, setSaved] = useState(() => loadSavedProjectWorkspaceLayouts(storage));
   const [choice, setChoice] = useState(() => {
-    const selected = loadProjectWorkspaceChoice(projectId, storage);
-    return isPreset(selected) || saved.some((entry) => entry.id === selected) ? selected : 'editing';
+    const selected = loadProjectWorkspaceChoice(projectId, storage, defaultPreset);
+    return isPreset(selected) || saved.some((entry) => entry.id === selected) ? selected : defaultPreset;
   });
-  const [model, setModel] = useState(() => createProjectWorkspaceModel(loadProjectWorkspaceLayout(projectId, storage)));
+  const [model, setModel] = useState(() => createProjectWorkspaceModel(loadProjectWorkspaceLayout(projectId, storage, defaultPreset)));
   const modelRef = useRef(model);
   const [revision, setRevision] = useState(0);
   const [persistenceFailed, setPersistenceFailed] = useState(false);
@@ -140,7 +141,7 @@ export function ProjectWorkspaceLayoutProvider({
 }
 
 function isPreset(value: string): value is ProjectWorkspacePreset {
-  return value === 'editing' || value === 'compare' || value === 'agent';
+  return value === 'simple' || value === 'editing' || value === 'compare' || value === 'agent';
 }
 
 export function ProjectWorkspaceLayoutMenu({ labels }: {
@@ -151,6 +152,7 @@ export function ProjectWorkspaceLayoutMenu({ labels }: {
   const [dialog, setDialog] = useState<'save' | 'rename' | 'panels' | 'delete' | null>(null);
   const [name, setName] = useState('');
   const builtins = [
+    { id: 'simple', name: t`简明创作` },
     { id: 'editing', name: t`剪辑` },
     { id: 'compare', name: t`对照预览` },
     { id: 'agent', name: t`Agent 协作` },

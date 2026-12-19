@@ -16,8 +16,9 @@ import {
   type EvidenceItem,
 } from '../../../../domain/match';
 import { MatchInspectorPanel } from '../MatchInspectorPanel';
-import type { MatchViewProps } from '../viewContract';
+import type { MatchVideoAction, MatchViewProps } from '../viewContract';
 import type { MatchContextPatch } from '../workspaceContext';
+import { killClipSelection } from './killSelection';
 import { teamNames } from './matchAggregates';
 import {
   buildRoundDetail,
@@ -57,6 +58,7 @@ export interface RoundInspectorBodyProps {
   readonly teamBName: ReactNode;
   readonly selectedTick: number | null;
   readonly onUpdateContext: (patch: MatchContextPatch) => void;
+  readonly addToVideo?: MatchVideoAction | undefined;
 }
 
 /**
@@ -76,6 +78,7 @@ export function RoundInspectorBody({
   teamBName,
   selectedTick,
   onUpdateContext,
+  addToVideo,
 }: RoundInspectorBodyProps) {
   const { i18n } = useLingui();
   const review = useRoundReview(demoId === '' ? null : demoId, detail.number);
@@ -139,17 +142,57 @@ export function RoundInspectorBody({
             data-match-round-evidence=""
             className="max-h-72 min-h-0 list-none overflow-y-auto overscroll-y-contain border border-divider"
           >
-            {detail.moments.map((moment) => (
-              <li key={moment.id}>
-                <EvidenceRow
-                  evidence={toEvidenceItem(moment, objectiveLabel)}
-                  tickRate={tickRate}
-                  selected={selectedTick !== null && selectedTick === moment.tick}
-                  onSelect={() => onUpdateContext({ round: detail.number, tick: moment.tick })}
-                  onLocate={() => onUpdateContext({ view: 'replay', round: detail.number, tick: moment.tick })}
-                />
-              </li>
-            ))}
+            {detail.moments.map((moment) => {
+              const killerId = moment.kind === 'kill' ? moment.actorId : null;
+              return (
+                <li key={moment.id}>
+                  <EvidenceRow
+                    evidence={toEvidenceItem(moment, objectiveLabel)}
+                    tickRate={tickRate}
+                    selected={selectedTick !== null && selectedTick === moment.tick}
+                    onSelect={() => onUpdateContext({ round: detail.number, tick: moment.tick })}
+                    onLocate={() =>
+                      onUpdateContext({
+                        view: 'replay',
+                        round: detail.number,
+                        tick: moment.tick,
+                        ...(killerId === null ? {} : { player: killerId }),
+                      })
+                    }
+                    action={
+                      addToVideo !== undefined && killerId !== null ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={addToVideo.disabled}
+                          {...(addToVideo.disabledReason === undefined
+                            ? {}
+                            : { disabledReason: addToVideo.disabledReason })}
+                          onClick={() =>
+                            addToVideo.onAdd?.(
+                              killClipSelection({
+                                evidenceId: moment.id,
+                                round: detail.number,
+                                tick: moment.tick,
+                                tickRate,
+                                killerId,
+                                killerName: moment.actor,
+                                victimName: moment.target,
+                                weapon: moment.weapon,
+                                roundStartTick: detail.startTick,
+                                roundEndTick: detail.endTick,
+                              }),
+                            )
+                          }
+                        >
+                          <Trans>加入作品</Trans>
+                        </Button>
+                      ) : undefined
+                    }
+                  />
+                </li>
+              );
+            })}
           </ul>
         )}
       </section>
@@ -292,6 +335,7 @@ export function RoundsInspector({ demoId, context, updateContext, addToVideo, co
         teamBName={teamBName}
         selectedTick={context.tick}
         onUpdateContext={updateContext}
+        addToVideo={addToVideo}
       />
     </MatchInspectorPanel>
   );

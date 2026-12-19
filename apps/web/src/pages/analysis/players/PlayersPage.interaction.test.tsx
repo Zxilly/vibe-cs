@@ -14,7 +14,6 @@ import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-rou
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { DesktopClientProvider, type DesktopClient } from '../../../data/desktopClient';
-import { PLAYER_DIRECTORY_COUNT } from '../../../domain/densityFixtures';
 import { renderInteractive } from '../../../test/render';
 import { PlayersPage, SEARCH_DEBOUNCE_MS } from './PlayersPage';
 import { PLAYER_COMPARE_LIMIT, PLAYER_PAGE_SIZE } from './playerDirectoryParams';
@@ -22,7 +21,7 @@ import { directoryItems } from './test/fixtures';
 
 /** The whole directory, served one page at a time — which is what the real
  *  route does, and what keeps 312 rows out of the DOM. */
-function stubClient(total = PLAYER_DIRECTORY_COUNT): Partial<DesktopClient> {
+function stubClient(total = 312): Partial<DesktopClient> {
   const everyone = directoryItems(total);
   const coverage = { projected_demos: 248, total_analyses: 248, projection_complete: true };
   return {
@@ -128,7 +127,7 @@ describe('the §10.3 selection contract at 312 players', () => {
     mount();
     // The pager's span also carries 「· 第 1–20 条」, so match on a substring.
     expect(
-      await screen.findByText(new RegExp(`共 ${String(PLAYER_DIRECTORY_COUNT)} 名选手`, 'u')),
+      await screen.findByText(/共 312 名选手/u),
     ).toBeTruthy();
   });
 

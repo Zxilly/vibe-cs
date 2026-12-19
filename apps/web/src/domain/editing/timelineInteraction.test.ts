@@ -35,7 +35,7 @@ import {
   timelineEdgeScrollStep,
 } from './timelineInteraction';
 import { timelineCombatMarkers } from './timeline/combatMarkers';
-import { timelineWaveformBars } from './timelineWaveform';
+import { timelineWaveformSamples } from './timelineWaveform';
 
 const CLIP: TimelineClip = {
   id: 'clip',
@@ -75,14 +75,14 @@ describe('timeline direct manipulation', () => {
 
   it('maps only the placed audio interval into bars, including reverse playback and speed changes', () => {
     const peaks = [1, 1, 0.2, 0.3, 0, 0, 0, 0, 0.5, 0.1, 1, 1];
-    expect(timelineWaveformBars(CLIP, peaks, 8)).toEqual([0.3, 0, 0, 0.5]);
+    expect(timelineWaveformSamples(CLIP, peaks, 10).map((sample) => sample.amplitude)).toEqual([0.3, 0, 0, 0.5]);
     const reverse = { ...CLIP, placement: { ...CLIP.placement, reverse: true } };
-    expect(timelineWaveformBars(reverse, peaks, 8)).toEqual([0.5, 0, 0, 0.3]);
+    expect(timelineWaveformSamples(reverse, peaks, 10).map((sample) => sample.amplitude)).toEqual([0.5, 0, 0, 0.3]);
     const fast = { ...CLIP, speed_segments: [
       { id: 'a', start: 0, end: 4, speed: 1.5 },
       { id: 'b', start: 4, end: 8, speed: 0.5 },
     ] };
-    expect(timelineWaveformBars(fast, peaks, 8)).toEqual([0.3, 0, 0.5, 0.1]);
+    expect(timelineWaveformSamples(fast, peaks, 10).map((sample) => sample.amplitude)).toEqual([0.3, 0, 0.5, 0.1]);
   });
 
   it('trims the start while preserving the source/timeline relationship', () => {

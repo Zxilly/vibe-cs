@@ -36,7 +36,7 @@ function closeSurface(surface: FilmstripFrameSurface): void {
   }
 }
 
-export function surfaceDimensions(surface: FilmstripFrameSurface): { readonly width: number; readonly height: number } {
+function surfaceDimensions(surface: FilmstripFrameSurface): { readonly width: number; readonly height: number } {
   if ('naturalWidth' in surface) {
     return {
       width: surface.naturalWidth || surface.width,

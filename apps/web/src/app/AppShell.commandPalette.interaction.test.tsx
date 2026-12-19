@@ -11,7 +11,7 @@ import { stubMatchMedia, type MatchMediaStub } from '../design/layout/collapse.t
 import type { Project } from '../shared/desktop/dto';
 import { renderInteractive } from '../test/render';
 import { AppShell } from './AppShell';
-import { resetShellStore, useShellStore } from './shell';
+import { resetShellStore, useShellStore } from './shell/shellStore';
 import { COLOGNE, objectSearchClient, shellRouter } from './test/appShellTestHarness';
 
 let media: MatchMediaStub | null = null;
@@ -50,6 +50,53 @@ describe('AppShell — Ctrl K', () => {
     expect(document.querySelector('[data-overlay="command-palette"]')).toBeNull();
   });
 
+  it('yields Ctrl K inside /projects/:id Studio routes and opens on Ctrl+Shift+P instead', async () => {
+    media = stubMatchMedia(false);
+    const onStudioSplit = vi.fn();
+    const StudioStub = () => {
+      return (
+        <div
+          tabIndex={0}
+          data-studio-stub=""
+          onKeyDown={(event) => {
+            if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+              onStudioSplit();
+            }
+          }}
+        >
+          剪辑画布
+        </div>
+      );
+    };
+    const router = createMemoryRouter(
+      [
+        {
+          path: '/',
+          element: (
+            <DesktopClientProvider client={objectSearchClient() as DesktopClient}>
+              <AppShell adapter={null} />
+            </DesktopClientProvider>
+          ),
+          children: [{ path: 'projects/:projectId', element: <StudioStub /> }],
+        },
+      ],
+      { initialEntries: ['/projects/proj-1'] },
+    );
+    const { container } = renderInteractive(<RouterProvider router={router} />);
+    const stub = container.querySelector('[data-studio-stub]') as HTMLElement;
+    stub.focus();
+
+    fireEvent.keyDown(stub, { key: 'k', ctrlKey: true });
+    expect(document.querySelector('[data-overlay="command-palette"]')).toBeNull();
+    expect(onStudioSplit).toHaveBeenCalledTimes(1);
+
+    fireEvent.keyDown(document, { key: 'P', ctrlKey: true, shiftKey: true });
+    expect(document.querySelector('[data-overlay="command-palette"]')).not.toBeNull();
+
+    fireEvent.keyDown(document, { key: 'p', ctrlKey: true, shiftKey: true });
+    expect(document.querySelector('[data-overlay="command-palette"]')).toBeNull();
+  });
+
   it('opens from the title bar field as well', async () => {
     media = stubMatchMedia(false);
     const { container } = renderInteractive(<RouterProvider router={shellRouter()} />);
@@ -66,11 +113,11 @@ describe('AppShell — Ctrl K', () => {
 
     fireEvent.click(container.querySelector<HTMLButtonElement>('[data-titlebar-command]') as HTMLElement);
     const search = document.querySelector('input[role="combobox"]') as HTMLInputElement;
-    fireEvent.change(search, { target: { value: 'Agent' } });
+    fireEvent.change(search, { target: { value: '选手目录' } });
     // 「回车执行首条」 — the artboard's own contract for the palette.
     fireEvent.keyDown(search, { key: 'Enter' });
 
-    expect(router.state.location.pathname).toBe('/projects/new');
+    expect(router.state.location.pathname).toBe('/players');
     expect(router.state.location.search).toBe('');
     expect(document.querySelector('[data-overlay="command-palette"]')).toBeNull();
   });

@@ -21,7 +21,7 @@ const nativeFiles = vi.hoisted(() => ({ choose: vi.fn(), subscribe: vi.fn() }));
 vi.mock('../../../shared/desktop/dialog', async (original) => ({
   ...await original<typeof DesktopDialog>(),
   chooseLocalFiles: nativeFiles.choose,
-  subscribeLocalFileDrop: nativeFiles.subscribe,
+  subscribeLocalFileDragDrop: nativeFiles.subscribe,
 }));
 
 beforeEach(() => {
@@ -121,9 +121,9 @@ describe('导入 Demo', () => {
     fireEvent.click(screen.getByRole('button', { name: /导入 Demo/u }));
     await waitFor(() => expect(nativeFiles.subscribe).toHaveBeenCalled());
     const paths = ['C:\\matches\\large-match.dem', 'C:\\matches\\maps.zip'];
-    const drop = nativeFiles.subscribe.mock.calls.at(-1)![0] as (paths: string[]) => void;
+    const drop = nativeFiles.subscribe.mock.calls.at(-1)![0] as (event: DesktopDialog.LocalFileDragDropEvent) => void;
     const { act } = await import('@testing-library/react');
-    act(() => drop(paths));
+    act(() => drop({ type: 'drop', paths, position: { x: 0, y: 0 } }));
     fireEvent.click(await within(dialog()).findByRole('button', { name: '导入 2 个文件' }));
     await waitFor(() => expect(importer.lastArgs()[0]).toEqual(paths));
   });

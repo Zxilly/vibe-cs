@@ -17,10 +17,6 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  FOLD_CONTENT_WIDTH_WITH_DOCKED_INSPECTOR_PX,
-  LIBRARY_MATCH_COUNT,
-} from '../../../domain/densityFixtures';
-import {
   CONFIG_FIXTURE,
   DEMO_FIXTURE,
   METADATA_FIXTURE,
@@ -273,30 +269,19 @@ describe('the Inspector', () => {
 
 describe('density (§10.3)', () => {
   it('pages the real corpus into 20 rows and prints the whole count in the footer', () => {
-    // `LIBRARY_MATCH_COUNT` is 「02 Demo 资料库」's own 「248 场」, recorded with
-    // its provenance in `domain/densityFixtures.ts` — the count §10.3 measured
-    // the unpaged table at 10 416px with.
     const html = renderLibraryMarkup({
       seed: {
         ...ONLINE,
         demos: demoPage(
           Array.from({ length: 20 }, (_, index) => makeDemo(index)),
-          LIBRARY_MATCH_COUNT,
+          248,
         ),
       },
     });
 
     expect(html.match(/data-row-id=/gu)).toHaveLength(20);
-    expect(html).toContain(`共 ${String(LIBRARY_MATCH_COUNT)} 条`);
+    expect(html).toContain('共 248 条');
     expect(html).toContain('第 1–20 条');
-  });
-
-  it('leaves the docked Inspector out of the fold, where 9 columns share 616px', () => {
-    // §8 rule 2 and §10.3's arithmetic: 996 − 380 = 616, ~68px a column. The
-    // page never renders that arrangement — below the breakpoint the Inspector
-    // is a strip and the table gets the whole 996 — and the interaction test
-    // proves the switch. This pins the number the decision rests on.
-    expect(FOLD_CONTENT_WIDTH_WITH_DOCKED_INSPECTOR_PX).toBe(616);
   });
 
   it('scrolls the table inside its own box, never on the body', () => {

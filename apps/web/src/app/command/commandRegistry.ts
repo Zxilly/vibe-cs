@@ -59,8 +59,6 @@
 import { msg } from '@lingui/core/macro';
 import type { MessageDescriptor } from '@lingui/core';
 
-import { UI_TERMINOLOGY } from '../../terminology';
-
 /**
  * The 壳层规格 artboard groups results by object type — 比赛 / 选手 / 证据 /
  * 动作 — and the palette's own footer names the set it can actually answer,
@@ -183,25 +181,16 @@ export const PAGE_COMMANDS: readonly CommandDefinition[] = [
     keywords: ['history', 'steam', '下载', '历史'],
   }),
   pageCommand({ id: 'players', title: msg`选手目录`, to: '/players', keywords: ['players', '玩家', '选手'] }),
-  pageCommand({ id: 'projects', title: UI_TERMINOLOGY.project.current, to: '/projects', keywords: ['projects', '作品', '视频'] }),
-  pageCommand({
-    id: 'agent',
-    title: msg`新建作品 · Agent 模式`,
-    to: '/projects/new',
-    keywords: ['agent', 'ai', '创作', '方案', '会话'],
-  }),
-  // §7 gives /delivery a `?view=outputs|tasks` query and Frame lists the two
-  // views as separate rail entries, so they are two commands here as well —
-  // 「跳到任务记录」is a distinct intent from 「跳到输出」.
+  pageCommand({ id: 'projects', title: msg`作品`, to: '/projects', keywords: ['projects', '作品', '视频'] }),
   pageCommand({
     id: 'delivery-outputs',
-    title: UI_TERMINOLOGY.outputFile.current,
+    title: msg`成品文件`,
     to: '/delivery?view=outputs',
     keywords: ['delivery', 'outputs', '输出', '成片', '交付'],
   }),
   pageCommand({
     id: 'delivery-tasks',
-    title: UI_TERMINOLOGY.backgroundTask.current,
+    title: msg`后台任务`,
     to: '/tasks',
     keywords: ['delivery', 'tasks', '任务', '记录', '交付'],
   }),

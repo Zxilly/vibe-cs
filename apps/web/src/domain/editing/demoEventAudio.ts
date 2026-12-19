@@ -3,7 +3,6 @@ import { evaluateTimelineAudioMix, timelineTrackAudible } from './timelineAudioM
 import { captureStartTick } from './timeline/interactionSpeed';
 import { clipLocalTimeAtSourceTime } from './timelineInteraction';
 import { resolveTimelineMaterial } from './timelineMaterial';
-export { demoEventWaveformSamples } from './timelineWaveform';
 
 export type DemoAudioCueKind = 'shot' | 'kill' | 'headshot' | 'death';
 

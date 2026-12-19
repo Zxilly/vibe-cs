@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import cameraFixture from '../../dev/fixtures/camera-preview';
 import { PREVIEW_PROJECT } from '../../dev/projectFixtures';
 import { DesktopClientProvider, type DesktopClient } from '../../data/desktopClient';
-import { createTimeScale } from '../../design/timeline/timeScale';
+import { BASE_PIXELS_PER_SECOND } from '../../design/timeline/timeScale';
 import type { TimelineClip } from '../../shared/desktop/dto';
 import { renderInteractive } from '../../test/render';
 import { CameraEditorProvider } from './CameraEditor';
@@ -97,7 +97,7 @@ describe('Interactive 3D camera markers and smooth free-camera activation', () =
             storyClips={[clip]}
             selectedClipIds={new Set<string>()}
             canSlide={false}
-            scale={createTimeScale(10)}
+            scale={{ zoom: 10, pixelsPerSecond: 10 * BASE_PIXELS_PER_SECOND }}
             fps={60}
             readOnly={false}
             razorEnabled={false}

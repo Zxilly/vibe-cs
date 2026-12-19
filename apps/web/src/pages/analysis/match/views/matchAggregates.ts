@@ -100,8 +100,8 @@ export interface TeamNames {
  * and a macro cannot live in a pure module a node test imports. `matchModel`
  * makes the same choice for the same reason.
  */
-export function teamNames(analysis: AnalysisWorkspace): TeamNames {
-  const [a, b] = analysis.teams;
+export function teamNames(analysis: AnalysisWorkspace | undefined): TeamNames {
+  const [a, b] = analysis?.teams ?? [];
   return { a: a?.name.trim() ?? '', b: b?.name.trim() ?? '' };
 }
 

@@ -15,14 +15,3 @@ export async function activateAppLocale(locale: string): Promise<AppLocale> {
   i18n.loadAndActivate({ locale: 'en-US', messages });
   return 'en-US';
 }
-
-export async function activateConfiguredLocale(
-  readConfig: () => Promise<{ readonly locale: string }>,
-): Promise<AppLocale> {
-  try {
-    const config = await readConfig();
-    return await activateAppLocale(config.locale);
-  } catch {
-    return activateAppLocale(SOURCE_LOCALE);
-  }
-}

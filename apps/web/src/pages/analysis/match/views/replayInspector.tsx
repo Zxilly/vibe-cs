@@ -19,6 +19,8 @@ import { EvidenceRow, formatWeaponName, type EvidenceItem } from '../../../../do
 import { MatchInspectorPanel } from '../MatchInspectorPanel';
 import type { MatchVideoAction, MatchVideoSelection, MatchViewProps } from '../viewContract';
 import { highlightSelection, matchHighlights, playerNameIndex } from './highlightModel';
+import { killClipSelection } from './killSelection';
+import { playerDirectory } from './matchAggregates';
 import {
   buildMarkedClipSelection,
   resolveMarkedClipRange,
@@ -33,15 +35,16 @@ export function ReplayInspector({ demoId, context, updateContext, addToVideo, co
   const replay = useMatchReplay(id, { enabled: true });
   const bounds = useMemo(() => roundBounds(analysis.data, context.round), [analysis.data, context.round]);
   const slice = useMemo(() => sliceReplay(replay.data, bounds), [replay.data, bounds]);
-  const focusedPlayerId = context.player ?? defaultFocusPlayerId(slice, analysis.data?.players ?? []);
+  const { clipInTick, clipOutTick, inspectorOpen, clearedPlayer } = useReplayClipRange();
+  const focusedPlayerId = context.player ?? (clearedPlayer ? null : defaultFocusPlayerId(slice, analysis.data?.players ?? []));
   const focusedPlayer = analysis.data?.players.find((player) => player.id === focusedPlayerId) ?? null;
   const events = useMemo(() => roundEvents(analysis.data, context.round), [analysis.data, context.round]);
   const rows = useMemo(() => replayEventRows(events), [events]);
   const current = currentEventId(rows, context.tick);
   const tickRate = slice?.tickRate ?? analysis.data?.tick_rate;
   const names = playerNameIndex(analysis.data);
+  const directory = useMemo(() => playerDirectory(analysis.data?.players ?? []), [analysis.data?.players]);
   const highlight = matchHighlights(analysis.data).find((entry) => entry.id === context.highlight) ?? null;
-  const { clipInTick, clipOutTick, inspectorOpen } = useReplayClipRange();
   const clipRange = resolveMarkedClipRange(clipInTick, clipOutTick);
 
   if (!collapsed && !inspectorOpen) return null;
@@ -65,10 +68,10 @@ export function ReplayInspector({ demoId, context, updateContext, addToVideo, co
   } else if (highlight !== null) {
     inspectorSelection = highlightSelection(highlight);
     inspectorAddLabel = <Trans>加入当前高光</Trans>;
-  } else if (context.round !== null && bounds !== null && bounds.endTick > bounds.startTick) {
+  } else if (context.round !== null && focusedPlayerId !== null && bounds !== null && bounds.endTick > bounds.startTick) {
     inspectorSelection = {
       round: context.round,
-      ...(focusedPlayerId === null ? {} : { playerId: focusedPlayerId }),
+      playerId: focusedPlayerId,
       startTick: bounds.startTick,
       endTick: bounds.endTick,
       ...(tickRate === undefined ? {} : { tickRate }),
@@ -145,19 +148,66 @@ export function ReplayInspector({ demoId, context, updateContext, addToVideo, co
             data-replay-events=""
             className="min-h-0 flex-1 list-none overflow-y-auto overscroll-y-contain"
           >
-            {rows.map((row) => (
-              <li key={row.id}>
-                <EvidenceRow
-                  evidence={toEvidenceItem(row, names)}
-                  density="default"
-                  {...(tickRate === undefined ? {} : { tickRate })}
-                  selected={row.id === current}
-                  onLocate={() =>
-                    updateContext({ round: row.round, evidence: row.id, tick: row.tick }, { replace: true })
-                  }
-                />
-              </li>
-            ))}
+            {rows.map((row) => {
+              const killer = row.wireKind === 'kill' && row.actor !== null
+                ? (directory.get(row.actor) ?? null)
+                : null;
+              const victimName = row.target === null
+                ? null
+                : (directory.get(row.target)?.name ?? names.get(row.target) ?? row.target);
+              const roundRecord = analysis.data?.rounds.find((entry) => entry.number === row.round);
+              return (
+                <li key={row.id}>
+                  <EvidenceRow
+                    evidence={toEvidenceItem(row, names)}
+                    density="default"
+                    {...(tickRate === undefined ? {} : { tickRate })}
+                    selected={row.id === current}
+                    onLocate={() =>
+                      updateContext(
+                        {
+                          round: row.round,
+                          evidence: row.id,
+                          tick: row.tick,
+                          ...(killer === null ? {} : { player: killer.id }),
+                        },
+                        { replace: true },
+                      )
+                    }
+                    action={
+                      killer !== null ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={addToVideo.disabled}
+                          {...(addToVideo.disabledReason === undefined
+                            ? {}
+                            : { disabledReason: addToVideo.disabledReason })}
+                          onClick={() =>
+                            addToVideo.onAdd?.(
+                              killClipSelection({
+                                evidenceId: row.id,
+                                round: row.round,
+                                tick: row.tick,
+                                tickRate: tickRate ?? 64,
+                                killerId: killer.id,
+                                killerName: killer.name,
+                                victimName,
+                                weapon: row.weapon,
+                                roundStartTick: roundRecord?.start_tick,
+                                roundEndTick: roundRecord?.end_tick,
+                              }),
+                            )
+                          }
+                        >
+                          <Trans>加入作品</Trans>
+                        </Button>
+                      ) : undefined
+                    }
+                  />
+                </li>
+              );
+            })}
           </ul>
         )}
       </div>

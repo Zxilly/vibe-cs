@@ -46,8 +46,8 @@ export function ProjectMediaWorkspace({
   selectedTimelineClipId,
   matchedSourceFrame,
   previewEpoch = 0,
+  simpleMode = false,
   pending,
-  readOnly,
   busy,
   canEditAsset,
   sourcePatchTargets,
@@ -184,19 +184,17 @@ export function ProjectMediaWorkspace({
     if (selected === null) return;
     setSourcePatches((current) => ({ ...current, [selected.key]: sourcePatch }));
   };
-  const sourceEditDisabledReason = readOnly
-    ? t`Agent 正在编辑，完成后才能插入或覆盖`
-    : busy
-      ? t`上一个操作还在进行，请稍候`
-      : selectedSourceAsset === null
-        ? t`请选择可用素材`
-        : selectedSourceAsset.metadata_status.status !== 'ready' || mediaAssetEditDuration(selectedSourceAsset) === null
-          ? t`素材尚未就绪`
-          : !selectedSourcePatch.video && !selectedSourcePatch.audio
-            ? t`请至少启用 V 或 A 源声道`
-            : !canEditAsset(selectedSourceAsset, selectedSourcePatch)
-              ? t`没有可用的未锁定目标轨道`
-              : undefined;
+  const sourceEditDisabledReason = busy
+    ? t`上一个操作还在进行，请稍候`
+    : selectedSourceAsset === null
+      ? t`请选择可用素材`
+      : selectedSourceAsset.metadata_status.status !== 'ready' || mediaAssetEditDuration(selectedSourceAsset) === null
+        ? t`素材尚未就绪`
+        : !selectedSourcePatch.video && !selectedSourcePatch.audio
+          ? t`请至少启用 V 或 A 源声道`
+          : !canEditAsset(selectedSourceAsset, selectedSourcePatch)
+            ? t`没有可用的未锁定目标轨道`
+            : undefined;
   const canEditSource = sourceEditDisabledReason === undefined;
   const importDisabledReason = !importAvailable
     ? t`仅桌面端支持导入本地素材`
@@ -210,7 +208,6 @@ export function ProjectMediaWorkspace({
       : undefined;
   const canReplaceSource = selectedSourceAsset !== null
     && selectedSourceAsset.metadata_status.status === 'ready'
-    && !readOnly
     && !busy
     && canReplace(selectedSourceAsset, selectedSourceRange);
 
@@ -252,7 +249,9 @@ export function ProjectMediaWorkspace({
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
       if (!canEditSource || selectedSourceAsset === null || isTextEditingTarget(event.target)) return;
+      if (globalThis.document.querySelector('[data-overlay="dialog-backdrop"], [data-overlay="drawer"]') !== null) return;
       if (event.key === ',') {
         event.preventDefault();
         onInsert(selectedSourceAsset, selectedSourceRange, selectedSourcePatch);
@@ -267,12 +266,12 @@ export function ProjectMediaWorkspace({
 
   const project = (
     <ProjectMediaBrowser
+      simpleMode={simpleMode}
       query={query}
       normalizedQuery={normalizedQuery}
       stateFilter={stateFilter}
       view={view}
       pending={pending}
-      readOnly={readOnly}
       busy={busy}
       importAvailable={importAvailable}
       importing={importing}
@@ -327,7 +326,6 @@ export function ProjectMediaWorkspace({
         sourceRange={selectedSourceRange}
         onSourceTimeChange={setSelectedSourceTime}
         onSourceRangeChange={setSelectedSourceRange}
-        readOnly={readOnly}
         busy={busy}
         onReplaceAssetMarkers={onReplaceAssetMarkers}
         onPreviewInProgram={previewInProgram}

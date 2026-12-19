@@ -26,16 +26,17 @@ function props(overrides: Partial<TestPanelProps> = {}): TestPanelProps {
     changeGroups: [{ id: 'group', project_id: 'project', from_revision: 1, to_revision: 2,
       author: { kind: 'agent', session_id: 'session', turn_id: 'r' }, status: 'completed', summary: '安排开场',
       reverts_change_group_id: null, operations: [], inverse_operations: [], created_at: AT, completed_at: AT }],
-    readOnly: false, agentReady: true, agentStatusPending: false, deliveryReady: false, deliveryGatePending: false,
+    agentReady: true, agentStatusPending: false, deliveryReady: false, deliveryGatePending: false,
     externalExecutions: [], executionActionPending: false, onCancelExecution: () => {},
     onOpenOutputs: () => {}, onOpenAgentSettings: () => {}, onOpenExternalUrl: async () => true,
     confirming: false, projectId: 'project', projectRevision: 2,
+    canRevertReview: true, onRevertReview: () => {},
     onConfirmRecording: noop, onConfirmExport: noop, onRejectConfirmation: noop,
-    onAcceptDelivery: noop, onReturnDelivery: noop, onDirectEdit: () => {}, ...overrides,
+    ...overrides,
   };
 }
 
-describe('Agent edit review', () => {
+describe('Agent panel', () => {
   it('shows cancellation as terminal instead of a running spinner', () => {
     const view = renderInteractive(<TestPanel {...props({ externalExecutions: [{
       id: 'recording:cancelled', kind: 'recording', subtype: null, job_id: 'cancelled',
@@ -47,6 +48,7 @@ describe('Agent edit review', () => {
     expect(task.querySelector('.animate-spin')).toBeNull();
     expect(task.textContent).toContain('录制已取消');
   });
+
   it('does not turn an absent completed recording percentage into zero', () => {
     const view = renderInteractive(<TestPanel {...props({ externalExecutions: [{
       id: 'recording:job', kind: 'recording', subtype: null, job_id: 'job',
@@ -61,6 +63,7 @@ describe('Agent edit review', () => {
   it.each([
     [{}, '读取作品摘要'],
     [{ detail: 'coverage' }, '检查镜头范围'],
+    [{ detail: 'delivery' }, '检查交付状态'],
   ])('expands a completed workspace tool %j with the correct title', (input, label) => {
     const panel = props();
     const session = panel.session!;
@@ -80,19 +83,21 @@ describe('Agent edit review', () => {
     expect(details.open).toBe(false);
   });
 
-  it('offers review of edits without promising a deliverable video', () => {
-    const markup = renderMarkup(<TestPanel {...props()} />);
-    expect(markup).toContain('接受修改');
-    expect(markup).not.toContain('成片可以交付');
-    expect(markup).not.toContain('接受交付');
+  it('offers one-click undo for applied Agent edits without ceremonial accept/return buttons', () => {
+    const onRevertReview = vi.fn();
+    const markup = renderMarkup(<TestPanel {...props({ onRevertReview })} />);
+    expect(markup).toContain('撤销修改');
+    expect(markup).not.toContain('接受修改');
+    expect(markup).not.toContain('退回修改');
+    expect(markup).not.toContain('直接修改');
   });
 
   it('restores the instruction and shows an error if sending fails', async () => {
-    const view = renderInteractive(<TestPanel {...props({ onSend: async () => { throw new Error('会话保存失败'); } })} />);
+    const view = renderInteractive(<TestPanel {...props({ onSend: async () => { throw new Error('保存失败'); } })} />);
     fireEvent.change(view.getByRole('textbox'), { target: { value: '保留结尾' } });
     fireEvent.click(view.getByRole('button', { name: '发送给 Agent' }));
     await waitFor(() => expect((view.getByRole('textbox') as HTMLInputElement).value).toBe('保留结尾'));
-    expect(view.getByText(/会话保存失败/)).toBeTruthy();
+    expect(view.getByText(/保存失败/)).toBeTruthy();
   });
 });
 
@@ -135,13 +140,15 @@ describe('Agent composer', () => {
     expect(view.queryByRole('heading', { name: '还没有对话' })).toBeNull();
   });
 
-  it('explains why the composer is disabled while Agent is editing', () => {
-    const view = renderInteractive(<TestPanel {...props({ readOnly: true })} />);
+  it('explains why the composer is disabled while Agent is streaming a reply', () => {
+    const view = renderInteractive(<TestPanel {...props({
+      chat: { streaming: true, draft: '正在分析…', error: null, activity: [], cancel: () => {} },
+    })} />);
     const composer = view.getByRole('textbox', { name: '给 Agent 的指令' }) as HTMLTextAreaElement;
     expect(composer.disabled).toBe(true);
     const describedBy = composer.getAttribute('aria-describedby');
     expect(describedBy).toBeTruthy();
-    expect(document.getElementById(describedBy!)?.textContent).toContain('Agent 正在编辑，完成后才能继续对话');
+    expect(document.getElementById(describedBy!)?.textContent).toContain('Agent 正在回复');
   });
 
   it('renders the folded preview of a long reply as Markdown, not raw markers', () => {

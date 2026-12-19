@@ -12,7 +12,10 @@
  */
 
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { COLLAPSE_BREAKPOINT_PX } from '../../../design/layout';
+import { stubMatchMedia, type MatchMediaStub } from '../../../design/layout/collapse.testing';
 
 import type { OutputItem, OutputQuery } from '../../../shared/desktop/dto';
 import { DeliveryPage } from './DeliveryPage';
@@ -401,5 +404,29 @@ describe('成品 › 成品文件', () => {
     fireEvent.click(chip);
     await waitFor(() => expect(screen.queryByRole('button', { name: /清除作品筛选/u })).toBeNull());
     expect(await screen.findByRole('heading', { name: '还没有成片' })).toBeTruthy();
+  });
+
+  let media: MatchMediaStub | null = null;
+
+  afterEach(() => {
+    media?.restore();
+    media = null;
+  });
+
+  it('keeps the page action inline on the toolbar when collapsed at 1100px', async () => {
+    media = stubMatchMedia(COLLAPSE_BREAKPOINT_PX);
+    const { client } = deliveryStubs();
+    const { container } = renderPage({
+      element: <DeliveryPage />,
+      client,
+      route: '/delivery',
+    });
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-toolbar][data-collapsed="true"]')).not.toBeNull();
+    });
+
+    expect(screen.getByRole('button', { name: /清理无效记录/u })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '更多操作' })).toBeNull();
   });
 });

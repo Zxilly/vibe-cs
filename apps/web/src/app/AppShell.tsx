@@ -3,7 +3,7 @@
 
 import { msg, t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 
 import { useExportDiagnostics } from '../data/config';
@@ -14,32 +14,35 @@ import { useNativeShell, useRevealPath } from '../data/nativeShell';
 import { useCreateProject } from '../data/projects';
 import { useTaskFeed } from '../data/tasks';
 import { stripVerbatimPaths } from '../shared/desktop/pathDisplay';
+import { useAgentStore } from '../domain/agent/agentStore';
+import {
+  dispatchAgentUiCommand,
+  subscribeAgentUiCommands,
+} from '../domain/agent/agentUiBridge';
 import { GameIconsProvider } from '../domain/hud/GameIcon';
 import { ActivityDrawer } from '../domain/task/ActivityDrawer';
 import { toast, Toaster, TooltipProvider } from '../design/feedback';
 import { TitleBarSlotContext, useShellCollapsed } from '../design/layout';
-import {
-  RouteBoundary,
-} from './boundary';
-import {
-  buildCommandList,
-  CommandPalette,
-  useCommandPalette,
-  useObjectCommands,
-  type CommandDefinition,
-} from './command';
+import { RouteBoundary } from './boundary/RouteBoundary';
+import { CommandPalette } from './command/CommandPalette';
+import { buildCommandList, type CommandDefinition } from './command/commandRegistry';
+import { useCommandPalette } from './command/useCommandPalette';
+import { useObjectCommands } from './command/useObjectCommands';
 import { routeCrumb } from './routeCrumb';
 import {
   MODE_LANDING_PATH,
-  RouteBreadcrumb,
-  SideNav,
-  type DesktopWindowAdapter,
   type ShellNavItemId,
-  useShellStore,
-  WindowTitleBar,
   workspaceModeForPath,
-} from './shell';
+} from './shell/navigation';
+import { RouteBreadcrumb } from './shell/RouteBreadcrumb';
+import { SideNav } from './shell/SideNav';
+import { useShellStore } from './shell/shellStore';
+import { type DesktopWindowAdapter, WindowTitleBar } from './shell/WindowTitleBar';
 import './routeViewport.css';
+
+const GlobalAgentDrawer = lazy(() =>
+  import('../domain/agent/GlobalAgentDrawer').then((module) => ({ default: module.GlobalAgentDrawer })),
+);
 
 export interface AppShellProps {
   /**
@@ -63,7 +66,8 @@ export interface AppShellProps {
 export function AppShell({ collapsed, adapter, badges }: AppShellProps) {
   const location = useLocation();
   const navigate = useNavigate();
-  const palette = useCommandPalette();
+  const focusedProject = /^\/projects\/[^/]+$/u.test(location.pathname);
+  const palette = useCommandPalette({ studioMode: focusedProject });
   const viewportFolded = useShellCollapsed();
   const storedNavCollapsed = useShellStore((state) => state.navCollapsed);
   const storedMode = useShellStore((state) => state.mode);
@@ -71,6 +75,12 @@ export function AppShell({ collapsed, adapter, badges }: AppShellProps) {
   const acknowledgedFailedIds = useShellStore((state) => state.acknowledgedFailedIds);
   const acknowledgeFailedActivities = useShellStore((state) => state.acknowledgeFailedActivities);
   const [activityOpen, setActivityOpen] = useState(false);
+  const agentDrawerOpen = useAgentStore((state) => state.drawerOpen);
+  const agentDrawerVisible = agentDrawerOpen && !focusedProject;
+  const [agentDrawerMounted, setAgentDrawerMounted] = useState(false);
+  if (agentDrawerVisible && !agentDrawerMounted) setAgentDrawerMounted(true);
+  const openAgentDrawer = useAgentStore((state) => state.openAgentDrawer);
+  const closeAgentDrawer = useAgentStore((state) => state.closeAgentDrawer);
   const [studioSlot, setStudioSlot] = useState<HTMLDivElement | null>(null);
   const [activityUnread, setActivityUnread] = useState(0);
   const [paletteQuery, setPaletteQuery] = useState('');
@@ -112,7 +122,6 @@ export function AppShell({ collapsed, adapter, badges }: AppShellProps) {
   const mode = routeMode ?? storedMode;
 
   const crumb = routeCrumb(location.pathname, location.search);
-  const focusedProject = /^\/projects\/[^/]+$/u.test(location.pathname);
 
   useEffect(() => {
     if (routeMode === null) return;
@@ -126,9 +135,42 @@ export function AppShell({ collapsed, adapter, badges }: AppShellProps) {
     setActivityOpen(false);
   }, [location.pathname, location.search]);
 
-  const goTo = (to: string) => {
+  const goTo = useCallback((to: string) => {
     void navigate(to);
-  };
+  }, [navigate]);
+
+  const summonAgent = useCallback(() => {
+    if (focusedProject) {
+      dispatchAgentUiCommand({ action: 'set_workspace_layout', showPanels: ['agent'] });
+      globalThis.setTimeout(() => {
+        const input = document.querySelector<HTMLTextAreaElement>('textarea[aria-label]');
+        input?.focus();
+      }, 0);
+      return;
+    }
+    if (useAgentStore.getState().drawerOpen) {
+      closeAgentDrawer();
+    } else {
+      openAgentDrawer();
+    }
+  }, [closeAgentDrawer, focusedProject, openAgentDrawer]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 'a') {
+        event.preventDefault();
+        summonAgent();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [summonAgent]);
+
+  useEffect(() => subscribeAgentUiCommands((command) => {
+    if (command.action === 'navigate') {
+      goTo(command.route);
+    }
+  }), [goTo]);
 
   const runExportDiagnostics = useCallback(() => {
     exportDiagnostics.mutate(undefined, {
@@ -155,11 +197,19 @@ export function AppShell({ collapsed, adapter, badges }: AppShellProps) {
 
   const actionCommands = useMemo<readonly CommandDefinition[]>(() => [
     {
+      id: 'action.summon-agent',
+      group: 'action',
+      title: msg`召唤 Agent 助手`,
+      hint: msg({ message: 'Ctrl+Shift+A', context: 'palette-hint' }),
+      keywords: ['agent', 'ai', 'copilot', '助手', '创作', '复盘'],
+      run: () => summonAgent(),
+    },
+    {
       id: 'action.import-demo',
       group: 'action',
       title: msg`导入 Demo`,
-      hint: msg({ message: '选择 .dem 文件', context: 'palette-hint' }),
-      keywords: ['import', 'demo', 'dem', '导入', '比赛'],
+      hint: msg({ message: '选择 .dem 或 .zip 文件', context: 'palette-hint' }),
+      keywords: ['import', 'demo', 'dem', 'zip', '导入', '比赛'],
       run: ({ navigate: nav }) => {
         if (!nativeShell.available) {
           nav('/library');
@@ -168,13 +218,28 @@ export function AppShell({ collapsed, adapter, badges }: AppShellProps) {
         void nativeShell
           .chooseFiles({
             title: t`导入 Demo`,
-            filters: [{ name: 'CS2 Demo', extensions: ['dem'] }],
+            filters: [{ name: 'CS2 Demo', extensions: ['dem', 'zip'] }],
           })
           .then((paths) => {
             if (paths.length === 0) return;
             importDemos.mutate(paths, {
-              onSuccess: () => {
-                toast.success(t`已导入 ${paths.length} 个 Demo`);
+              onSuccess: (result) => {
+                const importedCount = result.imported + result.updated;
+                if (result.errors.length > 0 && importedCount === 0) {
+                  toast.error(t`导入 Demo 失败`, {
+                    description: result.errors[0],
+                  });
+                  return;
+                }
+                if (result.errors.length > 0) {
+                  toast.info(t`已导入 ${importedCount} 个 Demo，${result.errors.length} 个未完成`, {
+                    description: result.errors[0],
+                  });
+                } else if (importedCount === 0 && result.skipped > 0) {
+                  toast.info(t`所选 ${result.skipped} 个文件已在资料库中，已自动跳过`);
+                } else {
+                  toast.success(t`已导入 ${importedCount > 0 ? importedCount : paths.length} 个 Demo`);
+                }
                 nav('/library');
               },
               onError: (error) => {
@@ -219,7 +284,7 @@ export function AppShell({ collapsed, adapter, badges }: AppShellProps) {
       keywords: ['diagnostics', 'export', 'debug', '诊断', '日志'],
       run: () => runExportDiagnostics(),
     },
-  ], [createProject, importDemos, nativeShell, runExportDiagnostics]);
+  ], [createProject, importDemos, nativeShell, runExportDiagnostics, summonAgent]);
 
   const switchMode = (nextMode: typeof mode) => {
     if (nextMode === mode) return;
@@ -252,6 +317,8 @@ export function AppShell({ collapsed, adapter, badges }: AppShellProps) {
             navCollapsed={folded ? true : focusedProject ? false : navCollapsed}
             adapter={adapter}
             onOpenCommandPalette={palette.openPalette}
+            onOpenAgent={summonAgent}
+            agentOpen={agentDrawerOpen && !focusedProject}
             onOpenActivity={() => setActivityOpen(true)}
             activityUnreadCount={activityUnread}
             activityActiveCount={activityActiveCount}
@@ -307,6 +374,18 @@ export function AppShell({ collapsed, adapter, badges }: AppShellProps) {
             onClose={() => setActivityOpen(false)}
             onUnreadChange={setActivityUnread}
           />
+
+          {agentDrawerMounted || agentDrawerVisible ? (
+            <Suspense fallback={null}>
+              <GlobalAgentDrawer
+                open={agentDrawerVisible}
+                onClose={closeAgentDrawer}
+                pathname={location.pathname}
+                search={location.search}
+                onNavigate={goTo}
+              />
+            </Suspense>
+          ) : null}
 
           {/* Mounted once, at the shell. What belongs in it and what belongs in an
               `Alert` is settled in `design/feedback/Toast`. */}

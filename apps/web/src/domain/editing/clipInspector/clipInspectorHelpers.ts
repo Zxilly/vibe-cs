@@ -109,7 +109,7 @@ export function effectParameterLabel(key: string): string {
 type CapturePresentation = NonNullable<NonNullable<TimelineClip['capture_intent']>['presentation']>;
 
 /** Mirrors `RecordingPresentation::default()` in the domain crate. */
-export const DEFAULT_CAPTURE_PRESENTATION: CapturePresentation = {
+const DEFAULT_CAPTURE_PRESENTATION: CapturePresentation = {
   camera_fov: 90,
   viewmodel_fov: 68,
   flash_alpha: 255,

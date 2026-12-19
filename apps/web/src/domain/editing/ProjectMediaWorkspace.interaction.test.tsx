@@ -74,7 +74,7 @@ it('keeps a used source reusable for a second In/Out edit without duplicating it
   expect(onOverwrite).toHaveBeenCalledExactlyOnceWith(asset, {sourceIn: 6, sourceOut: 9}, {video: true, audio: true});
   cleanup();
   onInsert.mockClear();
-  renderInteractive(<WorkspaceHarness {...props} timelineTracks={[track]} readOnly />);
+  renderInteractive(<WorkspaceHarness {...props} timelineTracks={[track]} busy />);
   fireEvent.click(screen.getByRole('option', {name: '选择素材 Reusable source'}));
   openSourcePreview();
   expect(screen.getByRole<HTMLButtonElement>('button', {name: '在播放头插入 Reusable source'}).disabled).toBe(true);
@@ -454,7 +454,7 @@ function storyTrack(clips: TimelineClip[]): TimelineTrack {
 function panelProps(overrides: Partial<HarnessProps>): HarnessProps {
   return {
     assets: [], timelineTracks: [], projectFps: 60, selectedTimelineClipId: null,
-    matchedSourceFrame: null, pending: false, readOnly: false, busy: false,
+    matchedSourceFrame: null, pending: false, busy: false,
     canEditAsset: () => true, sourcePatchTargets: () => ({video: 'Story', audio: 'Story'}),
     importAvailable: true, relinkAvailable: true, importing: false,
     onCreateFromDemo: vi.fn(), onSelectTimelineClip: vi.fn(),

@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
 import type { ProjectChangeGroup } from '../../shared/desktop/dto';
-import { projectHistoryCommands } from './projectHistory';
+import {
+  activeAppliedChangeGroupIds,
+  latestActiveAgentChangeGroup,
+  projectHistoryCommands,
+} from './projectHistory';
 
 function group({
   id,
@@ -43,6 +47,7 @@ describe('projectHistoryCommands', () => {
     const redoAgent = group({ id: 'redo-agent', revision: 5, reverts: undoAgent.id });
     expect(projectHistoryCommands([a, undoA, interrupted, undoAgent, redoAgent])).toEqual({ undo: redoAgent, redo: null });
   });
+
   it('walks multiple Undo and Redo steps over immutable revert chains', () => {
     const a = group({ id: 'a', revision: 1 });
     const b = group({ id: 'b', revision: 2 });
@@ -70,5 +75,20 @@ describe('projectHistoryCommands', () => {
       undo: branch,
       redo: null,
     });
+  });
+
+  it('tracks the latest active Agent change group and clears it once reverted', () => {
+    const agentEdit: ProjectChangeGroup = {
+      ...group({ id: 'agent-1', revision: 2 }),
+      author: { kind: 'agent', session_id: 's1', turn_id: 't1' },
+      created_at: '2026-09-01T00:02:00Z',
+    };
+
+    expect(activeAppliedChangeGroupIds([agentEdit]).has('agent-1')).toBe(true);
+    expect(latestActiveAgentChangeGroup([agentEdit])?.id).toBe('agent-1');
+
+    const reverted = group({ id: 'revert-agent-1', revision: 3, reverts: 'agent-1' });
+    expect(activeAppliedChangeGroupIds([agentEdit, reverted]).has('agent-1')).toBe(false);
+    expect(latestActiveAgentChangeGroup([agentEdit, reverted])).toBeNull();
   });
 });

@@ -36,18 +36,7 @@ describe('/delivery', () => {
     expect(outputs).toContain('data-page-body');
     expect(outputs).toContain('data-toolbar-title="true"');
     expect(outputs).toContain('成品文件');
-  });
-
-  it('removes the retired task-record switcher from the topbar', () => {
-    expect(outputs).not.toContain('name="delivery-view"');
-    expect(outputs).not.toContain('value="tasks"');
     expect(outputs).toContain('清理无效记录');
-  });
-
-  it('gives finished files the whole page at both the current and legacy query', () => {
-    expect(outputs).not.toContain('data-split-aside');
-    expect(tasks).not.toContain('data-split-aside');
-    expect(tasks).toContain('成品文件');
   });
 
   it('invents no data while the service has not answered', () => {

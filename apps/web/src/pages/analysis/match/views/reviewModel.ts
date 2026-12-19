@@ -33,6 +33,7 @@
 
 import type { InsightCapabilityRecord, TimelineEvent } from '../../../../shared/desktop/dto';
 import type { AnalysisWorkspace, Highlight } from '../../../../shared/desktop/viewModels';
+import { rosterIndex } from './duelsModel';
 
 /* ── capabilities ────────────────────────────────────────────────────────── */
 
@@ -109,71 +110,6 @@ export function capabilityGaps(analysis: AnalysisWorkspace | undefined): readonl
     gaps.push({ id, reason: reason === '' ? null : localiseCapabilityReason(reason) });
   }
   return gaps;
-}
-
-/* ── rule 1: opening kills ───────────────────────────────────────────────── */
-
-export interface OpeningKillInsight {
-  readonly leaderId: string;
-  readonly leaderName: string;
-  readonly leaderCount: number;
-  /** Rounds that had a kill at all — the denominator of 「6 / 13」. */
-  readonly roundsWithOpening: number;
-  /** Where 「查看证据」 goes: the leader's first opening kill. */
-  readonly round: number;
-  readonly tick: number;
-}
-
-/**
- * Who took the first kill of a round most often.
- *
- * Derived from `rounds[].events` — the first event of kind `kill` in each
- * round, in tick order — which is the definition of an opening kill and needs
- * no capability flag, because the event list is the analysis itself rather than
- * a derived insight block.
- *
- * `null` when no round has a kill: an empty match produces no card rather than
- * a card that says nobody did anything.
- */
-export function openingKillInsight(analysis: AnalysisWorkspace | undefined): OpeningKillInsight | null {
-  if (analysis === undefined) return null;
-
-  const counts = new Map<string, { count: number; round: number; tick: number }>();
-  let roundsWithOpening = 0;
-
-  for (const round of analysis.rounds) {
-    const kills = round.events
-      .filter((event) => event.kind === 'kill' && event.actor !== null)
-      .toSorted((a, b) => a.tick - b.tick);
-    const first = kills[0];
-    if (first === undefined || first.actor === null) continue;
-    roundsWithOpening += 1;
-    const seen = counts.get(first.actor);
-    if (seen === undefined) {
-      counts.set(first.actor, { count: 1, round: round.number, tick: first.tick });
-    } else {
-      seen.count += 1;
-    }
-  }
-
-  let leaderId: string | null = null;
-  let leader: { count: number; round: number; tick: number } | null = null;
-  for (const [id, entry] of counts) {
-    if (leader === null || entry.count > leader.count) {
-      leaderId = id;
-      leader = entry;
-    }
-  }
-  if (leaderId === null || leader === null) return null;
-
-  return {
-    leaderId,
-    leaderName: displayName(analysis, leaderId),
-    leaderCount: leader.count,
-    roundsWithOpening,
-    round: leader.round,
-    tick: leader.tick,
-  };
 }
 
 /* ── rule 2: the decided duel ────────────────────────────────────────────── */
@@ -350,6 +286,5 @@ export function resolveCitations(
  * when it misses. An id printed as-is is ugly and true; a blank is neither.
  */
 export function displayName(analysis: AnalysisWorkspace | undefined, who: string): string {
-  const byId = analysis?.players.find((player) => player.id === who);
-  return byId?.name ?? who;
+  return rosterIndex(analysis).get(who)?.name ?? who;
 }

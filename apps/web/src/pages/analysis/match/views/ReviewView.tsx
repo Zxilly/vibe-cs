@@ -18,8 +18,7 @@ import { MatchInspectorPanel } from '../MatchInspectorPanel';
 import { NotAnalysedState } from './viewChrome';
 import { highlightSelection, matchHighlights } from './highlightModel';
 import type { MatchViewModule, MatchViewProps } from '../viewContract';
-import { Citations, InsightCards } from './reviewInsights';
-import { openingKillInsight } from './reviewModel';
+import { Citations, InsightCards, openingLeader } from './reviewInsights';
 
 /* ── the body ────────────────────────────────────────────────────────────── */
 
@@ -171,7 +170,7 @@ function ReviewInspector({
 }: MatchViewProps) {
   const id = demoId === '' ? null : demoId;
   const analysis = useMatchAnalysis(id);
-  const opening = useMemo(() => openingKillInsight(analysis.data), [analysis.data]);
+  const opening = useMemo(() => openingLeader(analysis.data), [analysis.data]);
 
   const selectedHighlight = context.highlight === null
     ? null

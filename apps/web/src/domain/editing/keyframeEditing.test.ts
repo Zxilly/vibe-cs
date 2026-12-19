@@ -2,29 +2,23 @@ import { describe, expect, it } from 'vitest';
 
 import type { TimelineClip } from '../../shared/desktop/dto';
 import {
-  canAnimateTransformProperty,
+  applySegmentBezier,
+  applySegmentInterpolation,
   clipKeyframeAtTime,
   clipLocalTimeAtTimeline,
   evaluateClipKeyframeProperty,
-  evaluateCubicBezier2D,
+  evaluateEditorKeyframes,
+  keyframeSegmentStartingAt,
   moveClipKeyframeGroup,
   removeClipKeyframe,
   removeClipKeyframeGroup,
+  segmentCubicBezier,
   setClipPanAtTime,
   setClipTransformAtTime,
   setClipVolumeAtTime,
   transformAnimationBlockReason,
-  upsertClipKeyframe,
-  applySegmentBezier,
-  applySegmentHandles,
-  applySegmentInterpolation,
-  evaluateEditorKeyframes,
-  keyframeSegmentStartingAt,
-  segmentCubicBezier,
-  segmentHandles,
-  segmentTangentsFromBezier,
-  segmentTangentsFromHandles,
   updateClipKeyframeTangent,
+  upsertClipKeyframe,
 } from './keyframeEditing';
 
 const CLIP: TimelineClip = {
@@ -116,18 +110,14 @@ describe('canonical clip keyframe editing', () => {
   });
 
   it('mirrors the renderer animated-scale and rotation exclusion with explicit block reasons', () => {
-    expect(canAnimateTransformProperty(CLIP, 'scale_x')).toBe(true);
     expect(transformAnimationBlockReason(CLIP, 'scale_x')).toBeNull();
     const staticallyRotated = { ...CLIP, transform: { ...CLIP.transform, rotation: 5 } };
-    expect(canAnimateTransformProperty(staticallyRotated, 'scale_x')).toBe(false);
     expect(transformAnimationBlockReason(staticallyRotated, 'scale_x')).toBe('scale_blocked_by_static_rotation');
     const rotated = upsertClipKeyframe(CLIP, 'rotation', 0, 10, 'rotation', 60);
-    expect(canAnimateTransformProperty(rotated, 'scale_y')).toBe(false);
     expect(transformAnimationBlockReason(rotated, 'scale_y')).toBe('scale_blocked_by_rotation_keyframes');
     const scaled = upsertClipKeyframe(CLIP, 'scale_x', 0, 1.2, 'scale', 60);
-    expect(canAnimateTransformProperty(scaled, 'rotation')).toBe(false);
     expect(transformAnimationBlockReason(scaled, 'rotation')).toBe('rotation_blocked_by_scale_keyframes');
-    expect(canAnimateTransformProperty(scaled, 'opacity')).toBe(true);
+    expect(transformAnimationBlockReason(scaled, 'opacity')).toBeNull();
   });
 
   it('moves and removes a grouped frame of clip keyframes cleanly in one edit', () => {
@@ -205,33 +195,28 @@ describe('keyframe segment bezier curve', () => {
   it('maps runtime presets to the equivalent bezier handles without changing the curve', () => {
     for (const interpolation of ['linear', 'ease_in', 'ease_out', 'ease_in_out'] as const) {
       const segment = { left: kf('a', 0, 2, interpolation), right: kf('b', 2, 12) };
-      const handles = segmentHandles(segment);
-      const asBezier = applySegmentHandles(clipWith([segment.left, segment.right]), segment, handles);
+      const bezier = segmentCubicBezier(segment);
+      const asBezier = applySegmentBezier(clipWith([segment.left, segment.right]), segment, bezier);
       for (const time of [0.25, 0.5, 1, 1.5, 1.9]) {
         expect(evaluateEditorKeyframes(asBezier.keyframes, 'x', time, 0))
           .toBeCloseTo(evaluateEditorKeyframes([segment.left, segment.right], 'x', time, 0), 9);
       }
     }
-    const linear = segmentHandles({ left: kf('a', 0, 0, 'linear'), right: kf('b', 1, 1) });
-    expect(linear.p1y).toBeCloseTo(1 / 3, 9);
-    expect(linear.p2y).toBeCloseTo(2 / 3, 9);
-    expect(segmentHandles({ left: kf('a', 0, 0, 'ease_in_out'), right: kf('b', 1, 1) })).toEqual({ p1y: 0, p2y: 1 });
+    const linear = segmentCubicBezier({ left: kf('a', 0, 0, 'linear'), right: kf('b', 1, 1) });
+    expect(linear.y1).toBeCloseTo(1 / 3, 9);
+    expect(linear.y2).toBeCloseTo(2 / 3, 9);
+    expect(segmentCubicBezier({ left: kf('a', 0, 0, 'ease_in_out'), right: kf('b', 1, 1) })).toMatchObject({ y1: 0, y2: 1 });
   });
 
-  it('round-trips handles and tangents, including flat segments', () => {
-    const segment = { left: kf('a', 1, 4, 'bezier', 3), right: kf('b', 3, -2, 'linear', 0, -1.5) };
-    const handles = segmentHandles(segment);
-    expect(segmentTangentsFromHandles(segment, handles).out_tangent).toBeCloseTo(3, 9);
-    expect(segmentTangentsFromHandles(segment, handles).in_tangent).toBeCloseTo(-1.5, 9);
-    const flat = { left: kf('a', 0, 5, 'bezier', 6), right: kf('b', 1, 5, 'linear', 0) };
-    expect(segmentTangentsFromHandles(flat, segmentHandles(flat)).out_tangent).toBeCloseTo(6, 9);
-  });
-
-  it('commits handles as one canonical bezier edit on the segment keyframes only', () => {
+  it('commits bezier handles as one canonical edit on the segment keyframes only, including flat segments', () => {
     const left = kf('a', 0, 0, 'ease_in');
     const right = kf('b', 2, 10);
     const other = kf('c', 4, 0);
-    const next = applySegmentHandles(clipWith([left, right, other]), { left, right }, { p1y: 0, p2y: 1.3 });
+    const next = applySegmentBezier(
+      clipWith([left, right, other]),
+      { left, right },
+      { x1: 1 / 3, y1: 0, x2: 2 / 3, y2: 1.3 },
+    );
     expect(next.keyframes[0]).toMatchObject({ id: 'a', interpolation: 'bezier', out_tangent: 0 });
     expect(next.keyframes[1]!.in_tangent).toBeCloseTo((3 * (10 - 13)) / 2, 9);
     expect(next.keyframes[1]!.interpolation).toBe('linear');
@@ -239,11 +224,15 @@ describe('keyframe segment bezier curve', () => {
     // overshoot: value exceeds the right key inside the segment
     expect(evaluateEditorKeyframes(next.keyframes, 'x', 1.8, 0)).toBeGreaterThan(10);
     expect(applySegmentInterpolation(next, 'a', 'hold').keyframes[0]!.interpolation).toBe('hold');
+
+    const flat = { left: kf('a', 0, 5, 'bezier', 6), right: kf('b', 1, 5, 'linear', 0) };
+    const flatRoundTrip = applySegmentBezier(clipWith([flat.left, flat.right]), flat, segmentCubicBezier(flat));
+    expect(flatRoundTrip.keyframes[0]!.out_tangent).toBeCloseTo(6, 9);
   });
 
   it('matches the cubic drawn at every quarter of a descending segment', () => {
     const segment = { left: kf('a', 1, 4, 'bezier', 3), right: kf('b', 3, -2, 'linear', 0, -1.5) };
-    const { p1y, p2y } = segmentHandles(segment);
+    const { y1: p1y, y2: p2y } = segmentCubicBezier(segment);
     for (const u of [0, 0.25, 0.5, 0.75, 1]) {
       const y = 3 * (1 - u) ** 2 * u * p1y + 3 * (1 - u) * u ** 2 * p2y + u ** 3;
       expect(evaluateEditorKeyframes([segment.left, segment.right], 'x', 1 + 2 * u, 0)).toBeCloseTo(4 - 6 * y, 9);
@@ -258,13 +247,12 @@ describe('keyframe segment bezier curve', () => {
     const next = applySegmentBezier(clipWith([left, right]), segment, bezier);
 
     expect(segmentCubicBezier({ left: next.keyframes[0]!, right: next.keyframes[1]! }, next)).toEqual(bezier);
-    const tangents = segmentTangentsFromBezier(segment, bezier);
-    expect(Number.isFinite(tangents.out_tangent)).toBe(true);
-    expect(Number.isFinite(tangents.in_tangent)).toBe(true);
+    expect(Number.isFinite(next.keyframes[0]!.out_tangent)).toBe(true);
+    expect(Number.isFinite(next.keyframes[1]!.in_tangent)).toBe(true);
     // Fast ease-out should be well past 50% at midpoint t=0.5 (x=1.0s).
     const midpoint = evaluateClipKeyframeProperty(next, 'x', 1, 0);
-    expect(midpoint).toBeCloseTo(evaluateCubicBezier2D(0.5, 0.16, 1, 0.3, 1) * 10, 6);
     expect(midpoint).toBeGreaterThan(8.5);
+    expect(midpoint).toBeLessThan(10);
     // Resetting back to a named interpolation clears stored custom X metadata.
     const reset = applySegmentInterpolation(next, 'a', 'ease_in');
     expect((reset.metadata as Record<string, unknown>).keyframe_curves).toBeUndefined();

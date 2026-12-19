@@ -26,22 +26,36 @@ export interface CommandPaletteController {
   readonly togglePalette: () => void;
 }
 
-/**
- * True for Ctrl K on Windows / Linux and ⌘K on macOS.
- *
- * Shift and Alt are excluded rather than ignored: Ctrl Shift K is the browser's
- * own console shortcut in Firefox, and swallowing it here would be a surprise.
- * Exported for the interaction test, which asserts the near-misses do nothing.
- */
-export function isCommandPaletteHotkey(event: KeyboardEvent): boolean {
-  if (event.isComposing || event.keyCode === 229) return false;
-  if (!(event.ctrlKey || event.metaKey)) return false;
-  if (event.shiftKey || event.altKey) return false;
-  return event.key.toLowerCase() === 'k';
+export interface CommandPaletteHotkeyOptions {
+  /**
+   * Inside the focused Project Workspace (`/projects/:id`), Premiere's `Ctrl/Cmd+K`
+   * belongs exclusively to "Split at Playhead" across every docked panel;
+   * `Ctrl/Cmd+Shift+P` remains the keyboard chord for the Command Palette.
+   */
+  readonly studioMode?: boolean | undefined;
 }
 
-export function useCommandPalette(): CommandPaletteController {
+/**
+ * True for `Ctrl/Cmd+Shift+P` everywhere, plus `Ctrl/Cmd+K` outside Studio mode.
+ *
+ * Shift and Alt are excluded on `Ctrl/Cmd+K`: `Ctrl+Shift+K` is Firefox's console
+ * shortcut outside Studio and "Split All Tracks" inside Studio.
+ */
+export function isCommandPaletteHotkey(
+  event: KeyboardEvent,
+  options: CommandPaletteHotkeyOptions = {},
+): boolean {
+  if (event.isComposing || event.keyCode === 229) return false;
+  if (!(event.ctrlKey || event.metaKey) || event.altKey) return false;
+  const key = event.key.toLowerCase();
+  if (event.shiftKey) return key === 'p';
+  if (options.studioMode === true) return false;
+  return key === 'k';
+}
+
+export function useCommandPalette(options: CommandPaletteHotkeyOptions = {}): CommandPaletteController {
   const [open, setOpen] = useState(false);
+  const studioMode = options.studioMode === true;
 
   const openPalette = useCallback(() => {
     setOpen(true);
@@ -55,7 +69,7 @@ export function useCommandPalette(): CommandPaletteController {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!isCommandPaletteHotkey(event)) return;
+      if (!isCommandPaletteHotkey(event, { studioMode })) return;
       // A focused editor may already own Ctrl K: the Timeline binds it to
       // Premiere's Add Edit and calls preventDefault. That claim wins — a
       // navigation shortcut must never also cut a clip underneath the palette.
@@ -70,7 +84,7 @@ export function useCommandPalette(): CommandPaletteController {
     return () => {
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, []);
+  }, [studioMode]);
 
   return { open, openPalette, closePalette, togglePalette };
 }

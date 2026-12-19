@@ -13,6 +13,7 @@ import type { SourceMediaPatch } from '../sourceMediaEditing';
 export interface ProjectMediaWorkspaceProps {
   /** Relinking replaces decoded source media without discarding panel view state. */
   readonly previewEpoch?: number;
+  readonly simpleMode?: boolean | undefined;
   readonly assets: readonly MediaAsset[];
   readonly timelineTracks: readonly TimelineTrack[];
   readonly deliveryStateByClipId?: ReadonlyMap<string, TimelineClipMaterializationState>;
@@ -20,7 +21,6 @@ export interface ProjectMediaWorkspaceProps {
   readonly selectedTimelineClipId: string | null;
   readonly matchedSourceFrame: { readonly clipId: string; readonly sourceTime: number } | null;
   readonly pending: boolean;
-  readonly readOnly: boolean;
   readonly busy: boolean;
   readonly canEditAsset: (asset: MediaAsset, sourcePatch: ProjectSourcePatch) => boolean;
   readonly sourcePatchTargets: (asset: MediaAsset, sourcePatch: ProjectSourcePatch) => ProjectSourcePatchTargets;

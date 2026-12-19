@@ -58,6 +58,7 @@ import {
 } from '../../../../domain/match';
 import type { AnalysisWorkspace, PlayerAnalysis } from '../../../../shared/desktop/viewModels';
 import { MatchInspectorPanel } from '../MatchInspectorPanel';
+import { normaliseSide } from '../matchModel';
 import type { MatchContextPatch } from '../workspaceContext';
 import type { MatchViewModule, MatchViewProps } from '../viewContract';
 import {
@@ -67,6 +68,7 @@ import {
   type TeamKey,
 } from './matchAggregates';
 import { highlightSelection, matchHighlights } from './highlightModel';
+import { formatFixed, formatPercent } from './playersModel';
 import {
   EconomyPanel,
   RoundOutcomePanel,
@@ -81,24 +83,6 @@ export {
   type EconomyPanelProps,
   type RoundOutcomePanelProps,
 };
-
-/* ── formatting ──────────────────────────────────────────────────────────── */
-
-/** 「1.93」 — two decimals, the precision the artboard's K/D column prints. */
-function ratio(value: number): string {
-  return Number.isFinite(value) ? value.toFixed(2) : '—';
-}
-
-/** 「98.4」 — one decimal, as ADR is printed everywhere in this product. */
-function adr(value: number): string {
-  return Number.isFinite(value) ? value.toFixed(1) : '—';
-}
-
-/** 「62%」 from the 0…1 fraction the wire sends (`headshots ÷ kills`). */
-function percent(fraction: number): string {
-  return Number.isFinite(fraction) ? `${Math.round(fraction * 100)}%` : '—';
-}
-
 
 /* ── one team ────────────────────────────────────────────────────────────── */
 
@@ -146,15 +130,15 @@ export function TeamRosterPanel({
       header: <Trans>K/D</Trans>,
       variant: 'numeric',
       width: '4.5rem',
-      cell: (p) => ratio(p.kill_death_ratio),
+      cell: (p) => formatFixed(p.kill_death_ratio, 2),
     },
-    { id: 'adr', header: <Trans>ADR</Trans>, variant: 'numeric', width: '4.5rem', cell: (p) => adr(p.adr) },
+    { id: 'adr', header: <Trans>ADR</Trans>, variant: 'numeric', width: '4.5rem', cell: (p) => formatFixed(p.adr, 1) },
     {
       id: 'hs',
       header: <Trans>爆头率</Trans>,
       variant: 'numeric',
       width: '4.5rem',
-      cell: (p) => percent(p.headshot_rate),
+      cell: (p) => formatPercent(p.headshot_rate),
     },
   ];
 
@@ -301,18 +285,6 @@ export function TeamsPanels({
   );
 }
 
-/**
- * `TeamSummary.side` is free text on the wire (「CT」/「T」/「」). Anything else is
- * dropped rather than guessed — `matchModel.ts` makes the same call, and a badge
- * that says CT for a team that is on T is worse than no badge.
- */
-function normaliseSide(side: string | undefined): TeamSide | undefined {
-  const key = side?.trim().toLowerCase();
-  if (key === 'ct') return 'ct';
-  if (key === 't') return 't';
-  return undefined;
-}
-
 function TeamsBody({ demoId, context, updateContext }: MatchViewProps) {
   const gate = useAnalysisGate(demoId, { layout: 'split' });
   const roster = gate.analysis === undefined ? null : rosters(gate.analysis.players);
@@ -410,9 +382,9 @@ function TeamsInspector({ demoId, context, updateContext, addToVideo, collapsed 
         <Badge variant="accent">{teamName === '' ? i18n._(NO_TEAM) : teamName}</Badge>
         <dl className="grid grid-cols-2 gap-x-5 gap-y-3">
           <StatPair label={<Trans>K / D / A</Trans>} value={`${player.kills} / ${player.deaths} / ${player.assists}`} />
-          <StatPair label={<Trans>K/D</Trans>} value={ratio(player.kill_death_ratio)} />
-          <StatPair label={<Trans>ADR</Trans>} value={adr(player.adr)} />
-          <StatPair label={<Trans>爆头率</Trans>} value={percent(player.headshot_rate)} />
+          <StatPair label={<Trans>K/D</Trans>} value={formatFixed(player.kill_death_ratio, 2)} />
+          <StatPair label={<Trans>ADR</Trans>} value={formatFixed(player.adr, 1)} />
+          <StatPair label={<Trans>爆头率</Trans>} value={formatPercent(player.headshot_rate)} />
           {highlights === 0 ? null : (
             <StatPair label={<Trans>高光候选</Trans>} value={String(highlights)} />
           )}

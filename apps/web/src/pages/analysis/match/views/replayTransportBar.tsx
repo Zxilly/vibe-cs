@@ -5,7 +5,8 @@ import { Button, Slider } from '../../../../design/primitives';
 import { formatMillisecondTimecode } from '../../../../design/timeline';
 import type { ReplaySlice } from '../../../../domain/map/replayModel';
 import type { HighlightCandidate } from '../../../../domain/match';
-import { DEFAULT_PLAYBACK_RATES, Transport } from '../../../../domain/media';
+import { Transport } from '../../../../domain/media/Transport';
+import { DEFAULT_PLAYBACK_RATES } from '../../../../domain/media/transportModel';
 import type { MatchVideoAction } from '../viewContract';
 import { highlightSelection } from './highlightModel';
 import { buildMarkedClipSelection } from './replayRangeContext';
@@ -156,6 +157,7 @@ export function ReplayTransportBar({
           <Button
             size="sm"
             variant="secondary"
+            title={t`快捷键 I`}
             disabled={status !== 'ready' || effectiveTick === null}
             {...(markDisabledReason === undefined ? {} : { disabledReason: markDisabledReason })}
             onClick={() => onSetClipIn(effectiveTick === null ? null : Math.round(effectiveTick))}
@@ -165,6 +167,7 @@ export function ReplayTransportBar({
           <Button
             size="sm"
             variant="secondary"
+            title={t`快捷键 O`}
             disabled={status !== 'ready' || effectiveTick === null}
             {...(markDisabledReason === undefined ? {} : { disabledReason: markDisabledReason })}
             onClick={() => onSetClipOut(effectiveTick === null ? null : Math.round(effectiveTick))}

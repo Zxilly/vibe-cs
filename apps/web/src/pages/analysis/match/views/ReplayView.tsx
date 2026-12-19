@@ -47,7 +47,7 @@
  */
 
 import { t } from '@lingui/core/macro';
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { useMatchAnalysis, useMatchHeatPoints, useMatchReplay, useMapRadarOverview, analysisIsMissing } from '../../../../data/match';
 import { dataErrorMessage } from '../../../../data/errors';
@@ -113,6 +113,21 @@ const DEFAULT_LAYERS: ReplayLayerVisibility = {
   bomb: true,
 };
 
+function ownsReplayKey(target: EventTarget | null, key: string): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (
+    target.closest(
+      'input, textarea, select, [contenteditable="true"], [role="dialog"], [role="menu"], [role="listbox"], [data-native-3d-viewport]',
+    ) !== null
+  ) {
+    return true;
+  }
+  return (
+    key === ' ' &&
+    target.closest('button, a, [role="button"], [role="checkbox"], [role="radio"]') !== null
+  );
+}
+
 /* ── the body ────────────────────────────────────────────────────────────── */
 
 function ReplayBody({ demoId, context, updateContext, addToVideo, collapsed }: MatchViewProps) {
@@ -135,7 +150,6 @@ function ReplayBody({ demoId, context, updateContext, addToVideo, collapsed }: M
   const [sceneCutaway, setSceneCutaway] = useState(false);
   const [sceneResetToken, setSceneResetToken] = useState(0);
   const [sceneRendererReady, setSceneRendererReady] = useState(false);
-  const [clearedPlayer, setClearedPlayer] = useState(false);
   const {
     clipInTick,
     clipOutTick,
@@ -143,12 +157,14 @@ function ReplayBody({ demoId, context, updateContext, addToVideo, collapsed }: M
     setClipOutTick,
     inspectorOpen,
     setInspectorOpen,
+    clearedPlayer,
+    setClearedPlayer,
   } = useReplayClipRange();
 
   useEffect(() => {
     // oxlint-disable-next-line react/set-state-in-effect -- explicit URL player selection restores focus
     if (context.player !== null) setClearedPlayer(false);
-  }, [context.player]);
+  }, [context.player, setClearedPlayer]);
 
   const bounds = useMemo(() => roundBounds(analysis.data, context.round), [analysis.data, context.round]);
   const slice = useMemo(() => sliceReplay(replay.data, bounds), [replay.data, bounds]);
@@ -224,6 +240,44 @@ function ReplayBody({ demoId, context, updateContext, addToVideo, collapsed }: M
     return binWorldSamples(samples, calibration, floor === null ? {} : { floor });
   }, [calibration, samples, floor]);
   const floors = useMemo(() => heatFloors(heat.data), [heat.data]);
+  const replayReady = !replay.isPending && !analysis.isPending && slice !== null;
+  const shortcutRef = useRef({
+    replayReady,
+    effectiveTick,
+    togglePlay,
+    setClipInTick,
+    setClipOutTick,
+  });
+  // oxlint-disable-next-line react/refs -- latest-value ref read only inside the window keydown listener
+  shortcutRef.current = {
+    replayReady,
+    effectiveTick,
+    togglePlay,
+    setClipInTick,
+    setClipOutTick,
+  };
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+      const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+      if ((key !== ' ' && key !== 'i' && key !== 'o') || ownsReplayKey(event.target, key)) return;
+      const state = shortcutRef.current;
+      if (!state.replayReady) return;
+      if (key === ' ') {
+        event.preventDefault();
+        state.togglePlay();
+        return;
+      }
+      if (state.effectiveTick === null) return;
+      event.preventDefault();
+      const rounded = Math.round(state.effectiveTick);
+      if (key === 'i') state.setClipInTick(rounded);
+      else state.setClipOutTick(rounded);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   /* ── the three states ──────────────────────────────────────────────────── */
 

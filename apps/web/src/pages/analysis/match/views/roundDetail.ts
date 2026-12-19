@@ -87,6 +87,8 @@ export interface RoundMoment {
   readonly offsetTick: number;
   readonly kind: RoundMomentKind;
   readonly evidenceKind: EvidenceKind;
+  /** Canonical player id when this match knows the actor, else `null`. */
+  readonly actorId: string | null;
   /** Display name when this match knows the identity, else the raw string. */
   readonly actor: string | null;
   readonly target: string | null;
@@ -169,6 +171,7 @@ export function buildRoundDetail(
       offsetTick: Math.max(0, event.tick - round.start_tick),
       kind: event.kind,
       evidenceKind: EVIDENCE_KIND_OF[event.kind],
+      actorId: event.actor === null || event.actor === '' ? null : (directory.get(event.actor)?.id ?? null),
       actor: displayName(event.actor, directory),
       target: displayName(event.target, directory),
       weapon: event.weapon === null || event.weapon === '' ? null : event.weapon,

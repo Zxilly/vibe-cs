@@ -40,7 +40,7 @@ import { SquareRegular } from '@fluentui/react-icons/svg/square';
 import { SubtractRegular } from '@fluentui/react-icons/svg/subtract';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
-import { Bell, Search } from 'lucide-react';
+import { Bell, Search, Sparkles } from 'lucide-react';
 import {
   useCallback,
   useEffect,
@@ -133,6 +133,9 @@ export interface WindowTitleBarProps {
   onOpenCommandPalette?: (() => void) | undefined;
   /** Opens the shell-level background activity drawer. */
   onOpenActivity?: (() => void) | undefined;
+  /** Opens or toggles the app-wide Agent Co-Pilot drawer. */
+  onOpenAgent?: (() => void) | undefined;
+  agentOpen?: boolean | undefined;
   activityUnreadCount?: number | undefined;
   activityActiveCount?: number | undefined;
   activityFailedCount?: number | undefined;
@@ -174,6 +177,8 @@ export function WindowTitleBar({
   crumb,
   onOpenCommandPalette,
   onOpenActivity,
+  onOpenAgent,
+  agentOpen = false,
   activityUnreadCount = 0,
   activityActiveCount = 0,
   activityFailedCount = 0,
@@ -337,7 +342,7 @@ export function WindowTitleBar({
               data-window-no-drag
               data-titlebar-command
               aria-label={t`跳转、搜索比赛或作品`}
-              title={t`跳转、搜索比赛或作品`}
+              title={t`跳转、搜索比赛或作品 (Ctrl+Shift+P)`}
               onClick={onOpenCommandPalette}
               className="text-neutral-600 hover:not-disabled:text-text"
             >
@@ -351,6 +356,24 @@ export function WindowTitleBar({
       )}
 
       <div className="flex min-w-0 items-stretch justify-end">
+        {studioSlot !== undefined || onOpenAgent === undefined ? null : (
+          <Button
+            variant={agentOpen ? 'primary' : 'secondary'}
+            size="sm"
+            data-window-no-drag
+            data-titlebar-agent
+            aria-pressed={agentOpen}
+            title={t`Agent 助手 (Ctrl+Shift+A)`}
+            onClick={onOpenAgent}
+            className={cn(
+              'ml-2 self-center gap-1.5',
+              !agentOpen && 'border-divider text-neutral-700 hover:not-disabled:border-neutral-400 hover:not-disabled:text-text',
+            )}
+          >
+            <Sparkles size={14} strokeWidth={1.6} aria-hidden="true" />
+            <span className="hidden sm:inline"><Trans>Agent</Trans></span>
+          </Button>
+        )}
         {onOpenActivity === undefined ? null : (() => {
           const attentionCount = activityActiveCount + activityFailedCount;
           const badgeCount = activityUnreadCount > 0 ? activityUnreadCount : attentionCount;

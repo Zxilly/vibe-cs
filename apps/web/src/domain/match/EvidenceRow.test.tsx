@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
 import { renderMarkup } from '../../test/render';
-import { EvidenceRow, EvidenceRowSkeleton } from './EvidenceRow';
+import { EvidenceRow } from './EvidenceRow';
 import { EVIDENCE } from './matchFixtures.testing';
-import { formatTickCount, TICK_GROUP_SEPARATOR } from './matchTime';
+import { TICK_GROUP_SEPARATOR } from './matchTime';
 
 describe('EvidenceRow', () => {
   it('draws the Inspector 「回合内证据」 row of the 03 比赛工作区 artboard', () => {
@@ -62,8 +62,7 @@ describe('EvidenceRow', () => {
 
     expect(html).toContain('38:46');
     expect(html).not.toContain(`>148${TICK_GROUP_SEPARATOR}920<`);
-    // Raw protocol positions are not part of the visible copy or tooltip.
-    expect(html).not.toContain(formatTickCount(148_920));
+    expect(html).not.toContain(`148${TICK_GROUP_SEPARATOR}920`);
   });
 
   it('names the evidence kind in words as well as with a glyph', () => {
@@ -166,16 +165,5 @@ describe('EvidenceRow', () => {
 
   it('renders with no backend, no store and no query', () => {
     expect(() => renderMarkup(<EvidenceRow evidence={EVIDENCE} />)).not.toThrow();
-  });
-});
-
-describe('EvidenceRowSkeleton', () => {
-  it('holds the row box and says nothing about progress', () => {
-    const html = renderMarkup(<EvidenceRowSkeleton />);
-
-    expect(html).toContain('data-evidence-row-skeleton=""');
-    expect(html).toContain('min-h-[var(--h-row-evidence)]');
-    expect(html).toContain('animate-pulse');
-    expect(html).not.toMatch(/\d+\s*%<\//u);
   });
 });

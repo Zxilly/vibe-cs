@@ -76,13 +76,15 @@ function HighlightsBody({ demoId, context, updateContext, addToVideo, collapsed 
     () => highlightPage(visible, currentPage),
     [visible, currentPage],
   );
-  const focusedCurrent = current ?? highlights[0]?.id ?? null;
+  const focusedCurrent = current !== null && visible.some((highlight) => highlight.id === current)
+    ? current
+    : visible[0]?.id ?? null;
   useEffect(() => {
-    if (current !== null) listRef.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest' });
-  }, [current, currentPage, pageHighlights]);
+    if (focusedCurrent !== null) listRef.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest' });
+  }, [focusedCurrent, currentPage, pageHighlights]);
   const batch = useMemo(
-    () => visibleSelection(selected, pageHighlights),
-    [selected, pageHighlights],
+    () => visibleSelection(selected, visible),
+    [selected, visible],
   );
 
   useEffect(() => {
@@ -308,7 +310,8 @@ function HighlightsBody({ demoId, context, updateContext, addToVideo, collapsed 
               <Trans>清空选择</Trans>
             </Button>
           </SelectionBar>
-        ) : (
+        ) : null}
+        {collapsed && batch.length > 0 && visible.length <= HIGHLIGHT_PAGE_SIZE ? null : (
           <Pagination
             page={currentPage}
             pageSize={HIGHLIGHT_PAGE_SIZE}
@@ -316,7 +319,6 @@ function HighlightsBody({ demoId, context, updateContext, addToVideo, collapsed 
             summary={<Trans>共 {highlights.length} 条高光，当前筛出 {visible.length} 条</Trans>}
             onPageChange={(next) => {
               setPage(next);
-              setSelected(new Set());
             }}
           />
         )}

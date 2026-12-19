@@ -13,7 +13,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import { renderMarkup } from '../test/render';
 import { AppShell } from './AppShell';
-import { resetShellStore } from './shell';
+import { resetShellStore } from './shell/shellStore';
 
 function renderShell(
   at: string,

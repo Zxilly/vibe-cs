@@ -4,7 +4,6 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 
 export const SETTINGS_ITEM_SECTION = {
   appearance: 'app',
-  updates: 'app',
   storage: 'files',
   'watch-folders': 'files',
   steam: 'files',
@@ -14,7 +13,6 @@ export const SETTINGS_ITEM_SECTION = {
   'video-output': 'game',
   model: 'ai',
   conversations: 'ai',
-  behavior: 'ai',
   runtime: 'advanced',
   dependencies: 'advanced',
   capture: 'advanced',

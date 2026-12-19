@@ -7,6 +7,7 @@ import { DataTable, type DataTableColumn } from '../../../../design/data';
 import { Badge, Button, MenuItem } from '../../../../design/primitives';
 import { formatTickTimecode, formatWeaponName } from '../../../../domain/match';
 import type { PlayerMatchupInsightRecord } from '../../../../shared/desktop/dto';
+import type { MatchVideoAction } from '../viewContract';
 import {
   cellWashPercent,
   type DuelMatrix,
@@ -183,6 +184,8 @@ export interface OpeningDuelTableProps {
   readonly activeRound: number | null;
   readonly onSelectRound: (duel: OpeningDuel) => void;
   readonly onLocate: (duel: OpeningDuel) => void;
+  readonly addToVideo?: MatchVideoAction | undefined;
+  readonly onAddDuel?: ((duel: OpeningDuel) => void) | undefined;
 }
 
 /** 首杀对决 — one row per round that had an attributed first kill. */
@@ -193,6 +196,8 @@ export function OpeningDuelTable({
   activeRound,
   onSelectRound,
   onLocate,
+  addToVideo,
+  onAddDuel,
 }: OpeningDuelTableProps) {
   const columns = useMemo<readonly DataTableColumn<OpeningDuel>[]>(
     () => [
@@ -255,18 +260,35 @@ export function OpeningDuelTable({
       {
         id: 'locate',
         headerLabel: t`定位`,
+        align: 'end',
         hideable: false,
-        width: '86px',
+        width: onAddDuel === undefined ? '86px' : '176px',
         cell: (duel) => (
-          <Button variant="ghost" size="sm" onClick={() => onLocate(duel)}>
-            {/* Untagged, so it shares `EvidenceRow`'s 「定位」 catalogue entry —
-                it is the same product action seeking the same playhead. */}
-            <Trans>定位</Trans>
-          </Button>
+          <span className="inline-flex items-center justify-end gap-1.5">
+            <Button variant="ghost" size="sm" onClick={() => onLocate(duel)}>
+              {/* Untagged, so it shares `EvidenceRow`'s 「定位」 catalogue entry —
+                  it is the same product action seeking the same playhead. */}
+              <Trans>定位</Trans>
+            </Button>
+            {onAddDuel === undefined ? null : (
+              <Button
+                variant="secondary"
+                size="sm"
+                data-duel-add-opening={duel.eventId}
+                disabled={addToVideo?.disabled === true}
+                {...(addToVideo?.disabledReason === undefined
+                  ? {}
+                  : { disabledReason: addToVideo.disabledReason })}
+                onClick={() => onAddDuel(duel)}
+              >
+                <Trans>加入作品</Trans>
+              </Button>
+            )}
+          </span>
         ),
       },
     ],
-    [index, tickRate, onLocate],
+    [index, tickRate, onLocate, addToVideo?.disabled, addToVideo?.disabledReason, onAddDuel],
   );
 
   return (
@@ -317,6 +339,8 @@ export interface PairKillListProps {
   readonly kills: readonly PairKill[];
   readonly tickRate: number;
   readonly onLocate: (kill: PairKill) => void;
+  readonly addToVideo?: MatchVideoAction | undefined;
+  readonly onAddKill?: ((kill: PairKill) => void) | undefined;
   readonly onBack?: (() => void) | undefined;
 }
 
@@ -333,6 +357,8 @@ export function PairKillList({
   kills,
   tickRate,
   onLocate,
+  addToVideo,
+  onAddKill,
   onBack,
 }: PairKillListProps) {
   return (
@@ -373,6 +399,20 @@ export function PairKillList({
               <Button variant="ghost" size="sm" onClick={() => onLocate(kill)}>
                 <Trans>定位</Trans>
               </Button>
+              {onAddKill === undefined ? null : (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  data-duel-add-kill={kill.eventId}
+                  disabled={addToVideo?.disabled === true}
+                  {...(addToVideo?.disabledReason === undefined
+                    ? {}
+                    : { disabledReason: addToVideo.disabledReason })}
+                  onClick={() => onAddKill(kill)}
+                >
+                  <Trans>加入作品</Trans>
+                </Button>
+              )}
             </li>
           ))}
         </ul>

@@ -171,14 +171,3 @@ export function patchWorkspaceContext(
       : patch.highlight,
   };
 }
-
-/**
- * A shareable address for a workspace state — what the command palette, the
- * Agent's 「定位」 and a crumb all need.
- *
- * The demo id is encoded because §7 made it a path segment and ids come from
- * the file system.
- */
-export function matchWorkspaceHref(demoId: string, context: MatchWorkspaceContext): string {
-  return `/match/${encodeURIComponent(demoId)}?${writeWorkspaceContext(context).toString()}`;
-}

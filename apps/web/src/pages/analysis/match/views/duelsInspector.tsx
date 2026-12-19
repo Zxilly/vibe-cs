@@ -17,6 +17,7 @@ import {
   type RosterEntry,
 } from './duelsModel';
 import { PairKillList } from './duelsTables';
+import { killClipSelection } from './killSelection';
 import { openingEvidence } from './openingEvidence';
 import { formatFixed, NO_VALUE } from './playersModel';
 
@@ -197,12 +198,25 @@ export function DuelsInspector({ demoId, context, updateContext, addToVideo, col
     if (selectedDuel !== undefined) {
       const killerName = index.get(selectedDuel.killerId)?.name ?? selectedDuel.killerId;
       const victimName = index.get(selectedDuel.victimId)?.name ?? selectedDuel.victimId;
+      const roundRecord = analysis.data.rounds.find((entry) => entry.number === selectedDuel.round);
       return (
         <MatchInspectorPanel
           title={<Trans>首杀 · 第 {selectedDuel.round} 回合</Trans>}
           summary={`${killerName} → ${victimName}`}
-          addToVideo={duelDisabledAction}
-          hideAddAction
+          addToVideo={addToVideo}
+          addLabel={<Trans>把这次首杀加入作品</Trans>}
+          selection={killClipSelection({
+            evidenceId: selectedDuel.eventId,
+            round: selectedDuel.round,
+            tick: selectedDuel.tick,
+            tickRate: analysis.data.tick_rate,
+            killerId: selectedDuel.killerId,
+            killerName,
+            victimName,
+            weapon: selectedDuel.weapon,
+            roundStartTick: roundRecord?.start_tick,
+            roundEndTick: roundRecord?.end_tick,
+          })}
           collapsed={collapsed}
           secondaryActions={
             <>
@@ -296,8 +310,26 @@ export function DuelsInspector({ demoId, context, updateContext, addToVideo, col
           kills={pairKills(analysis.data.rounds, player.id, opponent.id)}
           tickRate={analysis.data.tick_rate}
           onLocate={(kill) =>
-            updateContext({ view: 'replay', round: kill.round, tick: kill.tick })
+            updateContext({ view: 'replay', round: kill.round, tick: kill.tick, player: player.id })
           }
+          addToVideo={addToVideo}
+          onAddKill={(kill) => {
+            const roundRecord = analysis.data.rounds.find((entry) => entry.number === kill.round);
+            addToVideo.onAdd?.(
+              killClipSelection({
+                evidenceId: kill.eventId,
+                round: kill.round,
+                tick: kill.tick,
+                tickRate: analysis.data.tick_rate,
+                killerId: player.id,
+                killerName: player.name,
+                victimName: opponent.name,
+                weapon: kill.weapon,
+                roundStartTick: roundRecord?.start_tick,
+                roundEndTick: roundRecord?.end_tick,
+              }),
+            );
+          }}
           onBack={() => {
             setOpponentId(null);
             if (context.player === null) updateContext({ player: player.id });

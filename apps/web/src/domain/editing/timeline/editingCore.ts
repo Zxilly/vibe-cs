@@ -224,13 +224,6 @@ export function splitRippleClip(
   return reflow(next);
 }
 
-export function deleteRippleClip(
-  clips: readonly TimelineClip[],
-  clipId: string,
-): TimelineClip[] {
-  return deleteRippleClips(clips, new Set([clipId]));
-}
-
 export function deleteRippleClips(
   clips: readonly TimelineClip[],
   clipIds: ReadonlySet<string>,

@@ -1,8 +1,6 @@
 import { i18n } from '@lingui/core';
 import { beforeAll, describe, expect, it } from 'vitest';
 
-import { LEGACY_UI_TERMS } from '../../terminology';
-
 import {
   activeNavItemId,
   SHELL_NAV_FOOTER_ITEM,
@@ -16,17 +14,6 @@ beforeAll(() => {
 });
 
 describe('the nav table mirrors Frame.dc.html', () => {
-  it('contains none of the legacy IA nouns in shell chrome', () => {
-    const chrome = [
-      ...(['edit', 'analysis'] as const).flatMap((mode) => shellNavGroups(mode)).flatMap((group) =>
-        group.label === null ? [] : [i18n._(group.label)],
-      ),
-      ...SHELL_NAV_ITEMS.map((item) => i18n._(item.label)),
-    ].join('\n');
-
-    for (const legacy of LEGACY_UI_TERMS) expect(chrome).not.toContain(legacy);
-  });
-
   it('keeps the four editing groups in the order the frame declares them', () => {
     const groups = shellNavGroups('edit');
     expect(groups.map((group) => group.id)).toEqual([
@@ -102,7 +89,7 @@ describe('activeNavItemId', () => {
   });
 
   it('keeps all project entry points in the project module', () => {
-    expect(activeNavItemId('/projects/new')).toBe('projects');
+    expect(activeNavItemId('/projects')).toBe('projects');
     expect(activeNavItemId('/projects/p-1')).toBe('projects');
   });
 
@@ -112,8 +99,6 @@ describe('activeNavItemId', () => {
 
   it('follows a nested route to its section', () => {
     expect(activeNavItemId('/players/kael')).toBe('players');
-    expect(activeNavItemId('/recording/A-2481')).toBeNull();
-    expect(activeNavItemId('/editor/P-118')).toBeNull();
   });
 
   it('keeps shared tasks outside the editing navigation', () => {

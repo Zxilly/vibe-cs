@@ -200,8 +200,8 @@ describe('unified project workspace — track controls, keyframes and agent HITL
             { id: 'request-1:tool:1', name: 'read_workspace', input: {}, output: { revision: 1 }, status: 'completed' },
             {
               id: 'request-1:tool:2',
-              name: 'request_project_recording',
-              input: { projectId: PROJECT.id, baseRevision: 1, clipIds: [CLIP_A] },
+              name: 'request_confirmation',
+              input: { action: 'recording', projectId: PROJECT.id, baseRevision: 1, clipIds: [CLIP_A], summary: '录制缺失片段' },
               output: {
                 status: 'requires_human_confirmation',
                 action: 'recording',
@@ -241,8 +241,8 @@ describe('unified project workspace — track controls, keyframes and agent HITL
         kind: 'assistant', id: 'a-blocked-export', at: '2026-08-28T10:01:00Z', content: '',
         tool_calls: [{
           id: 'request-blocked:tool:1',
-          name: 'request_project_export',
-          input: { projectId: PROJECT.id, baseRevision: PROJECT.revision },
+          name: 'request_confirmation',
+          input: { action: 'export', projectId: PROJECT.id, baseRevision: PROJECT.revision, summary: '导出成片' },
           output: { status: 'requires_human_confirmation', action: 'export', projectId: PROJECT.id, baseRevision: PROJECT.revision },
           status: 'awaiting_confirmation',
         }],
@@ -267,8 +267,8 @@ describe('unified project workspace — track controls, keyframes and agent HITL
         kind: 'assistant', id: 'a-stale-export', at: '2026-08-28T10:01:00Z', content: '',
         tool_calls: [{
           id: 'request-stale:tool:1',
-          name: 'request_project_export',
-          input: { projectId: RECORDED_PROJECT.id, baseRevision: RECORDED_PROJECT.revision + 1 },
+          name: 'request_confirmation',
+          input: { action: 'export', projectId: RECORDED_PROJECT.id, baseRevision: RECORDED_PROJECT.revision + 1, summary: '导出成片' },
           output: {
             status: 'requires_human_confirmation', action: 'export',
             projectId: RECORDED_PROJECT.id, baseRevision: RECORDED_PROJECT.revision + 1,
@@ -297,7 +297,7 @@ describe('unified project workspace — track controls, keyframes and agent HITL
         content: '',
         tool_calls: [{
           id: 'request-failed:tool:1',
-          name: 'apply_project_patch',
+          name: 'edit_project',
           input: { projectId: PROJECT.id, baseRevision: 1 },
           output: { error: 'invalid Project Patch: missing field id' },
           status: 'failed',
@@ -354,8 +354,8 @@ describe('unified project workspace — track controls, keyframes and agent HITL
           kind: 'assistant', id: 'a-hitl', at: '2026-08-28T10:01:00Z', content: '',
           tool_calls: [{
             id: 'request-hitl:tool:1',
-            name: 'request_project_export',
-            input: { projectId: PROJECT.id, baseRevision: PROJECT.revision },
+            name: 'request_confirmation',
+            input: { action: 'export', projectId: PROJECT.id, baseRevision: PROJECT.revision, summary: '导出成片' },
             output: { status: 'requires_human_confirmation', action: 'export', projectId: PROJECT.id, baseRevision: PROJECT.revision },
             status: 'awaiting_confirmation',
           }],
@@ -389,8 +389,8 @@ describe('unified project workspace — track controls, keyframes and agent HITL
       entries: [{
         kind: 'assistant', id: 'a-reject', at: '2026-08-28T10:01:00Z', content: '',
         tool_calls: [{
-          id: 'request-reject:tool:1', name: 'request_project_export',
-          input: { projectId: PROJECT.id, baseRevision: PROJECT.revision },
+          id: 'request-reject:tool:1', name: 'request_confirmation',
+          input: { action: 'export', projectId: PROJECT.id, baseRevision: PROJECT.revision, summary: '导出成片' },
           output: { status: 'requires_human_confirmation', action: 'export', projectId: PROJECT.id, baseRevision: PROJECT.revision },
           status: 'awaiting_confirmation',
         }],

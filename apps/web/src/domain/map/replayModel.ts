@@ -9,7 +9,6 @@ export {
   frameIndexAtTick,
   normaliseSide,
   replayEventsBetween,
-  replayPlayerPov,
   roundBounds,
   sliceReplay,
   type ReplaySlice,

@@ -8,7 +8,6 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { MATCH_ROSTER_SIZE, OVERTIME_ROUNDS } from '../../../../domain/densityFixtures';
 import { renderMarkup } from '../../../../test/render';
 import { markupAt } from '../test/renderWorkspace';
 import {
@@ -232,12 +231,12 @@ describe('the Inspector summary', () => {
 });
 
 describe('density — the real volumes of `domain/densityFixtures`', () => {
-  const analysis = densityAnalysis(OVERTIME_ROUNDS, 4);
+  const analysis = densityAnalysis(30, 4);
 
   it('keeps the matrix at half a roster squared', () => {
     const big = duelMatrix(analysis, 'A');
-    expect(big.rows).toHaveLength(MATCH_ROSTER_SIZE / 2);
-    expect(big.columns).toHaveLength(MATCH_ROSTER_SIZE / 2);
+    expect(big.rows).toHaveLength(5);
+    expect(big.columns).toHaveLength(5);
     const html = renderMarkup(
       <DuelMatrixTable
         matrix={big}
@@ -256,7 +255,7 @@ describe('density — the real volumes of `domain/densityFixtures`', () => {
 
   it('keeps the opening-duel table at one row per round', () => {
     const duels = openingEvidence(analysis.rounds, analysis.players).duels;
-    expect(duels).toHaveLength(OVERTIME_ROUNDS);
+    expect(duels).toHaveLength(30);
     const html = renderMarkup(
       <OpeningDuelTable
         duels={duels}
@@ -267,6 +266,6 @@ describe('density — the real volumes of `domain/densityFixtures`', () => {
         onLocate={() => undefined}
       />,
     );
-    expect(html.match(/data-row-id="/gu)).toHaveLength(OVERTIME_ROUNDS);
+    expect(html.match(/data-row-id="/gu)).toHaveLength(30);
   });
 });

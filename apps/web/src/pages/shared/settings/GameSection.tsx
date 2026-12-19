@@ -47,21 +47,21 @@ import { useState } from 'react';
 import { MapGeometrySettings } from './MapGeometrySettings';
 
 import { Skeleton } from '../../../design/data';
-import { Alert, StatusDot, toast, type StatusDotStatus } from '../../../design/feedback';
+import { Alert, StatusDot, toast } from '../../../design/feedback';
 import { Badge, Button, cn, Seg, Slider } from '../../../design/primitives';
 import { useAppConfig, useQuickCheck, useStorageStatus, useUpdateAppConfig } from '../../../data/config';
 import { useNativeShell, useNativeShellAction, useOpenDirectory } from '../../../data/nativeShell';
+import { formatBytes } from '../../../domain/media/outputModel';
 import type {
   AppConfig,
   DependencyCheck,
   DependencyKind,
-  DependencyState,
   RecordingVoicePolicy,
 } from '../../../shared/desktop/dto';
 import { RouteLink } from '../navigation/RouteLink';
 import { settingsPath } from './settingsRoutes';
 import {
-  formatBytes,
+  dependencyDotStatus,
   PathReadout,
   SettingsBlock,
   SettingsRow,
@@ -193,7 +193,7 @@ export function GameSection() {
               <div className="flex items-center gap-2.5">
                 {storage.data === undefined ? null : (
                   <span className="font-mono text-xs tabular-nums text-neutral-700">
-                    <Trans>剩余 {formatBytes(storage.data.filesystem_available_bytes)}</Trans>
+                    <Trans>剩余 {formatBytes(storage.data.filesystem_available_bytes) ?? '—'}</Trans>
                   </span>
                 )}
                 <Button
@@ -303,7 +303,7 @@ export function GameSection() {
                         : 'border-fail-border bg-fail-surface text-fail-text',
                     )}
                   >
-                    <StatusDot status={dotStatus(check.state)} size="sm" />
+                    <StatusDot status={dependencyDotStatus(check.state)} size="sm" />
                     {check.state === 'ready' ? <Trans>就绪</Trans> : <Trans>需要配置</Trans>}
                   </Badge>
                 </li>
@@ -377,7 +377,7 @@ function GameLocationReadout({
 
   return (
     <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs" data-game-location={specified ? 'specified' : detected ? 'detected' : 'none'}>
-      {check === undefined ? null : <StatusDot status={dotStatus(check.state)} />}
+      {check === undefined ? null : <StatusDot status={dependencyDotStatus(check.state)} />}
       <span className="text-neutral-600">
         {specified ? (
           <Trans>手动指定</Trans>
@@ -392,18 +392,6 @@ function GameLocationReadout({
   );
 }
 
-/**
- * Two states, so two dots.
- *
- * The paragraph here used to argue that an unclassifiable state should paint
- * `idle` rather than `ok`, because `StatusDot` has no 「不知道」 colour and
- * green would be the one answer that could be actively wrong. That argument was
- * about an open string; `DependencyState` is `ready | missing`, and there is
- * nothing left to be unable to classify.
- */
-function dotStatus(state: DependencyState): StatusDotStatus {
-  return state === 'ready' ? 'ok' : 'fail';
-}
 
 interface RollRowProps {
   readonly label: string;

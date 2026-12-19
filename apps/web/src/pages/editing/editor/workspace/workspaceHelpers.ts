@@ -79,9 +79,22 @@ export function findClip(project: Project, clipId: string | null) {
   return null;
 }
 
+const NON_TEXT_INPUT_TYPES = new Set([
+  'range',
+  'checkbox',
+  'radio',
+  'button',
+  'submit',
+  'reset',
+  'color',
+  'file',
+  'image',
+]);
+
 export function isWorkspaceTextEditingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
-  return target.isContentEditable || target.matches('input, textarea, select, [role="textbox"]');
+  if (target instanceof HTMLInputElement) return !NON_TEXT_INPUT_TYPES.has(target.type);
+  return target.isContentEditable || target.matches('textarea, select, [role="textbox"]');
 }
 
 export function expandClipSelection(
@@ -116,18 +129,16 @@ export function expandClipSelection(
 
 export async function exportTimelineInterchangeFile({
   nativeShell,
-  readOnly,
   current,
   assets,
   format,
 }: {
   readonly nativeShell: NativeShell;
-  readonly readOnly: boolean;
   readonly current: Project;
   readonly assets: readonly MediaAsset[];
   readonly format: TimelineInterchangeFormat;
 }): Promise<void> {
-  if (!nativeShell.available || readOnly) return;
+  if (!nativeShell.available) return;
   const result = exportTimelineInterchange(current, assets, format);
   // Windows forbids these characters, the C0 controls included, in file names.
   // oxlint-disable-next-line eslint/no-control-regex -- the control range is the point of the pattern
@@ -147,13 +158,11 @@ export async function exportTimelineInterchangeFile({
 
 export async function importTimelineInterchangeFile({
   nativeShell,
-  readOnly,
   current,
   assets,
   mutate,
 }: {
   readonly nativeShell: NativeShell;
-  readonly readOnly: boolean;
   readonly current: Project;
   readonly assets: readonly MediaAsset[];
   readonly mutate: (
@@ -163,7 +172,7 @@ export async function importTimelineInterchangeFile({
     onSuccess?: (result: ProjectPatchResult) => void,
   ) => void;
 }): Promise<void> {
-  if (!nativeShell.available || readOnly) return;
+  if (!nativeShell.available) return;
   const path = await nativeShell.chooseFile({
     title: t`导入时间轴互换文件`,
     filters: [

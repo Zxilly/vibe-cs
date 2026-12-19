@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { resolveTimelineMaterial } from './timelineMaterial';
 
 describe('resolveTimelineMaterial', () => {
-  it('keeps Take streaming on the asset while waveform reads the Take', () => {
+  it('resolves both Take streaming and waveform through the Take media asset', () => {
     expect(resolveTimelineMaterial({
       kind: 'take',
       take_id: 'take-1',
@@ -13,7 +13,7 @@ describe('resolveTimelineMaterial', () => {
     })).toEqual({
       streamAssetId: 'asset-1',
       nestedProjectId: null,
-      waveform: { kind: 'take', id: 'take-1' },
+      waveform: { kind: 'asset', id: 'asset-1' },
       state: 'recorded',
     });
   });

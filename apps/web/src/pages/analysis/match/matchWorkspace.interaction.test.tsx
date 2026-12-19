@@ -362,6 +362,12 @@ describe('加入作品', () => {
 
     expect(await screen.findByText('正在为作品选材')).toBeTruthy();
     expect(screen.getByLabelText<HTMLSelectElement>('选材目标作品').value).toBe(existing.id);
+    fireEvent.click(document.querySelector('[data-subnav-item="highlights"]') as HTMLElement);
+    await waitFor(() => {
+      expect(address()).toContain('view=highlights');
+    });
+    expect(address()).toContain(`project=${existing.id}`);
+    fireEvent.click(document.querySelector('[data-subnav-item="rounds"]') as HTMLElement);
     fireEvent.click(await screen.findByRole('button', { name: '把这个回合加入作品' }));
     expect(await screen.findByText('本次已加入 1 个')).toBeTruthy();
     expect(screen.queryByRole('dialog')).toBeNull();

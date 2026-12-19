@@ -90,7 +90,7 @@ export function LibraryPage() {
     if (projectId !== null) next.set('project', projectId);
     setParams(next);
   };
-  return <HistoryWorkspace embedded onReturnToLibrary={returnToLibrary} />;
+  return <HistoryWorkspace onReturnToLibrary={returnToLibrary} />;
 }
 
 function DemoLibraryPage() {
@@ -108,7 +108,7 @@ function DemoLibraryPage() {
 
   /* ── reads ─────────────────────────────────────────────────────────────── */
 
-  const list = useDemoList(query);
+  const list = useDemoList(query, { pollWhilePendingMs: 2_000 });
   const mapNames = useDemoMapNames();
   const tags = useReviewTags();
   const watch = useDemoWatchStatus();

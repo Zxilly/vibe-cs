@@ -48,7 +48,6 @@ import { Button, cn } from '../../design/primitives';
  * slot can hold the same box without repeating the number. Re-exported under
  * the old name because callers of this module named it.
  */
-export { EMPTY_MIN_HEIGHT_CLASS as ROUTE_STATE_MIN_HEIGHT_CLASS };
 
 /** Hash routing (§1.1) — assigning the hash navigates without a reload. */
 function goHome(): void {

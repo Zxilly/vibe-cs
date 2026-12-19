@@ -23,7 +23,6 @@ import {
   useProject,
   useProjectChangeGroups,
   useProjectDeliveryGate,
-  useProjectEditLease,
   useProjectExportChains,
   useProjectRenderPreviews,
   useProjects,
@@ -36,18 +35,24 @@ import {
 import {
   useAgentChatStream,
   useAgentSession,
+  useAgentSessionList,
   useAppendAgentSessionEntry,
   useCreateAgentSession,
 } from '../../../../data/sessions';
 import { activityIsActive, useCancelTask, useTask, useTaskFeed } from '../../../../data/tasks';
+import type { AgentToolCall, AgentToolCallStarted } from '../../../../shared/desktop/dto';
 import type { ActivityItem } from '../../../../shared/desktop/viewModels';
 
 export function useWorkspaceQueries({
   canonicalId,
   agentSessionId,
+  onAgentToolStarted,
+  onAgentToolFinished,
 }: {
   readonly canonicalId: string | null;
   readonly agentSessionId: string | null;
+  readonly onAgentToolStarted?: ((call: AgentToolCallStarted) => void) | undefined;
+  readonly onAgentToolFinished?: ((call: AgentToolCall) => void) | undefined;
 }) {
   const create = useCreateProject();
   const deleteProject = useDeleteProject();
@@ -68,7 +73,6 @@ export function useWorkspaceQueries({
   );
   const clipById = useMemo(() => new Map(allClips.map((clip) => [clip.id, clip])), [allClips]);
   const groups = useProjectChangeGroups(canonicalId);
-  const lease = useProjectEditLease(canonicalId);
   const mediaAssets = useMediaAssets(canonicalId, { enabled: canonicalId !== null });
   const importMedia = useImportMediaAsset();
   const relinkMedia = useRelinkMediaAsset();
@@ -104,9 +108,14 @@ export function useWorkspaceQueries({
   );
   const cancelTask = useCancelTask();
   const agentSession = useAgentSession(agentSessionId);
+  const agentSessions = useAgentSessionList({ limit: 30 });
   const createAgentSession = useCreateAgentSession();
   const appendAgentEntry = useAppendAgentSessionEntry();
-  const agentChat = useAgentChatStream({ sessionId: agentSessionId });
+  const agentChat = useAgentChatStream({
+    sessionId: agentSessionId,
+    onToolCallStarted: onAgentToolStarted,
+    onToolCallFinished: onAgentToolFinished,
+  });
   const agentStatus = useAgentStatus();
   const projectTasks = useTaskFeed(
     { ...(canonicalId === null ? {} : { project_id: canonicalId }), page: 1, page_size: 20 },
@@ -238,7 +247,6 @@ export function useWorkspaceQueries({
     allClips,
     clipById,
     groups,
-    lease,
     mediaAssets,
     importMedia,
     relinkMedia,
@@ -265,6 +273,7 @@ export function useWorkspaceQueries({
     nestedSequenceMediaByClipId,
     cancelTask,
     agentSession,
+    agentSessions,
     createAgentSession,
     appendAgentEntry,
     agentChat,

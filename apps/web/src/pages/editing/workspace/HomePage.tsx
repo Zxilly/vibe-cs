@@ -8,6 +8,7 @@ import { useNavigate } from 'react-router-dom';
 import { useProjects } from '../../../data/projects';
 import { Page, Toolbar } from '../../../design/layout';
 import { Button } from '../../../design/primitives';
+import { HomeAgentCreatorCard } from '../../../domain/agent/HomeAgentCreatorCard';
 import { ActiveProjectsPanel } from './ActiveProjectsPanel';
 import { EnvironmentNotice } from './EnvironmentNotice';
 import { FirstRunStrip, useEmptyLibrary } from '../../shared/onboarding/FirstRunStrip';
@@ -70,6 +71,8 @@ export function HomePage({ intro }: HomePageProps = {}) {
     >
       <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-6" data-home-layout="three-sections">
         {intro}
+
+        {libraryEmpty ? null : <HomeAgentCreatorCard />}
 
         {noProjects ? null : (
           <section className="flex flex-none flex-col gap-3" data-home-block="continue">

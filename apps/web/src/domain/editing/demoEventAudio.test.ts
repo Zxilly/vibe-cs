@@ -4,9 +4,9 @@ import type { DemoTimelineEvents, Project, TimelineClip, TimelineTrack } from '.
 import {
   collectUnrecordedDemoAudioCues,
   DemoEventAudioEngine,
-  demoEventWaveformSamples,
   type DemoAudioContextLike,
 } from './demoEventAudio';
+import { demoEventWaveformSamples } from './timelineWaveform';
 
 function demoClip(overrides: Partial<TimelineClip> = {}): TimelineClip {
   return {

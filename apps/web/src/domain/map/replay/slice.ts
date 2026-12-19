@@ -127,33 +127,6 @@ export function sliceReplay(
   };
 }
 
-/** POV and action state from a sampled or presentation player record. */
-export function replayPlayerPov(player: ReplayPlayerRecord) {
-  const motion = player.motion;
-  return {
-    aimPunchPitch: motion?.aim_punch_pitch ?? 0,
-    aimPunchYaw: motion?.aim_punch_yaw ?? 0,
-    viewPunch: motion?.view_punch ?? null,
-    flashRemaining: motion?.flash_remaining ?? 0,
-    flashMaxAlpha: motion?.flash_max_alpha ?? 0,
-    scoped: motion?.scoped ?? false,
-    zoomLevel: motion?.zoom_level ?? 0,
-    fovOverride: motion?.fov_override ?? null,
-    onLadder: motion?.on_ladder ?? false,
-    activeWeaponAmmo: motion?.active_weapon_ammo ?? null,
-    activeWeaponEntity: motion?.active_weapon_entity ?? null,
-    silencerOn: motion?.silencer_on ?? null,
-    needsBoltAction: motion?.needs_bolt_action ?? false,
-    pinPulled: motion?.pin_pulled ?? false,
-    throwStrength: motion?.throw_strength ?? null,
-    eyeOffsetZ: motion?.eye_offset_z ?? null,
-    leftHanded: motion?.left_handed ?? null,
-    viewmodelFov: motion?.viewmodel_fov ?? null,
-    viewmodelOffset: motion?.viewmodel_offset ?? null,
-    weaponSwitchTick: motion?.weapon_switch_tick ?? null,
-  };
-}
-
 /** Keeps a playhead inside the slice. Ticks are integers on the wire. */
 export function clampTick(tick: number, range: TickRange): number {
   if (!Number.isFinite(tick)) return range.startTick;

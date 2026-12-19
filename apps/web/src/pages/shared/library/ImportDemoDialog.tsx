@@ -3,9 +3,9 @@ import { Plural, Trans } from '@lingui/react/macro';
 import { X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
-import { Dialog, Alert } from '../../../design/feedback';
+import { Dialog, Alert, toast } from '../../../design/feedback';
 import { Button } from '../../../design/primitives';
-import { chooseLocalFiles, subscribeLocalFileDrop } from '../../../shared/desktop/dialog';
+import { chooseLocalFiles, subscribeLocalFileDragDrop } from '../../../shared/desktop/dialog';
 import type { ScanResult } from '../../../shared/desktop/dto';
 
 export interface ImportDemoDialogProps {
@@ -41,8 +41,9 @@ export function ImportDemoDialog({ open, onClose, onImport, importing, error }: 
     if (!open || importing) return;
     let disposed = false;
     let unlisten: (() => void) | undefined;
-    void subscribeLocalFileDrop((paths) => {
-      mergePaths(paths, 'append');
+    void subscribeLocalFileDragDrop((event) => {
+      if (event.type !== 'drop') return;
+      mergePaths([...event.paths], 'append');
       setPickerError(null);
       setResult(null);
     }).then((stop) => {
@@ -81,8 +82,21 @@ export function ImportDemoDialog({ open, onClose, onImport, importing, error }: 
     if (staged.length === 0) { void choose(); return; }
     setResult(null);
     void onImport(staged).then((outcome) => {
-      if (outcome.errors.length > 0) setResult(outcome);
-      else close();
+      if (outcome.errors.length > 0) {
+        setResult(outcome);
+        return;
+      }
+      const importedCount = outcome.imported + outcome.updated;
+      if (importedCount === 0 && outcome.skipped > 0) {
+        toast.info(t`所选 ${outcome.skipped} 个文件已在资料库中，已自动跳过`);
+      } else if (importedCount > 0) {
+        toast.success(
+          outcome.skipped > 0
+            ? t`已导入 ${importedCount} 个 Demo，跳过 ${outcome.skipped} 个重复文件`
+            : t`已导入 ${importedCount} 个 Demo`,
+        );
+      }
+      close();
     }, () => {
       // Keep the chosen paths for the mutation's in-place retry.
     });

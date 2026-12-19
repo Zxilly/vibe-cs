@@ -34,6 +34,7 @@ import {
 } from './types';
 
 export interface TimelineTrackGridProps {
+  readonly simpleMode?: boolean | undefined;
   readonly document: EditingDocument;
   readonly readOnly: boolean;
   readonly viewportRef: RefObject<HTMLDivElement | null>;
@@ -140,6 +141,7 @@ export interface TimelineTrackGridProps {
 }
 
 export function TimelineTrackGrid({
+  simpleMode = false,
   document,
   readOnly,
   viewportRef,
@@ -274,6 +276,7 @@ export function TimelineTrackGrid({
         {renderedTracks.map((track, index) => (
           <TimelineTrackRow
             key={track.id}
+            simpleMode={simpleMode}
             track={track}
             scale={scale}
             contentWidth={contentWidth}

@@ -2,7 +2,7 @@ import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { Plus, Trash2 } from 'lucide-react';
 
-import { Button, Checkbox, Surface, cn } from '../../../design/primitives';
+import { Button, Checkbox, Slider, Surface, cn } from '../../../design/primitives';
 import { formatTimelinePosition } from '../../../design/timeline';
 import type { TimelineClip, TimelineTrack } from '../../../shared/desktop/dto';
 import { CommitInput, type CommitResult } from '../CommitInput';
@@ -18,9 +18,12 @@ import {
 } from '../timelineInteraction';
 import { stretchClipSpeed, trimClipSourcePoint } from './clipInspectorHelpers';
 
+const SPEED_PRESETS = [0.5, 1, 1.5, 2] as const;
+
 export function ClipTimingSection({
   clip,
   track,
+  simpleMode = false,
   readOnly,
   readOnlyReason,
   fps,
@@ -30,6 +33,7 @@ export function ClipTimingSection({
 }: {
   readonly clip: TimelineClip;
   readonly track: TimelineTrack;
+  readonly simpleMode?: boolean | undefined;
   readonly readOnly: boolean;
   readonly readOnlyReason: string | undefined;
   readonly fps: number;
@@ -64,7 +68,9 @@ export function ClipTimingSection({
         ? t`播放头位置已有速度关键帧`
         : undefined);
 
-  return (
+  const isTextOrImage = clip.text !== null || track.kind === 'text' || track.kind === 'caption' || mediaKind.startsWith('image');
+
+  const advancedTimingControls = (
     <>
       <div className="grid grid-cols-1 gap-2 @min-[198px]/clip-inspector:grid-cols-2">
         {([
@@ -89,25 +95,6 @@ export function ClipTimingSection({
           </label>
         ))}
       </div>
-      <label className="mt-2 grid grid-cols-[minmax(0,1fr)_minmax(68px,42%)] items-center gap-1 text-xs">
-        <Trans>播放速度（倍）</Trans>
-        <CommitInput
-          aria-label={t`播放速度（倍）`}
-          type="number"
-          step={0.1}
-          mono
-          disabled={readOnly || timingLocked}
-          value={Number(((clip.placement.reverse ? -1 : 1) * clip.placement.speed).toFixed(4))}
-          onCommit={(text) => {
-            const next = stretchClipSpeed(clip, text, fps);
-            return typeof next === 'string' ? next : commit(next);
-          }}
-        />
-      </label>
-      <p className="mt-2 flex items-center justify-between gap-2 text-xs text-neutral-600">
-        <Trans>时间轴时长</Trans>
-        <span className="font-mono text-text">{formatTimelinePosition(clip.placement.duration, fps, 'timecode')}</span>
-      </p>
       {clip.text !== null || track.kind === 'text' || track.kind === 'caption' ? null : (
         <div className={cn('mt-2 grid items-center gap-1', track.kind === 'audio' ? 'grid-cols-1' : 'grid-cols-2')}>
           <Checkbox
@@ -241,6 +228,82 @@ export function ClipTimingSection({
             </>
           )}
         </section>
+      )}
+    </>
+  );
+
+  return (
+    <>
+      {isTextOrImage ? null : (
+        <div className="mb-2 flex flex-col gap-1.5">
+          <div className="flex items-center justify-between text-xs">
+            <span><Trans>常用倍速</Trans></span>
+            <div className="flex items-center gap-1" role="group" aria-label={t`常用倍速`}>
+              {SPEED_PRESETS.map((preset) => {
+                const active = !clip.placement.reverse && Math.abs(clip.placement.speed - preset) < 0.01;
+                return (
+                  <Button
+                    key={preset}
+                    size="xs"
+                    variant={active ? 'primary' : 'secondary'}
+                    disabled={readOnly || timingLocked}
+                    onClick={() => {
+                      const next = stretchClipSpeed(clip, String(preset), fps);
+                      if (typeof next !== 'string') commit(next);
+                    }}
+                  >
+                    {`${preset}×`}
+                  </Button>
+                );
+              })}
+            </div>
+          </div>
+          <div className="flex flex-col gap-1 text-xs">
+            <div className="flex items-center justify-between">
+              <span><Trans>片段音量</Trans></span>
+              <span className="font-mono tabular-nums text-neutral-600">{Math.round(clip.placement.volume * 100)}%</span>
+            </div>
+            <Slider
+              aria-label={t`片段音量`}
+              min={0}
+              max={2}
+              step={0.05}
+              disabled={readOnly}
+              value={clip.placement.volume}
+              valueText={`${Math.round(clip.placement.volume * 100)}%`}
+              onChange={(volume) => commit({ ...clip, placement: { ...clip.placement, volume } })}
+            />
+          </div>
+        </div>
+      )}
+      <label className="grid grid-cols-[minmax(0,1fr)_minmax(68px,42%)] items-center gap-1 text-xs">
+        <Trans>播放速度（倍）</Trans>
+        <CommitInput
+          aria-label={t`播放速度（倍）`}
+          type="number"
+          step={0.1}
+          mono
+          disabled={readOnly || timingLocked}
+          value={Number(((clip.placement.reverse ? -1 : 1) * clip.placement.speed).toFixed(4))}
+          onCommit={(text) => {
+            const next = stretchClipSpeed(clip, text, fps);
+            return typeof next === 'string' ? next : commit(next);
+          }}
+        />
+      </label>
+      <p className="mt-2 flex items-center justify-between gap-2 text-xs text-neutral-600">
+        <Trans>时间轴时长</Trans>
+        <span className="font-mono text-text">{formatTimelinePosition(clip.placement.duration, fps, 'timecode')}</span>
+      </p>
+      {simpleMode ? (
+        <details className="mt-2 border-t border-divider pt-2" open={timingLocked}>
+          <summary className="cursor-pointer select-none text-xs font-medium text-neutral-600 hover:text-text">
+            <Trans>展开高级时间与重映射</Trans>
+          </summary>
+          <div className="mt-2">{advancedTimingControls}</div>
+        </details>
+      ) : (
+        <div className="mt-2">{advancedTimingControls}</div>
       )}
     </>
   );

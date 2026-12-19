@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
-import type { AgentSession, AgentSessionEntryDraft, Project, ProjectChangeGroup } from '../../../shared/desktop/dto';
+import type { Project } from '../../../shared/desktop/dto';
 import { CLIP_A, CLIP_B, PROJECT, RECORDED_PROJECT, STORY_ID } from './test/workspaceFixtures';
 import { registerWorkspaceTestHooks, renderWorkspace, stepTimelineSeconds } from './test/workspaceTestHarness';
 
@@ -211,7 +211,7 @@ describe('unified project workspace — inspector, speed and time remapping', ()
     expect(applyProjectPatch).toHaveBeenCalledTimes(1);
   });
 
-  it('opens a locked clip in Inspector as read-only through direct review', async () => {
+  it('opens a locked clip in Inspector as read-only', async () => {
     const lockedProject: Project = {
       ...PROJECT,
       document: {
@@ -221,53 +221,12 @@ describe('unified project workspace — inspector, speed and time remapping', ()
           : track),
       },
     };
-    const session: AgentSession = {
-      id: '00000000-0000-4000-8000-000000000098',
-      title: 'Agent · locked review',
-      created_at: '2026-08-28T10:00:00Z',
-      updated_at: '2026-08-28T10:02:00Z',
-      entries: [
-        { kind: 'user', id: 'locked-user', at: '2026-08-28T10:01:00Z', content: '审阅锁定片段' },
-        {
-          kind: 'assistant', id: 'locked-assistant', at: '2026-08-28T10:02:00Z', content: '已准备审阅。',
-          tool_calls: [], status: 'completed', request_id: 'locked-request', retry_of: null, error: null, metadata: null,
-        },
-      ],
-    };
-    const group: ProjectChangeGroup = {
-      id: '00000000-0000-4000-8000-000000000099',
-      project_id: PROJECT.id,
-      from_revision: 0,
-      to_revision: 1,
-      author: { kind: 'agent', session_id: session.id, turn_id: 'locked-request' },
-      status: 'completed',
-      summary: '准备锁定片段',
-      reverts_change_group_id: null,
-      operations: [],
-      inverse_operations: [],
-      created_at: '2026-08-28T10:01:30Z',
-      completed_at: '2026-08-28T10:01:31Z',
-    };
-    const appendAgentSessionEntry = vi.fn(async (_sessionId: string, draft: AgentSessionEntryDraft) => {
-      if (draft.kind !== 'tool_decision') throw new Error('expected direct-edit decision');
-      return {
-        kind: 'tool_decision' as const,
-        id: 'direct-edit',
-        at: '2026-08-28T10:03:00Z',
-        tool_call_id: draft.tool_call_id,
-        decision: draft.decision,
-        content: draft.content,
-      };
-    });
-    renderWorkspace({ project: lockedProject, session, groups: [group], appendAgentSessionEntry });
+    renderWorkspace({ project: lockedProject });
 
-    fireEvent.click(await screen.findByRole('button', { name: '直接修改' }));
-    await waitFor(() => expect(appendAgentSessionEntry).toHaveBeenCalledWith(session.id, expect.objectContaining({
-      kind: 'tool_decision', tool_call_id: `delivery:${group.id}`, decision: 'rejected',
-    })));
+    fireEvent.doubleClick(await screen.findByRole('button', { name: /A 5\.0s · 未录制/u }));
     const inspector = await screen.findByRole('region', { name: '片段属性' });
     expect(within(inspector).getByLabelText<HTMLInputElement>('名称').disabled).toBe(true);
-    expect(within(inspector).getByText('当前片段只读，请先结束 Agent 编辑或解锁轨道。')).toBeTruthy();
+    expect(within(inspector).getByText('当前轨道已锁定，解锁轨道后才能修改片段。')).toBeTruthy();
   });
 
   it('edits a planned clip recording camera through the canonical Project Patch', async () => {

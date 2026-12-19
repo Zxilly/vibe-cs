@@ -11,6 +11,8 @@ export interface ReplayRangeState {
   readonly setClipOutTick: (tick: number | null) => void;
   readonly inspectorOpen: boolean;
   readonly setInspectorOpen: (open: boolean | ((current: boolean) => boolean)) => void;
+  readonly clearedPlayer: boolean;
+  readonly setClearedPlayer: (cleared: boolean) => void;
 }
 
 const NO_REPLAY_RANGE: ReplayRangeState = {
@@ -21,6 +23,8 @@ const NO_REPLAY_RANGE: ReplayRangeState = {
   setClipOutTick: () => undefined,
   inspectorOpen: true,
   setInspectorOpen: () => undefined,
+  clearedPlayer: false,
+  setClearedPlayer: () => undefined,
 };
 
 const ReplayRangeContext = createContext<ReplayRangeState>(NO_REPLAY_RANGE);
@@ -29,6 +33,7 @@ export function ReplayRangeProvider({ children }: { readonly children: ReactNode
   const [clipInTick, setClipInTick] = useState<number | null>(null);
   const [clipOutTick, setClipOutTick] = useState<number | null>(null);
   const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [clearedPlayer, setClearedPlayer] = useState(false);
   const value = useMemo<ReplayRangeState>(
     () => ({
       provided: true,
@@ -38,8 +43,10 @@ export function ReplayRangeProvider({ children }: { readonly children: ReactNode
       setClipOutTick,
       inspectorOpen,
       setInspectorOpen,
+      clearedPlayer,
+      setClearedPlayer,
     }),
-    [clipInTick, clipOutTick, inspectorOpen],
+    [clipInTick, clipOutTick, inspectorOpen, clearedPlayer],
   );
   return <ReplayRangeContext.Provider value={value}>{children}</ReplayRangeContext.Provider>;
 }
@@ -49,6 +56,7 @@ export function useReplayClipRange(): ReplayRangeState {
   const [localIn, setLocalIn] = useState<number | null>(null);
   const [localOut, setLocalOut] = useState<number | null>(null);
   const [localInspectorOpen, setLocalInspectorOpen] = useState(true);
+  const [localClearedPlayer, setLocalClearedPlayer] = useState(false);
   return shared.provided
     ? shared
     : {
@@ -59,6 +67,8 @@ export function useReplayClipRange(): ReplayRangeState {
         setClipOutTick: setLocalOut,
         inspectorOpen: localInspectorOpen,
         setInspectorOpen: setLocalInspectorOpen,
+        clearedPlayer: localClearedPlayer,
+        setClearedPlayer: setLocalClearedPlayer,
       };
 }
 

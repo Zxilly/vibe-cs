@@ -4,10 +4,8 @@ import { useTimelineEvents } from '../../data/match';
 import { mediaAssetStreamPath } from '../../data/mediaAssets';
 import { useNativeShell } from '../../data/nativeShell';
 import type { DemoTimelineEvents, Project, TimelineClip, TimelineTrack } from '../../shared/desktop/dto';
-import type { DemoAudioCue, DemoEventAudioEngine } from './demoEventAudio';
-import { evaluateClipKeyframeProperty } from './keyframeEditing';
+import { unrecordedDemoIdsInProject, type DemoAudioCue, type DemoEventAudioEngine } from './demoEventAudio';
 import {
-  clipAudioFadeFactor,
   clipPlaybackSpeedAtLocalTime,
   clipSourceTimeAtLocalTime,
   MAX_TIMELINE_CLIP_SPEED,
@@ -61,7 +59,7 @@ export function TimelineAudioMonitor({
     const src = shell.mediaSrc(mediaAssetStreamPath(assetId));
     return src === null ? [] : [{ ...candidate, src }];
   });
-  const unrecordedDemoIds = useMemo(() => timelineUnrecordedDemoIds(project), [project]);
+  const unrecordedDemoIds = useMemo(() => unrecordedDemoIdsInProject(project), [project]);
   const { data: demoEvents } = useTimelineEvents(unrecordedDemoIds);
 
   useDemoEventPreviewAudio({
@@ -235,31 +233,6 @@ function isClipActive(clip: TimelineClip, timelineTimeSeconds: number): boolean 
   const epsilon = 1e-6;
   return timelineTimeSeconds + epsilon >= clip.placement.start
     && timelineTimeSeconds < clip.placement.start + clip.placement.duration - epsilon;
-}
-
-export function evaluateTimelineAudio(clip: TimelineClip, localTime: number) {
-  const canonicalVolume = evaluateClipKeyframeProperty(clip, 'volume', localTime, clip.placement.volume);
-  const fadeFactor = clipAudioFadeFactor(clip, localTime);
-  return { canonicalVolume, fadeFactor, outputVolume: canonicalVolume * fadeFactor };
-}
-
-/** Unique Demo IDs belonging to enabled, unrecorded Demo clips on visible tracks. */
-export function timelineUnrecordedDemoIds(project: Project): string[] {
-  const ids = new Set<string>();
-  for (const track of project.document.tracks) {
-    if (track.hidden || track.kind === 'audio') continue;
-    for (const clip of track.clips) {
-      if (
-        clip.capture_intent !== null
-        && clip.placement.enabled
-        && clip.placement.frame_hold_source_time === null
-        && resolveTimelineMaterial(clip.material, clip.placement).streamAssetId === null
-      ) {
-        ids.add(clip.capture_intent.demo_id);
-      }
-    }
-  }
-  return [...ids];
 }
 
 interface LoadedDemoAudioModule {

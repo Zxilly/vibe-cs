@@ -1,34 +1,74 @@
-import { dependencyLabel } from '../../../domain/environment/dependencyLabel';
 /*
  * pages/onboarding — 使用引导: the three steps beside what this machine can do.
- *
- * The step cards mark progress from the data (`useFirstRunProgress`) rather
- * than always pointing at step one: the accent face and left rule are the
- * shell's 「you are here」 vocabulary, and on a machine with a library full of
- * analysed matches that vocabulary on 「导入 Demo」 is a wrong answer. A taken
- * step is labelled done; the first step not taken is the current one.
- *
- * Each card is one target. The title is the anchor — the accessible name stays
- * the step's name — and it is stretched over the card, so the number and the
- * sentence beside it are not a dead zone inside something drawn as a button.
  */
 
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { Check } from 'lucide-react';
 
+import { useQuickCheck } from '../../../data/config';
+import { useDemoList } from '../../../data/demos';
+import { dataErrorMessage } from '../../../data/errors';
+import { useProjects } from '../../../data/projects';
+import { cn } from '../../../design/cn';
 import { Skeleton } from '../../../design/data';
-import { Alert, StatusDot, type StatusDotStatus } from '../../../design/feedback';
+import { Alert, StatusDot } from '../../../design/feedback';
 import { Page, Toolbar } from '../../../design/layout';
 import { Badge, Button } from '../../../design/primitives';
-import { cn } from '../../../design/cn';
-import { useQuickCheck } from '../../../data/config';
-import { dataErrorMessage } from '../../../data/errors';
-import type { DependencyCheck, DependencyKind, DependencyState } from '../../../shared/desktop/dto';
-import { useFirstRunProgress } from './firstRunProgress';
-import { FIRST_RUN_STEPS } from './firstRunSteps';
+import { dependencyLabel } from '../../../domain/environment/dependencyLabel';
+import type { DependencyCheck, DependencyKind } from '../../../shared/desktop/dto';
 import { RouteLink } from '../navigation/RouteLink';
 import { settingsPath } from '../settings/settingsRoutes';
+import { dependencyDotStatus } from '../settings/settingsShared';
+
+export interface FirstRunStep {
+  readonly id: 'import' | 'analyse' | 'create';
+  readonly to: string;
+  readonly title: () => string;
+  readonly description: () => string;
+}
+
+export const FIRST_RUN_STEPS: readonly FirstRunStep[] = [
+  {
+    id: 'import',
+    to: '/library',
+    title: () => t`导入 Demo`,
+    description: () => t`导入 .dem 文件，或添加监听目录，自动导入新文件。`,
+  },
+  {
+    id: 'analyse',
+    to: '/library',
+    title: () => t`分析一场比赛`,
+    description: () => t`分析回合、击杀与移动轨迹，用于回放和选材。`,
+  },
+  {
+    id: 'create',
+    to: '/projects/new',
+    title: () => t`新建作品`,
+    description: () => t`描述你的想法，让 Agent 编排片段。录制前需要你确认。`,
+  },
+];
+
+function useFirstRunProgress(): {
+  readonly done: ReadonlySet<FirstRunStep['id']>;
+  readonly current: FirstRunStep['id'] | null;
+} | null {
+  const demos = useDemoList({ page: 1, page_size: 1 });
+  const analysed = useDemoList({ status: 'ready', page: 1, page_size: 1 });
+  const projects = useProjects();
+
+  if (!demos.isSuccess || !analysed.isSuccess || !projects.isSuccess) return null;
+
+  const done = new Set<FirstRunStep['id']>();
+  if ((demos.data?.items.length ?? 0) > 0) done.add('import');
+  if ((analysed.data?.items.length ?? 0) > 0) done.add('analyse');
+  if ((projects.data?.length ?? 0) > 0) done.add('create');
+
+  return {
+    done,
+    current: FIRST_RUN_STEPS.find((step) => !done.has(step.id))?.id ?? null,
+  };
+}
 
 export function GuidePage() {
   const checks = useQuickCheck();
@@ -44,9 +84,6 @@ export function GuidePage() {
         />
       }
     >
-      {/* `items-start`: the two columns are unrelated readouts, and the left
-          one is three fixed cards. Stretching it to the taller column left a
-          panel with a page of empty border under its last card. */}
       <div className="grid flex-none grid-cols-1 items-start gap-5 p-6 xl:grid-cols-[minmax(0,1.5fr)_minmax(24rem,1fr)]">
         <section className="flex min-w-0 flex-col gap-3">
           <h2 className="text-lg font-medium text-text">
@@ -149,7 +186,7 @@ export function GuidePage() {
                             : 'border-fail-border bg-fail-surface text-fail-text',
                         )}
                       >
-                        <StatusDot status={dotStatus(check.state)} size="sm" />
+                        <StatusDot status={dependencyDotStatus(check.state)} size="sm" />
                         {check.state === 'ready' ? <Trans>就绪</Trans> : <Trans>需要配置</Trans>}
                       </Badge>
                       {check.state === 'missing' ? (
@@ -161,9 +198,6 @@ export function GuidePage() {
                       ) : null}
                     </div>
                     <p className="text-sm leading-relaxed text-neutral-600">
-                      {/* What it enables, and — when it is broken — what still
-                          works without it. A first-time user with no HLAE needs
-                          to know they can still import and analyse today. */}
                       {enablesSentence(check)}
                     </p>
                   </li>
@@ -189,19 +223,6 @@ export function GuidePage() {
   );
 }
 
-/**
- * Two states, so two dots.
- *
- * This used to take a `string` and answer for seven values — `ok`, `warning`,
- * `degraded`, `error`, `blocked` and a neutral fallback — because the wire type
- * was an open string and nobody could say which ones arrived. The route answers
- * with an enum now: the probe either found the dependency or it did not, and
- * there is no third answer to paint.
- */
-function dotStatus(state: DependencyState): StatusDotStatus {
-  return state === 'ready' ? 'ok' : 'fail';
-}
-
 function dependencySettingsPath(kind: DependencyKind): string {
   switch (kind) {
     case 'game':
@@ -213,14 +234,6 @@ function dependencySettingsPath(kind: DependencyKind): string {
   }
 }
 
-/**
- * One sentence per dependency: what it is for, and what is unaffected when it
- * is missing.
- *
- * Written per kind rather than derived from `detail`, and through the macro at
- * call time rather than from a module-scope table — the same reason
- * `home/EnvironmentNotice` does it that way.
- */
 function enablesSentence(check: DependencyCheck): string {
   const broken = check.state === 'missing';
   switch (check.kind) {

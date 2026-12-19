@@ -18,7 +18,6 @@ import {
   displayName,
   localiseCapabilityReason,
   matchupInsight,
-  openingKillInsight,
   resolveCitations,
   utilityInsight,
 } from './reviewModel';
@@ -55,27 +54,6 @@ describe('capabilityGaps', () => {
       '这场 Demo 没有解析出致盲事件。',
     );
     expect(localiseCapabilityReason('  服务端提供的新原因  ')).toBe('服务端提供的新原因');
-  });
-});
-
-describe('openingKillInsight', () => {
-  it('counts the first kill of each round and names the leader', () => {
-    const insight = openingKillInsight(ANALYSIS);
-    expect(insight?.leaderId).toBe('kael');
-    expect(insight?.leaderName).toBe('Kael');
-    expect(insight?.leaderCount).toBe(1);
-    // Only round 21 carries events in the fixture.
-    expect(insight?.roundsWithOpening).toBe(1);
-    // The evidence link goes to the actual event, not to the round's start.
-    expect(insight?.round).toBe(21);
-    expect(insight?.tick).toBe(149_128);
-  });
-
-  it('needs no capability flag — the event list is the analysis itself', () => {
-    // `ANALYSIS_WITHOUT_INSIGHTS` has every flag off *and* no events, so this
-    // is null for lack of kills, not for lack of a flag.
-    expect(openingKillInsight(ANALYSIS_WITHOUT_INSIGHTS)).toBeNull();
-    expect(openingKillInsight(undefined)).toBeNull();
   });
 });
 

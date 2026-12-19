@@ -7,7 +7,6 @@ import { renderPage } from '../../../../test/renderPage';
 export const CONFIG: AppConfig = {
   locale: 'zh-CN',
   theme: 'light',
-  update_manifest_url: '',
   data_dir: 'D:\\CS2',
   demo_watch_paths: ['D:\\CS2\\demos'],
   cs2_path: 'E:\\SteamLibrary\\steamapps\\common\\Counter-Strike Global Offensive',

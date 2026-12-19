@@ -1,24 +1,14 @@
 /*
  * Interaction tests for 恢复中心.
- *
- * Every action on this page destroys or overwrites something, so what is
- * asserted is the pair that makes it usable: **nothing happens without a
- * confirmation**, and **each card says what it will not touch**. The second is
- * not decoration — a user who has reached this page is worried about losing
- * work, and 「清理」 with no scope attached is unpressable.
  */
 
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
-import type { RecoveryScan, RecoveryStatus } from '../../../shared/desktop/dto';
+import type { RecoveryScan } from '../../../shared/desktop/dto';
 import { renderPage } from '../../../test/renderPage';
 import { RecoveryPage } from './RecoveryPage';
 
-const CLEAN: RecoveryStatus = { recovery_required: false, affected_files: [] };
-
-/** Something to clean on both cards: the default, so the confirmation tests
- *  below find their buttons open. */
 const SCAN: RecoveryScan = {
   staged: { files: 3, bytes: 1_262_000_000, scan_limited: false },
   missing: { records: 2, scan_limited: false },
@@ -29,18 +19,9 @@ const NOTHING_TO_CLEAN: RecoveryScan = {
   missing: { records: 0, scan_limited: false },
 };
 
-const DAMAGED: RecoveryStatus = {
-  recovery_required: true,
-  reason: '配置文件解析失败',
-  backup_created_at: '2026-08-15T22:10:00.000Z',
-  affected_files: ['D:\\CS2\\config.json'],
-};
-
 function render(overrides: Record<string, unknown> = {}) {
   const client: Record<string, unknown> = {
-    recoveryStatus: () => Promise.resolve(CLEAN),
     scanRecoveryOutputs: () => Promise.resolve(SCAN),
-    recoverConfiguration: () => Promise.resolve(CLEAN),
     cleanupStagedOutputs: () =>
       Promise.resolve({ inspected: 4, deleted: 3, failed: 0, scan_limited: false }),
     cleanupMissingOutputs: () => Promise.resolve({ inspected: 9, deleted: 2, scan_limited: false }),
@@ -77,25 +58,6 @@ describe('what the page says before anything is pressed', () => {
     expect(screen.getByRole('button', { name: '清理暂存成片' }).hasAttribute('disabled')).toBe(true);
     expect(screen.getByRole('button', { name: '清理失效记录' }).hasAttribute('disabled')).toBe(true);
     expect(screen.getByRole('button', { name: '重试' })).toBeTruthy();
-  });
-
-  it('says the configuration is fine when it is, rather than staying silent', async () => {
-    render();
-    await waitFor(() => {
-      expect(document.body.textContent).toContain('配置文件状态正常');
-    });
-    // …and the restore is refused, with that as its reason.
-    const button = document.querySelector('[data-recovery-action="config"]');
-    expect(button?.hasAttribute('disabled')).toBe(true);
-  });
-
-  it('names the damage and the affected files when there is some', async () => {
-    render({ recoveryStatus: () => Promise.resolve(DAMAGED) });
-    await waitFor(() => {
-      expect(document.querySelector('[data-recovery-required]')).not.toBeNull();
-    });
-    expect(document.body.textContent).toContain('配置文件解析失败');
-    expect(document.body.textContent).toContain('D:\\CS2\\config.json');
   });
 
   it('prints what each cleanup would remove before offering the button', async () => {
@@ -139,9 +101,8 @@ describe('what the page says before anything is pressed', () => {
   it('states what each recovery action does concisely', async () => {
     render();
     await waitFor(() => {
-      expect(document.body.textContent).toContain('将用上一次自动备份覆盖当前配置文件');
+      expect(document.body.textContent).toContain('删除录制或导出中断后留在暂存目录中的未完成文件');
     });
-    expect(document.body.textContent).toContain('删除录制或导出中断后留在暂存目录中的未完成文件');
     expect(document.body.textContent).toContain('此操作仅移除失效记录');
     expect(document.body.textContent).not.toContain('不会删除');
   });
@@ -158,11 +119,11 @@ describe('what the page says before anything is pressed', () => {
     expect(screen.queryByText('所有记录都能找到文件')).toBeNull();
   });
 
-  it('groups all three narrowly scoped operations into comparable rows', async () => {
+  it('groups the cleanup operations into comparable rows', async () => {
     render();
     await waitFor(() => expect(document.querySelector('[data-recovery-list]')).not.toBeNull());
 
-    expect(document.querySelector('[data-recovery-list]')?.querySelectorAll(':scope > section')).toHaveLength(3);
+    expect(document.querySelector('[data-recovery-list]')?.querySelectorAll(':scope > section')).toHaveLength(2);
     expect(screen.queryByRole('link', { name: '‹ 设置与诊断' })).toBeNull();
   });
 });
@@ -186,22 +147,6 @@ describe('every action takes a confirmation', () => {
     expect(await screen.findByText(/已清理 3 个暂存文件/u)).toBeTruthy();
   });
 
-  it('does not restore the configuration until confirmed', async () => {
-    const recoverConfiguration = vi.fn(() => Promise.resolve(DAMAGED));
-    render({ recoveryStatus: () => Promise.resolve(DAMAGED), recoverConfiguration });
-    await waitFor(() => {
-      expect(document.querySelector('[data-recovery-required]')).not.toBeNull();
-    });
-
-    fireEvent.click(document.querySelector('[data-recovery-action="config"]') as HTMLElement);
-    expect(recoverConfiguration).not.toHaveBeenCalled();
-    // The dialog says what is lost, not just what is done.
-    expect(document.body.textContent).toContain('备份之后的设置改动会丢失');
-
-    fireEvent.click(confirm());
-    await waitFor(() => expect(recoverConfiguration).toHaveBeenCalledTimes(1));
-  });
-
   it('sweeps every output kind, unlike the library’s own cleanup', async () => {
     const cleanupMissingOutputs = vi.fn(() =>
       Promise.resolve({ inspected: 9, deleted: 2, scan_limited: false }),
@@ -220,8 +165,6 @@ describe('every action takes a confirmation', () => {
 
 describe('what a cleanup reports', () => {
   it('says how many it could not delete rather than only the successes', async () => {
-    // A cleanup that left three locked files has not cleaned up, and reporting
-    // only `deleted` would have the user pressing the button again.
     render({
       cleanupStagedOutputs: () =>
         Promise.resolve({ inspected: 7, deleted: 4, failed: 3, scan_limited: false }),

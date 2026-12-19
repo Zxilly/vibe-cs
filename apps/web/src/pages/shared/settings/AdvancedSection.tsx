@@ -40,7 +40,7 @@ import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 
 import { Skeleton } from '../../../design/data';
-import { Alert, StatusDot, type StatusDotStatus } from '../../../design/feedback';
+import { Alert, StatusDot } from '../../../design/feedback';
 import { Badge, Button, cn } from '../../../design/primitives';
 import {
   useExportDiagnostics,
@@ -50,11 +50,10 @@ import {
 } from '../../../data/config';
 import { useNativeShellAction, useRevealPath } from '../../../data/nativeShell';
 import { toDataError } from '../../../data/errors';
-import type { DependencyState } from '../../../shared/desktop/dto';
 import { stripVerbatimPaths } from '../../../shared/desktop/pathDisplay';
 import { RouteLink } from '../navigation/RouteLink';
 import { settingsPath } from './settingsRoutes';
-import { PathReadout, SettingsBlock, SettingsRow } from './settingsShared';
+import { dependencyDotStatus, PathReadout, SettingsBlock, SettingsRow } from './settingsShared';
 
 export function AdvancedSection() {
   const runtime = useRuntimeState();
@@ -72,7 +71,6 @@ export function AdvancedSection() {
     <div className="flex flex-col">
       <SettingsBlock
         id="runtime"
-        layout="stacked"
         title={<Trans>运行状态</Trans>}
         description={<Trans>版本、数据目录和当前录制占用。</Trans>}
       >
@@ -129,7 +127,6 @@ export function AdvancedSection() {
 
       <SettingsBlock
         id="dependencies"
-        layout="stacked"
         title={<Trans>依赖检查</Trans>}
         description={<Trans>路径、进程与编码器的逐项检查。</Trans>}
       >
@@ -159,7 +156,7 @@ export function AdvancedSection() {
                         : 'border-fail-border bg-fail-surface text-fail-text',
                     )}
                   >
-                    <StatusDot status={dotStatus(check.state)} size="sm" />
+                    <StatusDot status={dependencyDotStatus(check.state)} size="sm" />
                     <span data-check-state={check.state}>
                       {check.state === 'ready' ? <Trans>就绪</Trans> : <Trans>缺失</Trans>}
                     </span>
@@ -194,7 +191,6 @@ export function AdvancedSection() {
 
       <SettingsBlock
         id="capture"
-        layout="stacked"
         title={<Trans>采集组件</Trans>}
         description={<Trans>内置录制组件的版本与校验状态。</Trans>}
       >
@@ -251,7 +247,6 @@ export function AdvancedSection() {
 
       <SettingsBlock
         id="diagnostics"
-        layout="stacked"
         title={<Trans>日志与诊断包</Trans>}
       >
         <SettingsRow
@@ -306,7 +301,6 @@ export function AdvancedSection() {
 
       <SettingsBlock
         id="recovery"
-        layout="stacked"
         title={<Trans>恢复与引导</Trans>}
       >
         <SettingsRow
@@ -351,9 +345,4 @@ function RuntimeSessionLabel({ session }: { readonly session: string }) {
     default:
       return <span className="font-mono">{session}</span>;
   }
-}
-
-/** Two states, so two dots — the same reading as `GameSection`'s. */
-function dotStatus(state: DependencyState): StatusDotStatus {
-  return state === 'ready' ? 'ok' : 'fail';
 }

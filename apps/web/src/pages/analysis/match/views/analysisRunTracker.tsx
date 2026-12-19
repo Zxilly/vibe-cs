@@ -7,7 +7,7 @@ import { Alert, StageBar, toast } from '../../../../design/feedback';
 import { useDemo, useStartDemoAnalysis } from '../../../../data/demos';
 import { dataErrorMessage } from '../../../../data/errors';
 import { analysisRunIsActive, useAnalysisRun } from '../../../../data/tasks';
-import { analysisStageEntries } from '../../../../domain/task/taskDetailModel';
+import { analysisStageEntries } from '../../../../domain/task/TaskDetailBody';
 
 /** How often the demo record is re-read while a run started here is on. */
 const REANALYSIS_POLL_MS = 2_000;

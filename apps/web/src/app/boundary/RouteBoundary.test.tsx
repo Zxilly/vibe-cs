@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
+import { EMPTY_MIN_HEIGHT_CLASS } from '../../design/data';
 import { renderMarkup } from '../../test/render';
 import {
   NotFound,
   RouteBoundary,
   RouteErrorState,
   RouteLoading,
-  ROUTE_STATE_MIN_HEIGHT_CLASS,
 } from './RouteBoundary';
 
 describe('RouteLoading — 加载中 · 表格骨架', () => {
@@ -28,7 +28,7 @@ describe('RouteLoading — 加载中 · 表格骨架', () => {
   });
 
   it('holds the artboard height', () => {
-    expect(html).toContain(ROUTE_STATE_MIN_HEIGHT_CLASS);
+    expect(html).toContain(EMPTY_MIN_HEIGHT_CLASS);
     expect(html).toContain('data-skeleton-layout="panel"');
   });
 
@@ -75,7 +75,7 @@ describe('RouteErrorState — 这个页面没能打开', () => {
   });
 
   it('holds the artboard height', () => {
-    expect(renderMarkup(<RouteErrorState />)).toContain(ROUTE_STATE_MIN_HEIGHT_CLASS);
+    expect(renderMarkup(<RouteErrorState />)).toContain(EMPTY_MIN_HEIGHT_CLASS);
   });
 });
 

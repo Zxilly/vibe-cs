@@ -1,50 +1,5 @@
 /*
- * pages/ — 恢复中心 (spec §7 `/recovery`, phase 3g).
- *
- * Frame draws no rail entry for it, so the ways in are the command palette
- * (`page.recovery`) and a link from 设置与诊断, which is the entry it lights.
- *
- * ═══════════════════════════════════════════════════════════════════════════
- *  What this page is, and what makes it different from 设置
- * ═══════════════════════════════════════════════════════════════════════════
- *
- * Every action here **destroys or overwrites something**, and the page is
- * organised around that rather than around the subsystems the actions belong
- * to. Each card says three things in the same order:
- *
- *   1. what is wrong — or that nothing is, which is the normal answer;
- *   2. what the action would change, in files and records rather than in verbs;
- *   3. what it will not touch.
- *
- * The third one is the reason the page exists. A user reaching 恢复中心 is
- * already worried about losing work, and 「清理残留文件」 with no scope
- * attached reads as "delete something, unspecified". Naming the boundary is
- * what makes the button pressable.
- *
- * ── Every action is behind a confirmation, without exception ──────────────
- *
- * Even the ones that look harmless. §4.5.3 rule ① is about recording, but its
- * shape is general: work that destroys things takes one explicit confirmation.
- * 「清理未完成的暂存输出」 sounds like housekeeping and deletes files a failed
- * export left behind — which is exactly the situation where the user might
- * still want them.
- *
- * ── Three cards, because there are three routes ───────────────────────────
- *
- * 配置恢复 (`/config-backup/*`), 暂存输出 (`/outputs/cleanup-staged`) and
- * 失效记录 (`/outputs/cleanup-missing`). The proxy cleanup
- * (`/media/proxies/cleanup`) is deliberately **not** here: a proxy is a
- * regenerable cache, its cleanup breaks nothing, and it belongs with the
- * editor that creates them rather than on a page about damage.
- *
- * ── The count comes before the button ─────────────────────────────────────
- *
- * `/outputs/recovery-scan` runs the same two scans the cleanups run and
- * reports what they would remove: files and bytes for the staging directory,
- * records for the dangling ones. Each card prints that as its state line, so
- * the user knows whether pressing is worth it, and a card that found nothing
- * says so and keeps its button closed — "press to find out" is not an answer
- * on a page about deleting things.
+ * pages/ — 恢复中心 (spec §7 `/recovery`).
  */
 
 import { t } from '@lingui/core/macro';
@@ -52,26 +7,22 @@ import { Plural, Trans } from '@lingui/react/macro';
 import { useState, type ReactNode } from 'react';
 
 import { Skeleton } from '../../../design/data';
-import { Alert, StatusDot } from '../../../design/feedback';
+import { Alert, Dialog, StatusDot } from '../../../design/feedback';
 import { Page, Toolbar } from '../../../design/layout';
 import { Badge, Button, Surface, cn } from '../../../design/primitives';
-import { useRecoverConfiguration, useRecoveryStatus } from '../../../data/config';
 import { dataErrorMessage } from '../../../data/errors';
 import { useCleanupMissingOutputs, useCleanupStagedOutputs, useRecoveryScan } from '../../../data/outputs';
 import { formatBytes } from '../../../domain/media/outputModel';
-import { stripVerbatimPaths } from '../../../shared/desktop/pathDisplay';
-import { RecoveryDialogs, type RecoveryPending } from './RecoveryDialogs';
+
+type RecoveryPending = 'staged' | 'missing';
 
 export function RecoveryPage() {
-  const status = useRecoveryStatus();
   const scan = useRecoveryScan();
-  const recoverConfig = useRecoverConfiguration();
   const cleanupStaged = useCleanupStagedOutputs();
   const cleanupMissing = useCleanupMissingOutputs();
   const [confirming, setConfirming] = useState<RecoveryPending | null>(null);
 
-  const busy = recoverConfig.isPending || cleanupStaged.isPending || cleanupMissing.isPending;
-  const blocked = busy;
+  const busy = cleanupStaged.isPending || cleanupMissing.isPending;
   const blockedReason = t`正在处理`;
   const stagedFiles = scan.data?.staged.files;
   const stagedBytes = scan.data === undefined ? null : formatBytes(scan.data.staged.bytes);
@@ -79,15 +30,20 @@ export function RecoveryPage() {
   const scanUnavailable = scan.isPending || scan.isError;
   const scanUnavailableReason = scan.isPending ? t`正在扫描清理范围` : t`请先重试扫描，确认需要清理的内容`;
   const actionError =
-    dataErrorMessage(recoverConfig.error)
-    ?? dataErrorMessage(cleanupStaged.error)
+    dataErrorMessage(cleanupStaged.error)
     ?? dataErrorMessage(cleanupMissing.error);
   const openConfirm = (kind: RecoveryPending) => {
-    recoverConfig.reset();
     cleanupStaged.reset();
     cleanupMissing.reset();
     setConfirming(kind);
   };
+
+  const activeError =
+    confirming === 'staged'
+      ? (cleanupStaged.isError ? cleanupStaged.error : null)
+      : confirming === 'missing'
+        ? (cleanupMissing.isError ? cleanupMissing.error : null)
+        : null;
 
   return (
     <Page
@@ -99,20 +55,15 @@ export function RecoveryPage() {
           actions={[{
             id: 'rescan',
             label: <Trans>重新检查</Trans>,
-            disabled: busy || scan.isFetching || status.isFetching,
-            onSelect: () => { void scan.refetch(); void status.refetch(); },
-            control: <Button disabled={busy || scan.isFetching || status.isFetching}
-              onClick={() => { void scan.refetch(); void status.refetch(); }}><Trans>重新检查</Trans></Button>,
+            disabled: busy || scan.isFetching,
+            onSelect: () => { void scan.refetch(); },
+            control: <Button disabled={busy || scan.isFetching}
+              onClick={() => { void scan.refetch(); }}><Trans>重新检查</Trans></Button>,
           }]}
         />
       }
     >
       <div className="flex flex-none flex-col gap-5 p-6">
-        {status.isError ? (
-          <Alert variant="danger" action={{ label: <Trans>重试</Trans>, onAction: () => void status.refetch() }}>
-            <Trans>无法读取恢复状态，请重试。</Trans>
-          </Alert>
-        ) : null}
         {scan.isError ? (
           <Alert variant="danger" action={{ label: <Trans>重试</Trans>, onAction: () => void scan.refetch() }}>
             <Trans>无法扫描清理范围，请重试。</Trans>
@@ -125,7 +76,6 @@ export function RecoveryPage() {
             action={{
               label: <Trans>知道了</Trans>,
               onAction: () => {
-                recoverConfig.reset();
                 cleanupStaged.reset();
                 cleanupMissing.reset();
               },
@@ -136,76 +86,6 @@ export function RecoveryPage() {
         ) : null}
 
         <div data-recovery-list className="flex max-w-[56rem] flex-col gap-4">
-          <RecoveryCard
-            title={<Trans>配置恢复</Trans>}
-            state={
-              status.isPending ? (
-                <Skeleton className="h-6 w-32 rounded-sm" />
-              ) : status.data === undefined ? (
-                <Badge variant="neutral" size="sm" className="rounded-sm border-divider bg-neutral-100 py-0.5 text-neutral-600">
-                  <Trans>读不到状态</Trans>
-                </Badge>
-              ) : status.data.recovery_required ? (
-                <Badge
-                  variant="neutral"
-                  size="sm"
-                  className="gap-1.5 rounded-sm border-fail-border bg-fail-surface py-0.5 font-medium text-fail-text"
-                  data-recovery-required=""
-                >
-                  <StatusDot status="fail" size="sm" />
-                  {status.data.reason ?? <Trans>配置文件读不出来</Trans>}
-                </Badge>
-              ) : (
-                <Badge
-                  variant="neutral"
-                  size="sm"
-                  className="gap-1.5 rounded-sm border-ok-border bg-ok-surface py-0.5 font-medium text-ok-text"
-                >
-                  <StatusDot status="ok" size="sm" />
-                  {/* The normal answer, said plainly. A recovery page that is
-                      silent when nothing is wrong makes the user wonder whether
-                      it checked. */}
-                  <Trans>配置文件状态正常</Trans>
-                </Badge>
-              )
-            }
-            effect={
-              <Trans>将用上一次自动备份覆盖当前配置文件，然后重新读取。</Trans>
-            }
-            detail={
-              status.data === undefined || status.data.affected_files.length === 0 ? null : (
-                <ul className="flex flex-col gap-1 rounded-md border border-divider bg-neutral-100 px-3 py-2">
-                  {status.data.affected_files.map((file) => (
-                    <li key={file} className="break-all font-mono text-xs text-neutral-700">
-                      {stripVerbatimPaths(file)}
-                    </li>
-                  ))}
-                </ul>
-              )
-            }
-            action={
-              <Button
-                variant="secondary"
-                size="sm"
-                data-recovery-action="config"
-                disabled={blocked || status.isError || status.data?.recovery_required !== true}
-                disabledReason={
-                  status.isPending ? t`正在读取恢复状态` : status.isError ? t`请先重试读取恢复状态` : !status.data.recovery_required
-                    ? t`当前配置完整，备份恢复保持关闭`
-                    : blockedReason
-                }
-                onClick={() => openConfirm('config')}
-              >
-                <Trans>用备份恢复</Trans>
-              </Button>
-            }
-            result={
-              recoverConfig.data === undefined ? null : (
-                <Trans>已从备份恢复配置，重新读取后生效。</Trans>
-              )
-            }
-          />
-
           <RecoveryCard
             title={<Trans>未完成的暂存成品文件</Trans>}
             state={
@@ -255,7 +135,7 @@ export function RecoveryPage() {
                 variant="secondary"
                 size="sm"
                 data-recovery-action="staged"
-                disabled={blocked || scanUnavailable || stagedFiles === 0}
+                disabled={busy || scanUnavailable || stagedFiles === 0}
                 disabledReason={scanUnavailable ? scanUnavailableReason : stagedFiles === 0
                   ? scan.data?.staged.scan_limited ? t`请重新检查，确认清理范围` : t`没有需要清理的暂存文件`
                   : blockedReason}
@@ -274,8 +154,6 @@ export function RecoveryPage() {
                     other="已清理 # 个暂存文件。"
                   />
                   {cleanupStaged.data.failed > 0 ? (
-                    /* Reporting only the successes would leave the user pressing
-                       the button again on files that are locked. */
                     <Trans> 另有 {cleanupStaged.data.failed} 个文件未能删除，可能正被占用。</Trans>
                   ) : null}
                   {cleanupStaged.data.scan_limited ? (
@@ -334,7 +212,7 @@ export function RecoveryPage() {
                 variant="secondary"
                 size="sm"
                 data-recovery-action="missing"
-                disabled={blocked || scanUnavailable || missingRecords === 0}
+                disabled={busy || scanUnavailable || missingRecords === 0}
                 disabledReason={scanUnavailable ? scanUnavailableReason : missingRecords === 0
                   ? scan.data?.missing.scan_limited ? t`请重新检查，确认清理范围` : t`没有失效记录`
                   : blockedReason}
@@ -361,62 +239,70 @@ export function RecoveryPage() {
         </div>
       </div>
 
-      <RecoveryDialogs
-        confirming={confirming}
-        onClose={(kind) => {
+      <Dialog
+        open={confirming !== null}
+        tone="destructive"
+        title={
+          confirming === 'staged'
+            ? <Trans>清理未完成的暂存成品文件？</Trans>
+            : <Trans>清理失效记录？</Trans>
+        }
+        confirmLabel={<Trans>清理</Trans>}
+        busy={confirming === 'staged' ? cleanupStaged.isPending : cleanupMissing.isPending}
+        onConfirm={() => {
+          if (confirming === 'staged') {
+            void cleanupStaged.mutateAsync().then(() => setConfirming(null)).catch(() => undefined);
+          } else if (confirming === 'missing') {
+            void cleanupMissing.mutateAsync(undefined).then(() => setConfirming(null)).catch(() => undefined);
+          }
+        }}
+        onClose={() => {
+          const kind = confirming;
           setConfirming(null);
-          if (kind === 'config') recoverConfig.reset();
-          else if (kind === 'staged') cleanupStaged.reset();
-          else cleanupMissing.reset();
+          if (kind === 'staged') cleanupStaged.reset();
+          else if (kind === 'missing') cleanupMissing.reset();
         }}
-        configPending={recoverConfig.isPending}
-        configError={recoverConfig.isError ? recoverConfig.error : null}
-        onConfirmConfig={() => {
-          void recoverConfig
-            .mutateAsync()
-            .then(() => setConfirming(null))
-            .catch(() => undefined);
-        }}
-        onResetConfig={() => recoverConfig.reset()}
-        stagedPending={cleanupStaged.isPending}
-        stagedError={cleanupStaged.isError ? cleanupStaged.error : null}
-        onConfirmStaged={() => {
-          void cleanupStaged
-            .mutateAsync()
-            .then(() => setConfirming(null))
-            .catch(() => undefined);
-        }}
-        onResetStaged={() => cleanupStaged.reset()}
-        missingPending={cleanupMissing.isPending}
-        missingError={cleanupMissing.isError ? cleanupMissing.error : null}
-        onConfirmMissing={() => {
-          /* No `kind`: this page sweeps every output kind, unlike the
-             library's own 「清理无效记录」, which filters by the list the user
-             is looking at. */
-          void cleanupMissing
-            .mutateAsync(undefined)
-            .then(() => setConfirming(null))
-            .catch(() => undefined);
-        }}
-        onResetMissing={() => cleanupMissing.reset()}
-      />
+      >
+        <div className="flex flex-col gap-3">
+          <p>
+            {confirming === 'staged' ? (
+              <Trans>
+                将删除暂存目录中的未完成文件。如需保留用于恢复，请先将文件复制到其他目录。
+              </Trans>
+            ) : (
+              <Trans>
+                将移除找不到文件的记录。如果文件只是被移动，请先放回原位，以免对应记录被移除。
+              </Trans>
+            )}
+          </p>
+          {activeError !== null && activeError !== undefined ? (
+            <Alert
+              variant="danger"
+              onDismiss={() => {
+                if (confirming === 'staged') cleanupStaged.reset();
+                else cleanupMissing.reset();
+              }}
+            >
+              {dataErrorMessage(activeError)
+                ?? (confirming === 'staged' ? t`清理暂存文件失败，请重试。` : t`清理失效记录失败，请重试。`)}
+            </Alert>
+          ) : null}
+        </div>
+      </Dialog>
     </Page>
   );
 }
 
 interface RecoveryCardProps {
   readonly title: ReactNode;
-  /** What is wrong, or that nothing is. */
   readonly state: ReactNode;
-  /** 「会做什么」 — in files and records, not in verbs. */
   readonly effect: ReactNode;
-  readonly detail?: ReactNode;
   readonly action: ReactNode;
   readonly result?: ReactNode;
   readonly resultTone?: 'ok' | 'warn' | undefined;
 }
 
-function RecoveryCard({ title, state, effect, detail, action, result, resultTone = 'ok' }: RecoveryCardProps) {
+function RecoveryCard({ title, state, effect, action, result, resultTone = 'ok' }: RecoveryCardProps) {
   return (
     <Surface asChild className="flex flex-none flex-col overflow-hidden transition-colors hover:border-neutral-500">
       <section>
@@ -426,7 +312,6 @@ function RecoveryCard({ title, state, effect, detail, action, result, resultTone
         </div>
         <div className="flex flex-col gap-4 p-5 sm:flex-row sm:items-start sm:justify-between sm:gap-6">
           <div className="flex min-w-0 flex-1 flex-col gap-2">
-            {detail}
             <p className="max-w-prose text-sm leading-relaxed text-text">{effect}</p>
             {result === null || result === undefined ? null : (
               <p

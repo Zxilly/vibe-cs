@@ -47,8 +47,9 @@ import {
 } from '../../../data/config';
 import { dataErrorMessage } from '../../../data/errors';
 import { useNativeShell, useNativeShellAction, useOpenDirectory } from '../../../data/nativeShell';
+import { formatBytes } from '../../../domain/media/outputModel';
 import { SteamSettingsBlock } from './SteamSettingsBlock';
-import { formatBytes, PathReadout, SettingsBlock, SettingsRow } from './settingsShared';
+import { PathReadout, SettingsBlock, SettingsRow } from './settingsShared';
 
 export function FilesSection() {
   const config = useAppConfig();
@@ -160,8 +161,8 @@ export function FilesSection() {
               ) : (
                 <span className="font-mono text-xs tabular-nums text-neutral-700" data-storage-usage="">
                   <Trans>
-                    已用 {formatBytes(storage.data.directory_bytes)} · 可用{' '}
-                    {formatBytes(storage.data.filesystem_available_bytes)}
+                    已用 {formatBytes(storage.data.directory_bytes) ?? '—'} · 可用{' '}
+                    {formatBytes(storage.data.filesystem_available_bytes) ?? '—'}
                   </Trans>
                 </span>
               )}

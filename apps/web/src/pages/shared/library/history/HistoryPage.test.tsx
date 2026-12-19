@@ -18,7 +18,7 @@ import { renderMarkup } from '../../../../test/render';
 import { HistoryWorkspace } from './HistoryPage';
 
 const html = renderMarkup(
-  <MemoryRouter initialEntries={['/history']}>
+  <MemoryRouter initialEntries={['/library?view=steam']}>
     <HistoryWorkspace />
   </MemoryRouter>,
 );
@@ -27,7 +27,7 @@ describe('the page frame', () => {
   it('is a Page with a Toolbar carrying the §7 title', () => {
     expect(html).toContain('data-page=');
     expect(html).toContain('data-page-toolbar');
-    expect(html).toContain('比赛历史');
+    expect(html).toContain('Steam 下载');
   });
 
   it('leaves counts unknown until the history arrives', () => {

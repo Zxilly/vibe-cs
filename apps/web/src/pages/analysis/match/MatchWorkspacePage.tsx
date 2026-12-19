@@ -49,6 +49,7 @@ const CLIP_COLLECTING_VIEWS: ReadonlySet<MatchViewId> = new Set([
   'overview',
   'rounds',
   'players',
+  'duels',
   'replay',
   'highlights',
   'teams',
@@ -73,7 +74,9 @@ export function MatchWorkspacePage() {
   const demoProject = useCreateDemoProject();
 
   const updateContext = (patch: MatchContextPatch, options?: MatchContextUpdateOptions) => {
-    setParams(writeWorkspaceContext(patchWorkspaceContext(context, patch)), {
+    const next = writeWorkspaceContext(patchWorkspaceContext(context, patch));
+    if (preferredProjectId !== null) next.set('project', preferredProjectId);
+    setParams(next, {
       replace: options?.replace === true,
     });
   };
@@ -162,8 +165,8 @@ export function MatchWorkspacePage() {
   const createDisabledReason = demo.data === undefined
     ? t`比赛信息还没读出来`
     : demoProject.pending ? t`正在新建作品` : undefined;
-  const showCollectBar = quickAdd.pinned || quickAdd.addedCount > 0;
-  const showCollectTrigger = !showCollectBar && CLIP_COLLECTING_VIEWS.has(context.view) && quickAdd.target !== null;
+  const showCollectBar = quickAdd.pinned || quickAdd.userChosen || quickAdd.addedCount > 0;
+  const showCollectTrigger = !showCollectBar && CLIP_COLLECTING_VIEWS.has(context.view) && quickAdd.projects.length > 0;
 
   return (
     <Provider>
@@ -292,7 +295,7 @@ export function MatchWorkspacePage() {
       <AddToProjectDialog
         open={pendingClips.length > 0}
         clips={pendingClips}
-        preferredProjectId={preferredProjectId}
+        preferredProjectId={quickAdd.chosenNew ? '__new__' : preferredProjectId}
         onClose={() => setPendingClips([])}
         onAdded={(project) => quickAdd.retarget(project, pendingClips.length)}
       />

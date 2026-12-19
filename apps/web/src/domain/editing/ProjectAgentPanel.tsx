@@ -2,7 +2,8 @@ import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import {
   CircleAlert,
-  LoaderCircle,
+  Crosshair,
+  Layers,
   MessageSquarePlus,
   Send,
   Sparkles,
@@ -12,8 +13,7 @@ import {
 import { memo, useEffect, useRef, useState } from 'react';
 
 import { Empty } from '../../design/data';
-import { toast } from '../../design/feedback';
-import { Button, Textarea, cn } from '../../design/primitives';
+import { Button, NativeSelect, Textarea, cn } from '../../design/primitives';
 import {
   AgentMarkdown,
   ConversationEntry,
@@ -23,20 +23,26 @@ import {
 import { pendingConfirmationToolCall } from './agentPanel/agentPanelHelpers';
 import { ToolCallCard } from './agentPanel/ToolCallCard';
 import type {
+  AgentCursorSummary,
   AgentPanelProps,
+  AppExternalExecutionConfirmation,
   ExternalExecutionConfirmation,
   ProjectAgentConversation,
   ProjectAgentToolActivity,
+  ProjectExecutionConfirmation,
   ToolDecisionEntry,
 } from './agentPanel/types';
-import { pendingDeliveryGroup } from './projectAgentReview';
+import { latestActiveAgentChangeGroup } from './projectHistory';
 import { ProjectExecutionCard } from './ProjectExecutionCard';
 
 export type {
+  AgentCursorSummary,
   AgentPanelProps,
+  AppExternalExecutionConfirmation,
   ExternalExecutionConfirmation,
   ProjectAgentConversation,
   ProjectAgentToolActivity,
+  ProjectExecutionConfirmation,
 };
 
 export const AgentPanel = memo(function AgentPanel({
@@ -44,16 +50,18 @@ export const AgentPanel = memo(function AgentPanel({
   onDraftChange: setMessage,
   showHeader = true,
   session,
+  sessions,
+  onSelectSession,
   chat,
   creatingSession,
   selectedClipId,
   onSend,
   changeGroups,
-  readOnly,
   agentReady,
   agentStatusPending,
   deliveryReady,
   deliveryGatePending,
+  canRecordAndExport = false,
   externalExecutions,
   executionActionPending,
   onCancelExecution,
@@ -68,15 +76,17 @@ export const AgentPanel = memo(function AgentPanel({
   canRevertReview = false,
   onRevertReview,
   onNewSession,
+  agentCursor = null,
+  followAgent = true,
+  onToggleFollowAgent,
+  crossLensChangeNotice = false,
+  onSwitchToProLens,
   onConfirmRecording,
   onConfirmExport,
+  onConfirmExternalExecution,
   onRejectConfirmation,
-  onAcceptDelivery,
-  onReturnDelivery,
-  onDirectEdit,
 }: AgentPanelProps) {
   const [submissionError, setSubmissionError] = useState<string | null>(null);
-  const [returningChangeGroupId, setReturningChangeGroupId] = useState<string | null>(null);
   const conversationEnd = useRef<HTMLDivElement>(null);
   const messageInput = useRef<HTMLTextAreaElement>(null);
   const entries = session?.entries ?? [];
@@ -91,88 +101,136 @@ export const AgentPanel = memo(function AgentPanel({
   ];
   const composerDisabledReason = !agentReady
     ? t`先配置 Agent 模型`
-    : readOnly
-      ? t`Agent 正在编辑，完成后才能继续对话`
-      : chat.streaming
-        ? t`Agent 正在回复`
-        : creatingSession
-          ? t`正在创建对话`
-          : undefined;
+    : chat.streaming
+      ? t`Agent 正在回复`
+      : creatingSession
+        ? t`正在创建对话`
+        : undefined;
   const pendingConfirmationToolCallId = pendingConfirmationToolCall(entries);
   const toolDecisions = new Map<string, ToolDecisionEntry>();
   for (const entry of entries) {
     if (entry.kind === 'tool_decision') toolDecisions.set(entry.tool_call_id, entry);
   }
-  const reviewGroup = pendingDeliveryGroup(changeGroups, session);
-  const hasEditReview = !chat.streaming
+  const latestAgentGroup = latestActiveAgentChangeGroup(changeGroups);
+  const showUndoAgentEdit = !chat.streaming
     && pendingConfirmationToolCallId === null
-    && reviewGroup !== null
-    && entries.toReversed().some((entry) => entry.kind === 'assistant' && entry.status === 'completed');
+    && latestAgentGroup !== null
+    && onRevertReview !== undefined
+    && canRevertReview;
+
   const submit = () => {
     const next = message.trim();
-    if (next === '' || chat.streaming || creatingSession || readOnly || !agentReady) return;
+    if (next === '' || chat.streaming || creatingSession || !agentReady) return;
     setSubmissionError(null);
     setMessage('');
-    const changeGroupId = returningChangeGroupId;
-    setReturningChangeGroupId(null);
-    void (changeGroupId === null
-      ? onSend(next, selectedClipId)
-      : onReturnDelivery(changeGroupId, next, selectedClipId)).catch((cause: unknown) => {
-        setMessage(next);
-        setReturningChangeGroupId(changeGroupId);
-        const detail = cause instanceof Error ? cause.message : String(cause);
-        setSubmissionError(t`未能保存这次对话，请重试。${detail}`);
-      });
+    void onSend(next, selectedClipId).catch((cause: unknown) => {
+      setMessage(next);
+      const detail = cause instanceof Error ? cause.message : String(cause);
+      setSubmissionError(t`未能保存这次对话，请重试。${detail}`);
+    });
   };
-  useEffect(() => {
-    if (returningChangeGroupId !== null && reviewGroup?.id !== returningChangeGroupId) {
-      // oxlint-disable-next-line react/set-state-in-effect -- drops the returning marker once the review group it waited for is gone
-      setReturningChangeGroupId(null);
-    }
-  }, [returningChangeGroupId, reviewGroup?.id]);
+
   useEffect(() => {
     if (conversationEmpty) return;
     conversationEnd.current?.scrollIntoView({ block: 'end' });
   }, [conversationEmpty, session?.id, entries.length, chat.draft, chat.activity?.length]);
-  const reportActionError = (title: string) => (cause: unknown) => {
-    const detail = cause instanceof Error && cause.message.trim() !== '' ? cause.message : String(cause);
-    toast.error(title, { description: detail });
-  };
+
   const canStartNewSession = onNewSession !== undefined && session !== null;
   const newSessionDisabledReason = chat.streaming
     ? t`请先停止当前回复后再新建对话`
-    : readOnly
-      ? t`Agent 正在编辑，完成后才能新建对话`
-      : creatingSession
-        ? t`正在创建对话`
-        : undefined;
+    : creatingSession
+      ? t`正在创建对话`
+      : undefined;
+  const canSwitchSession = onSelectSession !== undefined && sessions !== undefined && sessions.length > 1;
   return (
     <aside className={cn('flex min-h-0 min-w-0 flex-col bg-bg', showHeader && 'border-l border-divider')} aria-label={t`Agent 面板`}>
-      {showHeader || canStartNewSession ? (
-        <header className="flex h-[var(--h-panel-head)] flex-none items-center gap-2 border-b border-divider bg-surface-chrome px-3">
+      {showHeader || canStartNewSession || canSwitchSession || onToggleFollowAgent !== undefined ? (
+        <header className="flex h-[var(--h-panel-head)] flex-none items-center gap-1.5 border-b border-divider bg-surface-chrome px-2.5">
           {showHeader ? (
             <>
-              <Sparkles className="size-3.5 text-neutral-500" aria-hidden="true" />
-              <h2 className="text-xs font-semibold"><Trans>Agent</Trans></h2>
+              <Sparkles className="size-3.5 flex-none text-neutral-500" aria-hidden="true" />
+              <h2 className="flex-none text-xs font-semibold"><Trans>Agent</Trans></h2>
             </>
-          ) : (
-            <span className="truncate text-xs text-neutral-600"><Trans>当前对话</Trans></span>
-          )}
-          {canStartNewSession ? (
-            <Button
-              size="sm"
-              variant="ghost"
-              className="ml-auto gap-1"
-              disabled={newSessionDisabledReason !== undefined}
-              disabledReason={newSessionDisabledReason}
-              onClick={onNewSession}
-            >
-              <MessageSquarePlus className="size-3.5" aria-hidden="true" />
-              <Trans>新建对话</Trans>
-            </Button>
           ) : null}
+          {canSwitchSession ? (
+            <NativeSelect
+              size="sm"
+              aria-label={t`切换历史对话`}
+              className="max-w-44 flex-1 text-xs"
+              disabled={chat.streaming || creatingSession}
+              value={session?.id ?? ''}
+              onChange={(event) => {
+                const nextId = event.currentTarget.value;
+                if (nextId !== '') onSelectSession(nextId);
+              }}
+            >
+              {session !== null && !sessions.some((item) => item.id === session.id) ? (
+                <option value={session.id}>{session.title}</option>
+              ) : null}
+              {sessions.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.title}
+                </option>
+              ))}
+            </NativeSelect>
+          ) : !showHeader ? (
+            <span className="truncate text-xs text-neutral-600"><Trans>当前对话</Trans></span>
+          ) : null}
+          <div className="ml-auto flex flex-none items-center gap-1">
+            {onToggleFollowAgent !== undefined ? (
+              <Button
+                size="xs"
+                variant={followAgent ? 'secondary' : 'ghost'}
+                aria-pressed={followAgent}
+                title={t`Agent 编辑或定位片段时自动跟随播放头（不会覆盖你的片段选中状态）`}
+                onClick={onToggleFollowAgent}
+                className="gap-1"
+              >
+                <Crosshair className="size-3" aria-hidden="true" />
+                <Trans>跟随</Trans>
+              </Button>
+            ) : null}
+            {canStartNewSession ? (
+              <Button
+                size="xs"
+                variant="ghost"
+                className="gap-1"
+                disabled={newSessionDisabledReason !== undefined}
+                disabledReason={newSessionDisabledReason}
+                onClick={onNewSession}
+              >
+                <MessageSquarePlus className="size-3.5" aria-hidden="true" />
+                <Trans>新建对话</Trans>
+              </Button>
+            ) : null}
+          </div>
         </header>
       ) : null}
+      {agentCursor === null ? null : (
+        <div
+          data-agent-cursor-banner
+          className="flex flex-none items-center gap-2 border-b border-divider bg-accent-50 px-3 py-1.5 text-xs text-accent-700"
+        >
+          <Crosshair className="size-3.5 flex-none" aria-hidden="true" />
+          <span className="min-w-0 flex-1 truncate">{agentCursor.label}</span>
+        </div>
+      )}
+      {!crossLensChangeNotice ? null : (
+        <div
+          data-agent-cross-lens-notice
+          className="flex flex-none items-center justify-between gap-2 border-b border-divider bg-neutral-50 px-3 py-1.5 text-xs text-neutral-700"
+        >
+          <span className="flex min-w-0 items-center gap-1.5 truncate">
+            <Layers className="size-3.5 flex-none text-accent-700" aria-hidden="true" />
+            <span className="truncate"><Trans>这组修改包含多轨或关键帧精细调整</Trans></span>
+          </span>
+          {onSwitchToProLens === undefined ? null : (
+            <Button size="xs" variant="secondary" onClick={onSwitchToProLens}>
+              <Trans>切到专业视图查看</Trans>
+            </Button>
+          )}
+        </div>
+      )}
       <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
         <ol className="flex list-none flex-col gap-3">
           {!agentStatusPending && !agentReady ? (
@@ -185,14 +243,14 @@ export const AgentPanel = memo(function AgentPanel({
               <Button className="mt-2" size="sm" variant="secondary" onClick={onOpenAgentSettings}><Trans>打开模型设置</Trans></Button>
             </ConversationShell>
           ) : null}
-          {agentReady && !readOnly && conversationEmpty ? (
+          {agentReady && conversationEmpty ? (
             <li className="min-w-0">
               <Empty
                 headingLevel={showHeader ? 3 : 2}
                 className="min-h-0 gap-1 border-0 bg-transparent px-0 py-0.5 [&_h2]:text-sm [&_h3]:text-sm [&_p]:text-xs [&_p]:leading-snug"
                 icon={<Sparkles className="size-4 text-accent-600" strokeWidth={1.6} aria-hidden="true" />}
                 title={<Trans>还没有对话</Trans>}
-                description={<Trans>用一句话说明要怎么调整这条作品，Agent 会直接修改时间线并等你检查。</Trans>}
+                description={<Trans>用一句话说明要怎么调整这条作品，Agent 会直接修改时间线，你可随时一键撤销。</Trans>}
                 actions={
                   <div className="flex w-full flex-wrap justify-center gap-1.5">
                     {examplePrompts.map((example) => (
@@ -222,8 +280,10 @@ export const AgentPanel = memo(function AgentPanel({
               confirming={confirming}
               deliveryReady={deliveryReady}
               deliveryGatePending={deliveryGatePending}
+              canRecordAndExport={canRecordAndExport}
               onConfirmRecording={onConfirmRecording}
               onConfirmExport={onConfirmExport}
+              onConfirmExternalExecution={onConfirmExternalExecution}
               onRejectConfirmation={onRejectConfirmation}
               toolDecisions={toolDecisions}
               projectId={projectId}
@@ -252,59 +312,22 @@ export const AgentPanel = memo(function AgentPanel({
               retryDisabled={retryExecutionDisabled?.(execution) ?? false}
             />
           ))}
-          {readOnly ? (
-            <ConversationShell actor="Agent" tone="status">
-              <div className="flex items-center gap-2 text-xs font-medium text-accent-700">
-                <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
-                <Trans>Agent 正在编辑 · 你暂时只能查看</Trans>
-              </div>
-              <p className="mt-1 text-base text-neutral-600"><Trans>你仍可查看预览和时间轴。Agent 完成后即可继续编辑。</Trans></p>
-            </ConversationShell>
-          ) : null}
-          {hasEditReview ? (
+          {showUndoAgentEdit ? (
             <ConversationShell actor="Agent" tone="delivery">
-              <p className="text-base font-medium"><Trans>这组修改已应用到时间线，请检查效果。</Trans></p>
-              <div className="mt-2 grid gap-1.5">
-                <Button className="w-full" size="sm" variant="primary" disabled={confirming} onClick={() => {
-                  setReturningChangeGroupId(null);
-                  if (reviewGroup !== null) {
-                    void onAcceptDelivery(reviewGroup.id).catch(reportActionError(t`没能记录接受修改`));
-                  }
-                }}><Trans>接受修改</Trans></Button>
-                <div className="flex flex-wrap gap-1.5">
-                  <Button className="flex-1" size="sm" variant="ghost" disabled={confirming} onClick={() => {
-                    if (reviewGroup === null) return;
-                    setReturningChangeGroupId(reviewGroup.id);
-                    globalThis.setTimeout(() => messageInput.current?.focus(), 0);
-                  }}><Trans>退回修改</Trans></Button>
-                  <Button className="flex-1" size="sm" variant="ghost" disabled={readOnly || confirming} onClick={() => {
-                    setReturningChangeGroupId(null);
-                    if (reviewGroup !== null) {
-                      void Promise.resolve(onDirectEdit(reviewGroup.id, selectedClipId))
-                        .catch(reportActionError(t`没能记录接管编辑`));
-                    }
-                  }}><Trans>直接修改</Trans></Button>
-                  {onRevertReview === undefined ? null : (
-                    <Button
-                      className="flex-1 gap-1"
-                      size="sm"
-                      variant="secondary"
-                      disabled={readOnly || confirming || !canRevertReview}
-                      disabledReason={readOnly
-                        ? t`Agent 正在编辑`
-                        : !canRevertReview
-                          ? t`没有可撤销的时间线修改`
-                          : undefined}
-                      onClick={() => {
-                        setReturningChangeGroupId(null);
-                        onRevertReview();
-                      }}
-                    >
-                      <Undo2 className="size-3.5" aria-hidden="true" />
-                      <Trans>撤销修改</Trans>
-                    </Button>
-                  )}
-                </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="min-w-0 truncate text-sm text-neutral-600">
+                  <Trans>已应用修改：{latestAgentGroup.summary}</Trans>
+                </span>
+                <Button
+                  className="flex-none gap-1"
+                  size="xs"
+                  variant="secondary"
+                  disabled={confirming}
+                  onClick={onRevertReview}
+                >
+                  <Undo2 className="size-3.5" aria-hidden="true" />
+                  <Trans>撤销修改</Trans>
+                </Button>
               </div>
             </ConversationShell>
           ) : null}
@@ -313,14 +336,6 @@ export const AgentPanel = memo(function AgentPanel({
         {submissionError === null && chat.error === null ? null : <ConversationError message={(submissionError ?? chat.error)!} />}
       </div>
       <footer className="border-t border-divider p-3">
-        {returningChangeGroupId === null ? null : (
-          <div className="mb-2 flex items-center gap-2 text-xs text-neutral-600">
-            <span><Trans>说明需要 Agent 修改什么</Trans></span>
-            <Button className="ml-auto" size="sm" variant="ghost" onClick={() => {
-              setReturningChangeGroupId(null);
-            }}><Trans>取消</Trans></Button>
-          </div>
-        )}
         <div className="flex items-stretch gap-2">
           <div className="min-w-0 flex-1">
             <Textarea
@@ -337,7 +352,6 @@ export const AgentPanel = memo(function AgentPanel({
                 : t`告诉 Agent 要调整什么…`}
               onChange={(event) => setMessage(event.currentTarget.value)}
               onKeyDown={(event) => {
-                // Enter sends; Shift+Enter keeps a line break for a longer brief.
                 if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                   event.preventDefault();
                   submit();
@@ -352,7 +366,7 @@ export const AgentPanel = memo(function AgentPanel({
               <Button
                 className="h-auto min-w-[var(--h-ctl-md)] px-3"
                 variant={message.trim() !== '' && composerDisabledReason === undefined ? 'primary' : 'secondary'}
-                aria-label={returningChangeGroupId === null ? t`发送给 Agent` : t`发送修改意见`}
+                aria-label={t`发送给 Agent`}
                 disabled={message.trim() === '' || composerDisabledReason !== undefined}
                 disabledReason={composerDisabledReason ?? (message.trim() === '' ? t`先写下要调整什么` : undefined)}
                 onClick={submit}

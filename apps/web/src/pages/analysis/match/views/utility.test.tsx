@@ -9,7 +9,6 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { MATCH_ROSTER_SIZE, OVERTIME_ROUNDS } from '../../../../domain/densityFixtures';
 import { renderMarkup } from '../../../../test/render';
 import { markupAt } from '../test/renderWorkspace';
 import { rosterIndex } from './duelsModel';
@@ -175,12 +174,12 @@ describe('the Inspector', () => {
 });
 
 describe('density — the real volumes of `domain/densityFixtures`', () => {
-  const analysis = densityAnalysis(OVERTIME_ROUNDS, 4);
+  const analysis = densityAnalysis(30, 4);
   const index = rosterIndex(analysis);
 
   it('keeps the utility table to one row per roster member', () => {
     const rows = utilityRows(analysis.insights, index);
-    expect(rows).toHaveLength(MATCH_ROSTER_SIZE);
+    expect(rows).toHaveLength(10);
     const html = renderMarkup(
       <UtilityTable
         rows={rows}
@@ -191,13 +190,13 @@ describe('density — the real volumes of `domain/densityFixtures`', () => {
         utility={AVAILABLE}
       />,
     );
-    expect(html.match(/data-row-id="/gu)).toHaveLength(MATCH_ROSTER_SIZE);
+    expect(html.match(/data-row-id="/gu)).toHaveLength(10);
     expect(html).toContain('overflow-auto');
   });
 
   it('keeps the economy table to one row per round and scrolls inside itself', () => {
     const rows = economyRows(analysis.insights, analysis.rounds);
-    expect(rows).toHaveLength(OVERTIME_ROUNDS);
+    expect(rows).toHaveLength(30);
     const html = renderMarkup(
       <EconomyTable
         rows={rows}
@@ -208,7 +207,7 @@ describe('density — the real volumes of `domain/densityFixtures`', () => {
         spendAvailable
       />,
     );
-    expect(html.match(/data-row-id="/gu)).toHaveLength(OVERTIME_ROUNDS);
+    expect(html.match(/data-row-id="/gu)).toHaveLength(30);
     expect(html).toContain('overflow-auto');
   });
 });

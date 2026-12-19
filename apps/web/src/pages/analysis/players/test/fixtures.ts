@@ -13,10 +13,9 @@ import type {
   PlayerHeatmapPoint,
   PlayerMapItem,
   PlayerMatch,
-  PlayerSteamProfile,
 } from '../../../../shared/desktop/dto';
 
-const NO_STEAM: PlayerSteamProfile = {
+const NO_STEAM: PlayerDirectoryItem['steam'] = {
   state: 'not_configured',
   persona_name: null,
   real_name: null,

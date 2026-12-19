@@ -9,15 +9,17 @@ import type { NativeShell } from '../../../../data/nativeShell';
 import { Skeleton } from '../../../../design/data';
 import { toast } from '../../../../design/feedback';
 import { Button } from '../../../../design/primitives';
+import { useExternalConfirmationExecutor } from '../../../../domain/agent/useExternalConfirmationExecutor';
 import { planAutomateToSequence } from '../../../../domain/editing/automateSequence';
 import { ClipInspector } from '../../../../domain/editing/ClipInspector';
+import { DemoHighlightPickerDrawer } from '../../../../domain/editing/DemoHighlightPickerDrawer';
+import type { AgentCursorSummary } from '../../../../domain/editing/ProjectAgentPanel';
 import { ProjectMediaWorkspace, type ProjectMediaWorkspaceProps } from '../../../../domain/editing/ProjectMediaWorkspace';
 import { ProjectWorkspaceDock, type ProjectWorkspaceDockHandle } from '../../../../domain/editing/ProjectWorkspaceDock';
-import type { ProjectWorkspacePanel } from '../../../../domain/editing/projectWorkspaceLayout';
+import type { ProjectEditingLens, ProjectWorkspacePanel } from '../../../../domain/editing/projectWorkspaceLayout';
 import { sameTimelineClip, trimRippleClip } from '../../../../domain/editing/timelineEditing';
 import { clipLocalTimeAtSourceTime, clipSourceTimeAtLocalTime } from '../../../../domain/editing/timelineInteraction';
 import { TimelineProgramMonitor } from '../../../../domain/editing/TimelineProgramMonitor';
-import { deliveryDecisionToolCallId } from '../../../../shared/desktop/deliveryReview';
 import type { Project, ProjectChangeGroup, ProjectDeliveryGate, TimelineClip, TimelineTrack } from '../../../../shared/desktop/dto';
 import type { WorkspaceQueries } from './useWorkspaceQueries';
 import type { WorkspaceSession } from './useWorkspaceSession';
@@ -29,16 +31,25 @@ const AudioTrackMixer = lazy(() => import('../../../../domain/editing/AudioTrack
 const ClipCameraInspection = lazy(() => import('../../../../domain/editing/ClipCameraInspection').then((module) => ({ default: module.ClipCameraInspection })));
 const TacticalPreview = lazy(() => import('./TacticalPreview').then((module) => ({ default: module.TacticalPreview })));
 
+const EMPTY_CLIP_IDS: readonly string[] = [];
+
 export function WorkspaceDockContent({
   current,
   previewProject,
+  lens,
+  onChangeLens,
   selected,
   transportClip,
   transportTimeSeconds,
   activePlaybackRange,
-  readOnly,
   currentDeliveryGate,
   deliveryGatePending,
+  recordableClipIds = EMPTY_CLIP_IDS,
+  onStartOneClickExport,
+  agentCursor = null,
+  followAgent = true,
+  onToggleFollowAgent,
+  crossLensChangeNotice = false,
   latestAgentChangeGroup,
   historyCommands,
   queries,
@@ -53,13 +64,25 @@ export function WorkspaceDockContent({
 }: {
   readonly current: Project;
   readonly previewProject: Project;
+  readonly lens: ProjectEditingLens;
+  readonly onChangeLens: (lens: ProjectEditingLens) => void;
   readonly selected: { readonly track: TimelineTrack; readonly clip: TimelineClip } | null;
   readonly transportClip: TimelineClip | null;
   readonly transportTimeSeconds: number;
   readonly activePlaybackRange: { readonly start: number; readonly end: number } | null;
-  readonly readOnly: boolean;
   readonly currentDeliveryGate: ProjectDeliveryGate | null;
   readonly deliveryGatePending: boolean;
+  readonly recordableClipIds?: readonly string[];
+  readonly onStartOneClickExport?: ((options: {
+    readonly clipIds: readonly string[];
+    readonly encoder: string;
+    readonly quality: number;
+    readonly range: { readonly start: number; readonly end: number } | null;
+  }) => Promise<void>) | undefined;
+  readonly agentCursor?: AgentCursorSummary | null | undefined;
+  readonly followAgent?: boolean | undefined;
+  readonly onToggleFollowAgent?: (() => void) | undefined;
+  readonly crossLensChangeNotice?: boolean | undefined;
   readonly latestAgentChangeGroup: ProjectChangeGroup | null;
   readonly historyCommands: { readonly undo: ProjectChangeGroup | null; readonly redo: ProjectChangeGroup | null };
   readonly queries: WorkspaceQueries;
@@ -73,9 +96,16 @@ export function WorkspaceDockContent({
   readonly panelLabels: Readonly<Record<ProjectWorkspacePanel, string>>;
 }) {
   const [inspectingClip, setInspectingClip] = useState<string | null>(null);
+  const [highlightPickerOpen, setHighlightPickerOpen] = useState(false);
+  const simpleMode = lens === 'quick';
+  const externalExecutor = useExternalConfirmationExecutor({
+    currentProjectId: current.id,
+    onDeletedCurrentProject: () => void navigate('/projects', { replace: true }),
+  });
 
   const renderMediaWorkspace = (children: ProjectMediaWorkspaceProps['children']) => (
     <ProjectMediaWorkspace
+      simpleMode={simpleMode}
       previewEpoch={session.mediaPanelEpoch}
       sourceActive={session.sourceActive}
       onShowSource={showSourcePanel}
@@ -86,7 +116,6 @@ export function WorkspaceDockContent({
       selectedTimelineClipId={session.selectedClipId}
       matchedSourceFrame={session.matchedSourceFrame}
       pending={queries.mediaAssets.isPending}
-      readOnly={readOnly}
       busy={queries.apply.isPending || queries.relinkMedia.isPending || queries.deleteMedia.isPending || queries.replaceAssetMarkers.isPending || queries.generateMediaProxy.isPending || queries.createMulticam.isPending}
       proxiesEnabled={current.document.settings.use_media_proxies}
       generatingProxyAssetId={queries.generateMediaProxy.variables ?? null}
@@ -97,7 +126,7 @@ export function WorkspaceDockContent({
       importAvailable={nativeShell.available}
       relinkAvailable={nativeShell.available}
       importing={queries.importMedia.isPending}
-      onCreateFromDemo={() => void navigate(`/library?project=${encodeURIComponent(current.id)}`)}
+      onCreateFromDemo={() => setHighlightPickerOpen(true)}
       onSelectTimelineClip={(clipId, startSeconds) => {
         session.setPlaying(false);
         session.setSelectedClipIds([clipId]);
@@ -162,6 +191,7 @@ export function WorkspaceDockContent({
   const programPanel = (
     <TimelineProgramMonitor
       showHeader={false}
+      simpleMode={simpleMode}
       project={previewProject}
       deliveryStateByClipId={queries.deliveryStateByClipId}
       mediaAssetsById={queries.mediaAssetsById}
@@ -172,7 +202,7 @@ export function WorkspaceDockContent({
       seekRevision={session.seekRevision}
       timeDisplayMode={session.timeDisplayMode}
       selectedClipId={session.selectedClipId}
-      readOnly={readOnly || queries.apply.isPending || selected?.track.locked === true}
+      readOnly={queries.apply.isPending || selected?.track.locked === true}
       playing={session.playing}
       playbackRate={session.playbackRate}
       loopEnabled={session.loopPlaybackEnabled}
@@ -214,11 +244,12 @@ export function WorkspaceDockContent({
   const timelinePanel = (
     <WorkspaceTimelinePanel
       current={current}
+      simpleMode={simpleMode}
+      agentCursor={agentCursor}
       queries={queries}
       session={session}
       actions={actions}
       workspaceDock={workspaceDock}
-      readOnly={readOnly}
       transportTimeSeconds={transportTimeSeconds}
       latestAgentChangeGroup={latestAgentChangeGroup}
       historyCommands={historyCommands}
@@ -236,16 +267,18 @@ export function WorkspaceDockContent({
         onDraftChange={session.setAgentDraft}
         showHeader={false}
         session={queries.agentSession.data ?? null}
+        sessions={queries.agentSessions.data?.items ?? []}
+        onSelectSession={actions.selectAgentSession}
         chat={queries.agentChat}
         creatingSession={queries.createAgentSession.isPending}
         selectedClipId={session.selectedClipId}
         onSend={actions.sendToAgent}
         changeGroups={queries.groups.data ?? []}
-        readOnly={readOnly}
         agentReady={queries.agentStatus.data?.configured === true}
         agentStatusPending={queries.agentStatus.isPending}
         deliveryReady={currentDeliveryGate?.ready === true}
         deliveryGatePending={deliveryGatePending}
+        canRecordAndExport={recordableClipIds.length > 0 && recordableClipIds.length === (currentDeliveryGate?.blockers.length ?? 0)}
         externalExecutions={queries.agentExternalExecutions}
         executionActionPending={queries.cancelTask.isPending}
         onCancelExecution={actions.cancelExecution}
@@ -254,12 +287,17 @@ export function WorkspaceDockContent({
         onOpenOutputs={() => void navigate(`/delivery?project=${encodeURIComponent(current.id)}`)}
         onOpenAgentSettings={() => void navigate('/settings?section=ai&item=model')}
         onOpenExternalUrl={nativeShell.openExternalUrl}
-        confirming={queries.appendAgentEntry.isPending || queries.startRecording.isPending || queries.exportProject.isPending}
+        confirming={queries.appendAgentEntry.isPending || queries.startRecording.isPending || queries.exportProject.isPending || externalExecutor.pending}
         projectId={current.id}
         projectRevision={current.revision}
         canRevertReview={latestAgentChangeGroup !== null && latestAgentChangeGroup.operations.length > 0}
         onRevertReview={actions.revertAgentReview}
         onNewSession={actions.startNewAgentSession}
+        agentCursor={agentCursor}
+        followAgent={followAgent}
+        onToggleFollowAgent={onToggleFollowAgent}
+        crossLensChangeNotice={crossLensChangeNotice}
+        onSwitchToProLens={() => onChangeLens('multitrack')}
         onConfirmRecording={async (toolCallId, confirmation) => {
           if (confirmation.projectId !== current.id || confirmation.baseRevision !== current.revision) return;
           const job = await queries.startRecording.mutateAsync({
@@ -274,13 +312,29 @@ export function WorkspaceDockContent({
           });
         }}
         onConfirmExport={async (toolCallId, confirmation) => {
-          if (confirmation.projectId !== current.id
-            || confirmation.baseRevision !== current.revision
-            || deliveryGatePending
-            || currentDeliveryGate?.ready !== true) return;
+          if (confirmation.projectId !== current.id || confirmation.baseRevision !== current.revision || deliveryGatePending) return;
+          const range = confirmation.rangeStartSeconds !== undefined && confirmation.rangeEndSeconds !== undefined
+            ? { start: confirmation.rangeStartSeconds, end: confirmation.rangeEndSeconds }
+            : null;
+          if (currentDeliveryGate?.ready !== true) {
+            const canAutoRecord = recordableClipIds.length > 0
+              && recordableClipIds.length === (currentDeliveryGate?.blockers.length ?? 0);
+            if (!canAutoRecord || onStartOneClickExport === undefined) return;
+            await onStartOneClickExport({
+              clipIds: confirmation.clipIds.length > 0 ? confirmation.clipIds : recordableClipIds,
+              encoder: confirmation.encoder ?? 'auto',
+              quality: confirmation.quality ?? 80,
+              range,
+            });
+            await actions.appendToolDecision(toolCallId, 'approved', t`允许 Agent 请求的自动录制并导出操作。`);
+            return;
+          }
           const job = await queries.exportProject.mutateAsync({
             projectId: confirmation.projectId,
             expectedRevision: confirmation.baseRevision,
+            ...(confirmation.encoder === undefined ? {} : { encoder: confirmation.encoder }),
+            ...(confirmation.quality === undefined ? {} : { quality: confirmation.quality }),
+            ...(range === null ? {} : { rangeStartSeconds: range.start, rangeEndSeconds: range.end }),
           });
           agentInitiatedJobIds.current.add(job.job_id);
           await actions.appendToolDecision(toolCallId, 'approved', t`允许 Agent 请求的导出操作。`);
@@ -288,31 +342,12 @@ export function WorkspaceDockContent({
             action: { label: <Trans>查看任务</Trans>, onAction: () => session.setTaskDetailsOpen(true) },
           });
         }}
+        onConfirmExternalExecution={async (toolCallId, confirmation) => {
+          const outcome = await externalExecutor.execute(confirmation);
+          await actions.appendToolDecision(toolCallId, 'approved', outcome);
+        }}
         onRejectConfirmation={async (toolCallId) => {
           await actions.appendToolDecision(toolCallId, 'rejected', t`拒绝这次外部执行请求。`);
-        }}
-        onAcceptDelivery={(groupId) => actions.appendToolDecision(
-          deliveryDecisionToolCallId(groupId),
-          'approved',
-          t`已接受这组 Agent 修改。`,
-        )}
-        onReturnDelivery={async (groupId, feedback, agentSelectedClipId) => {
-          await actions.appendToolDecision(
-            deliveryDecisionToolCallId(groupId),
-            'rejected',
-            t`已退回这组 Agent 修改。修改意见：${feedback}`,
-          );
-          await actions.sendToAgent(t`退回修改意见：${feedback}`, agentSelectedClipId);
-        }}
-        onDirectEdit={(groupId, agentSelectedClipId) => {
-          const clipId = agentSelectedClipId ?? queries.allClips[0]?.id ?? null;
-          session.setSelectedClipIds(clipId === null ? [] : [clipId]);
-          if (clipId !== null) workspaceDock.current?.showPanel('inspector');
-          return actions.appendToolDecision(
-            deliveryDecisionToolCallId(groupId),
-            'rejected',
-            t`我已接管这组 Agent 修改，改为手动编辑。`,
-          );
         }}
       />
     </Suspense>
@@ -331,7 +366,6 @@ export function WorkspaceDockContent({
         durationSeconds={current.document.duration_seconds}
         fps={current.document.fps}
         playing={session.playing}
-        readOnly={readOnly}
         showHeader={false}
         onReplaceTrack={(track) => actions.mutate(
           `混音轨 ${track.name}`,
@@ -359,6 +393,7 @@ export function WorkspaceDockContent({
   const inspectorPanel = (
     <section className="h-full min-h-0 overflow-y-auto p-3" aria-label={t`片段属性`}>
       <ClipInspector
+        simpleMode={simpleMode}
         cameraPreview={selected?.clip.capture_intent == null ? null : inspectingClip !== selected.clip.id ? (
           <Button variant="secondary" size="sm" onClick={() => setInspectingClip(selected.clip.id)}>
             <Trans>检查镜头</Trans>
@@ -380,7 +415,7 @@ export function WorkspaceDockContent({
           </Suspense>
         )}
         selected={selected}
-        readOnly={readOnly || selected?.track.locked === true}
+        readOnly={selected?.track.locked === true}
         timelineTimeSeconds={transportTimeSeconds}
         fps={current.document.fps}
         onSeek={actions.seekTimeline}
@@ -395,6 +430,7 @@ export function WorkspaceDockContent({
               size="sm"
               className="w-full justify-center gap-1.5"
               disabled={queries.allClips.length === 0}
+              disabledReason={queries.allClips.length === 0 ? t`时间线还没有片段` : undefined}
               onClick={() => {
                 const first = queries.allClips[0];
                 if (first !== undefined) session.setSelectedClipIds([first.id]);
@@ -427,7 +463,7 @@ export function WorkspaceDockContent({
       time={transportTimeSeconds}
       playing={session.playing}
       onPause={() => session.setPlaying(false)}
-      disabled={readOnly || session.playing || queries.apply.isPending || selected?.track.locked === true}
+      disabled={session.playing || queries.apply.isPending || selected?.track.locked === true}
       replace={replaceClip} seek={actions.seekTimeline}>
     <ProjectWorkspaceDock
       ref={workspaceDock}
@@ -435,6 +471,19 @@ export function WorkspaceDockContent({
       panels={{ ...dockPanels, ...mediaPanels }}
       labels={panelLabels}
       onPanelVisibilityChange={session.handlePanelVisibilityChange}
+    />
+    <DemoHighlightPickerDrawer
+      open={highlightPickerOpen}
+      onClose={() => setHighlightPickerOpen(false)}
+      project={current}
+      onOpenFullLibrary={() => {
+        setHighlightPickerOpen(false);
+        void navigate(`/library?project=${encodeURIComponent(current.id)}`);
+      }}
+      onAddedClip={(startSeconds) => {
+        session.setPlaying(false);
+        actions.seekTimeline(startSeconds);
+      }}
     />
     </CameraEditorProvider>
   ));

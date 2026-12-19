@@ -1,9 +1,20 @@
-import type { TimelineClip, TimelineTrack } from '../../shared/desktop/dto';
+import type {
+  EditingDocument,
+  EditorMarker,
+  ProjectEditOperation,
+  ProjectPatchScope,
+  TimelineClip,
+  TimelineTrack,
+} from '../../shared/desktop/dto';
 import { snapTimeToFrame } from './timelineInteraction';
 
 export interface TimelineTrackClipUpdate {
   readonly trackId: string;
   readonly clips: readonly TimelineClip[];
+}
+
+export interface TimelineMarkerRipplePlan {
+  readonly markers: readonly EditorMarker[];
 }
 
 interface StoryTimeAnchor {
@@ -19,7 +30,7 @@ function sameOrder(left: readonly string[], right: readonly string[]): boolean {
   return left.length === right.length && left.every((id, index) => id === right[index]);
 }
 
-export function storyRippleOffsetAt(anchors: readonly StoryTimeAnchor[], time: number, tolerance: number): number {
+function storyRippleOffsetAt(anchors: readonly StoryTimeAnchor[], time: number, tolerance: number): number {
   for (let index = anchors.length - 1; index >= 0; index -= 1) {
     const anchor = anchors[index]!;
     if (time >= anchor.time - tolerance) return anchor.offset;
@@ -74,18 +85,10 @@ export function storyRippleTimeAnchors(
     if (previous !== undefined && Math.abs(previous.offset - normalized.offset) < frame / 2) continue;
     compact.push(normalized);
   }
-  // Keep a zero offset after an actual shift: it ends that local edit rather
-  // than extending the earlier offset across otherwise unchanged content.
   return compact.filter((anchor, index) => index > 0 || Math.abs(anchor.offset) >= frame / 2);
 }
 
-/**
- * Apply one Story insert/extract/ripple map to every eligible free track.
- * Items that cross an edit boundary stay fixed, matching Premiere's default
- * trim preference; items beginning on or after that boundary inherit the
- * latest Story offset.
- */
-export function planSyncLockedStoryRipple({
+function planSyncLockedStoryRipple({
   tracks,
   storyTrackId,
   nextStoryClips,
@@ -160,4 +163,74 @@ export function expandSyncLockedStoryRippleUpdates({
     const update = byTrackId.get(track.id);
     return update === undefined ? [] : [update];
   });
+}
+
+/**
+ * Uses the same cumulative Story time shifts as Sync Lock.
+ * Marker starts and ends are transformed independently so a duration marker
+ * spanning the edit point grows or shrinks with the edited sequence time.
+ */
+export function planRippleSequenceMarkers(
+  markers: readonly EditorMarker[],
+  before: readonly TimelineClip[],
+  after: readonly TimelineClip[],
+  enabled: boolean,
+  fps: number,
+): TimelineMarkerRipplePlan | null {
+  if (!enabled || markers.length === 0) return null;
+  const frame = 1 / Math.max(1, fps);
+  const anchors = storyRippleTimeAnchors(before, after, fps);
+  if (anchors.length === 0) return null;
+  const shift = (time: number) => Math.max(0, time + storyRippleOffsetAt(anchors, time, frame / 2));
+  return {
+    markers: markers.map((marker) => {
+      const start = shift(marker.time);
+      const end = shift(marker.time + marker.duration);
+      return { ...marker, time: start, duration: Math.max(0, end - start) };
+    }),
+  };
+}
+
+/** Complete one Human Edit before binding it to the current Project revision. */
+export function planHumanTrackEdit(
+  document: EditingDocument,
+  operations: readonly ProjectEditOperation[],
+  syncLockedTrackIds: ReadonlySet<string>,
+): { readonly scope: ProjectPatchScope; readonly operations: ProjectEditOperation[] } {
+  const updates = operations.flatMap((operation) => operation.op === 'replace_track_clips'
+    ? [{ trackId: operation.track_id, clips: operation.clips }]
+    : []);
+  const expanded = expandSyncLockedStoryRippleUpdates({
+    tracks: document.tracks,
+    storyTrackId: document.story_track_id,
+    updates,
+    syncLockedTrackIds,
+    fps: document.fps,
+  });
+  const explicitMarkers = operations.find((operation) => operation.op === 'replace_markers')?.markers;
+  const story = document.tracks.find((track) => track.id === document.story_track_id);
+  const storyUpdate = expanded.find((update) => update.trackId === document.story_track_id);
+  const markerPlan = story === undefined || storyUpdate === undefined
+    ? null
+    : planRippleSequenceMarkers(
+        explicitMarkers ?? document.markers,
+        story.clips,
+        storyUpdate.clips,
+        document.settings.ripple_sequence_markers,
+        document.fps,
+      );
+  const markers = markerPlan?.markers ?? explicitMarkers;
+  const completed: ProjectEditOperation[] = [
+    ...operations.filter((operation) => operation.op !== 'replace_track_clips' && operation.op !== 'replace_markers'),
+    ...expanded.map((update): ProjectEditOperation => ({
+      op: 'replace_track_clips', track_id: update.trackId, clips: [...update.clips],
+    })),
+    ...(markers === undefined ? [] : [{ op: 'replace_markers' as const, markers: [...markers] }]),
+  ];
+  return {
+    scope: completed.length === 1 && completed[0]?.op === 'replace_track_clips'
+      ? { kind: 'track', track_id: completed[0].track_id }
+      : { kind: 'project' },
+    operations: completed,
+  };
 }

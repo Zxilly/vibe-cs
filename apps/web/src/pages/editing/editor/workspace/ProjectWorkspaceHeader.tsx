@@ -13,17 +13,19 @@ import {
 import { dataErrorMessage } from '../../../../data/errors';
 import { toast } from '../../../../design/feedback';
 import { OverflowMenu } from '../../../../design/layout';
-import { Button } from '../../../../design/primitives';
-import type { ProjectWorkspacePanel } from '../../../../domain/editing/projectWorkspaceLayout';
+import { Button, Seg } from '../../../../design/primitives';
+import type { ProjectEditingLens, ProjectWorkspacePanel } from '../../../../domain/editing/projectWorkspaceLayout';
 import { ProjectWorkspaceLayoutMenu } from '../../../../domain/editing/ProjectWorkspaceManager';
 import type { TimelineInterchangeFormat } from '../../../../domain/editing/timelineInterchange';
-import type { PendingExportChain, Project, ProjectChangeGroup, ProjectDeliveryBlocker, ProjectDeliveryGate, TimelineClip } from '../../../../shared/desktop/dto';
+import type { PendingExportChain, Project, ProjectDeliveryBlocker, ProjectDeliveryGate, TimelineClip } from '../../../../shared/desktop/dto';
 import type { ActivityItem } from '../../../../shared/desktop/viewModels';
 import type { ExportReadiness } from './oneClickExport';
 
 export interface ProjectWorkspaceHeaderProps {
   readonly current: Project;
-  readonly readOnly: boolean;
+  readonly lens: ProjectEditingLens;
+  readonly onChangeLens: (lens: ProjectEditingLens) => void;
+  readonly agentStreaming: boolean;
   readonly deliveryGatePending: boolean;
   readonly deliveryGateError: unknown;
   readonly currentDeliveryGate: ProjectDeliveryGate | null;
@@ -33,7 +35,6 @@ export interface ProjectWorkspaceHeaderProps {
   /** `record_first`: every blocker is a Demo clip the export records, so the Timeline previews it live. */
   readonly exportReadiness: ExportReadiness['kind'];
   readonly exportDisabledReason: string | undefined;
-  readonly pendingAgentReviewGroup: ProjectChangeGroup | null;
   readonly activeExecutions: readonly ActivityItem[];
   readonly pendingExportChain?: PendingExportChain | null;
   readonly panelLabels: Readonly<Record<ProjectWorkspacePanel, string>>;
@@ -53,7 +54,9 @@ export interface ProjectWorkspaceHeaderProps {
 
 export function ProjectWorkspaceHeader({
   current,
-  readOnly,
+  lens,
+  onChangeLens,
+  agentStreaming,
   deliveryGatePending,
   deliveryGateError,
   currentDeliveryGate,
@@ -62,7 +65,6 @@ export function ProjectWorkspaceHeader({
   deliveryBlockers,
   exportReadiness,
   exportDisabledReason,
-  pendingAgentReviewGroup,
   activeExecutions,
   pendingExportChain = null,
   panelLabels,
@@ -79,9 +81,11 @@ export function ProjectWorkspaceHeader({
   onOpenDeleteProject,
   onOpenExportConfirm,
 }: ProjectWorkspaceHeaderProps) {
+  const simpleMode = lens === 'quick';
   return (
     <header
       data-studio-topbar
+      data-editing-lens={lens}
       className="pointer-events-none flex h-full min-w-0 flex-1 items-center gap-2 pl-2.5 pr-2 lg:gap-3 [&_[data-window-no-drag]]:pointer-events-auto [&_button]:pointer-events-auto"
     >
       <div className="flex min-w-0 flex-1 items-center gap-2 lg:gap-2.5">
@@ -103,8 +107,7 @@ export function ProjectWorkspaceHeader({
             variant="ghost"
             size="xs"
             data-window-no-drag
-            disabled={readOnly}
-            title={readOnly ? t`Agent 正在编辑，完成后才能重命名` : t`点击重命名作品`}
+            title={t`点击重命名作品`}
             className="h-auto max-w-full justify-start truncate rounded-sm border-0 px-1 py-0.5 text-left text-md font-semibold leading-5 text-text hover:not-disabled:bg-action-hover active:not-disabled:bg-action-pressed disabled:no-underline"
             onClick={onOpenRename}
           >
@@ -112,9 +115,11 @@ export function ProjectWorkspaceHeader({
           </Button>
         </h1>
         <div className="flex flex-none items-center gap-1.5 text-xs tabular-nums">
-          <span className="whitespace-nowrap rounded-sm border border-divider/80 bg-surface-chrome px-1.5 py-0.5 font-medium leading-4 text-neutral-600 max-xl:sr-only">
-            <Trans>第 {current.revision} 版</Trans>
-          </span>
+          {simpleMode ? null : (
+            <span className="whitespace-nowrap rounded-sm border border-divider/80 bg-surface-chrome px-1.5 py-0.5 font-medium leading-4 text-neutral-600 max-xl:sr-only">
+              <Trans>第 {current.revision} 版</Trans>
+            </span>
+          )}
           {deliveryGatePending ? (
             <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-sm border border-divider/80 bg-surface-chrome px-2 py-0.5 leading-4 text-neutral-600">
               <LoaderCircle className="size-3.5 flex-none animate-spin" strokeWidth={1.6} aria-hidden="true" />
@@ -163,19 +168,23 @@ export function ProjectWorkspaceHeader({
               <span className="tabular-nums"><Trans>{deliveryBlockers.length} 个素材未就绪</Trans></span>
             </span>
           )}
-          {readOnly ? (
-            <span className="hidden whitespace-nowrap rounded-sm border border-warn-border bg-warn-surface px-2 py-0.5 font-medium leading-4 text-warn-text xl:inline-flex">
-              <Trans>Agent 编辑中 · 只读</Trans>
-            </span>
+          {agentStreaming ? (
+            <Button
+              size="xs"
+              variant="ghost"
+              type="button"
+              data-window-no-drag
+              title={t`查看 Agent 进度`}
+              className="h-6 gap-1 whitespace-nowrap rounded-sm border border-divider/80 bg-surface-chrome px-2 text-xs font-medium leading-4 text-accent-700 hover:not-disabled:bg-action-hover"
+              onClick={onShowAgentPanel}
+            >
+              <LoaderCircle className="size-3 flex-none animate-spin" aria-hidden="true" />
+              <span><Trans>Agent 运行中</Trans></span>
+            </Button>
           ) : null}
         </div>
       </div>
       <div className="ml-auto flex flex-none items-center justify-end gap-1.5">
-        {pendingAgentReviewGroup === null ? null : (
-          <Button size="sm" variant="secondary" onClick={onShowAgentPanel}>
-            <Trans>审阅 Agent 修改</Trans>
-          </Button>
-        )}
         {activeExecutions.length > 0 || pendingExportChain !== null ? (
           <Button size="sm" variant="ghost" className="gap-1.5" onClick={onOpenTasks}>
             <LoaderCircle className="size-3.5 animate-spin" aria-hidden="true" />
@@ -185,7 +194,20 @@ export function ProjectWorkspaceHeader({
           </Button>
         ) : null}
         <div className="flex flex-none items-center gap-1">
-          <ProjectWorkspaceLayoutMenu labels={panelLabels} />
+          <span data-window-no-drag className="flex-none">
+            <Seg<ProjectEditingLens>
+              name="project-editing-lens"
+              aria-label={t`剪辑视图级别`}
+              size="sm"
+              value={lens}
+              onChange={onChangeLens}
+              options={[
+                { value: 'quick', label: t`简明` },
+                { value: 'multitrack', label: t`专业` },
+              ]}
+            />
+          </span>
+          {simpleMode ? null : <ProjectWorkspaceLayoutMenu labels={panelLabels} />}
           <Button
             size="sm"
             variant="ghost"
@@ -210,46 +232,52 @@ export function ProjectWorkspaceHeader({
                   id: 'rename',
                   label: t`重命名作品…`,
                   separatorBefore: true,
-                  disabled: readOnly,
-                  disabledReason: readOnly ? t`Agent 正在编辑` : undefined,
                   onSelect: onOpenRename,
                 },
-                {
-                  id: 'import',
-                  label: t`导入 OTIO / XML / EDL…`,
-                  separatorBefore: true,
-                  disabled: readOnly || !nativeShellAvailable,
-                  disabledReason: readOnly ? t`Agent 正在编辑` : !nativeShellAvailable ? t`仅桌面端支持` : undefined,
-                  onSelect: () => void onImportInterchange().catch((error: unknown) => toast.error(t`时间轴互换文件导入失败`, { description: dataErrorMessage(error) ?? undefined })),
-                },
-                {
-                  id: 'export-otio',
-                  label: t`导出 OpenTimelineIO…`,
-                  disabled: readOnly || !nativeShellAvailable,
-                  disabledReason: readOnly ? t`Agent 正在编辑` : !nativeShellAvailable ? t`仅桌面端支持` : undefined,
-                  onSelect: () => void onExportInterchange('otio').catch((error: unknown) => toast.error(t`时间轴互换文件导出失败`, { description: dataErrorMessage(error) ?? undefined })),
-                },
-                {
-                  id: 'export-xml',
-                  label: t`导出 Final Cut Pro XML…`,
-                  disabled: readOnly || !nativeShellAvailable,
-                  disabledReason: readOnly ? t`Agent 正在编辑` : !nativeShellAvailable ? t`仅桌面端支持` : undefined,
-                  onSelect: () => void onExportInterchange('xml').catch((error: unknown) => toast.error(t`时间轴互换文件导出失败`, { description: dataErrorMessage(error) ?? undefined })),
-                },
-                {
-                  id: 'export-edl',
-                  label: t`导出 CMX3600 EDL…`,
-                  disabled: readOnly || !nativeShellAvailable,
-                  disabledReason: readOnly ? t`Agent 正在编辑` : !nativeShellAvailable ? t`仅桌面端支持` : undefined,
-                  onSelect: () => void onExportInterchange('edl').catch((error: unknown) => toast.error(t`时间轴互换文件导出失败`, { description: dataErrorMessage(error) ?? undefined })),
-                },
+                ...(simpleMode
+                  ? [{
+                      id: 'switch-pro',
+                      label: t`切换到专业视图（多轨与格式互换）`,
+                      separatorBefore: true,
+                      onSelect: () => onChangeLens('multitrack'),
+                    }]
+                  : [
+                      {
+                        id: 'import',
+                        label: t`导入 OTIO / XML / EDL…`,
+                        separatorBefore: true,
+                        disabled: !nativeShellAvailable,
+                        disabledReason: !nativeShellAvailable ? t`仅桌面端支持` : undefined,
+                        onSelect: () => void onImportInterchange().catch((error: unknown) => toast.error(t`时间轴互换文件导入失败`, { description: dataErrorMessage(error) ?? undefined })),
+                      },
+                      {
+                        id: 'export-otio',
+                        label: t`导出 OpenTimelineIO…`,
+                        disabled: !nativeShellAvailable,
+                        disabledReason: !nativeShellAvailable ? t`仅桌面端支持` : undefined,
+                        onSelect: () => void onExportInterchange('otio').catch((error: unknown) => toast.error(t`时间轴互换文件导出失败`, { description: dataErrorMessage(error) ?? undefined })),
+                      },
+                      {
+                        id: 'export-xml',
+                        label: t`导出 Final Cut Pro XML…`,
+                        disabled: !nativeShellAvailable,
+                        disabledReason: !nativeShellAvailable ? t`仅桌面端支持` : undefined,
+                        onSelect: () => void onExportInterchange('xml').catch((error: unknown) => toast.error(t`时间轴互换文件导出失败`, { description: dataErrorMessage(error) ?? undefined })),
+                      },
+                      {
+                        id: 'export-edl',
+                        label: t`导出 CMX3600 EDL…`,
+                        disabled: !nativeShellAvailable,
+                        disabledReason: !nativeShellAvailable ? t`仅桌面端支持` : undefined,
+                        onSelect: () => void onExportInterchange('edl').catch((error: unknown) => toast.error(t`时间轴互换文件导出失败`, { description: dataErrorMessage(error) ?? undefined })),
+                      },
+                    ]),
                 {
                   id: 'delete-project',
                   label: t`删除作品…`,
                   tone: 'destructive',
                   separatorBefore: true,
-                  disabled: readOnly || deletePending,
-                  disabledReason: readOnly ? t`Agent 正在编辑` : undefined,
+                  disabled: deletePending,
                   onSelect: onOpenDeleteProject,
                 },
               ]}

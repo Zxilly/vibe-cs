@@ -45,12 +45,7 @@ export function writeTimelineClipboard(
   storage: TimelineSessionStorage | null,
   clipboard: TimelineClipboard | null,
 ): void {
-  try {
-    if (clipboard === null) storage?.removeItem(timelineClipboardKey(projectId));
-    else storage?.setItem(timelineClipboardKey(projectId), JSON.stringify(clipboard));
-  } catch {
-    // Clipboard recovery is optional local view state; editing stays authoritative.
-  }
+  writeStored(storage, timelineClipboardKey(projectId), clipboard);
 }
 
 export function timelineWorkspaceSessionKey(projectId: string): string {
@@ -78,7 +73,8 @@ function readStored<T>(
 
 function writeStored(storage: TimelineSessionStorage | null, key: string, value: unknown): void {
   try {
-    storage?.setItem(key, JSON.stringify(value));
+    if (value === null) storage?.removeItem(key);
+    else storage?.setItem(key, JSON.stringify(value));
   } catch {
     // Local recovery failure cannot interrupt a canonical Project edit.
   }
@@ -92,8 +88,8 @@ function isTimelineWorkspaceSession(value: unknown): value is TimelineWorkspaceS
     && isStringArray(value.syncLockedTrackIds)
     && typeof value.linkedSelectionEnabled === 'boolean'
     && isFiniteNonNegative(value.timelineTimeSeconds)
-    && isNullableFiniteNonNegative(value.rangeInSeconds)
-    && isNullableFiniteNonNegative(value.rangeOutSeconds)
+    && (value.rangeInSeconds === null || isFiniteNonNegative(value.rangeInSeconds))
+    && (value.rangeOutSeconds === null || isFiniteNonNegative(value.rangeOutSeconds))
     && typeof value.loopPlaybackEnabled === 'boolean';
 }
 
@@ -123,8 +119,4 @@ function isStringArray(value: unknown): value is string[] {
 
 function isFiniteNonNegative(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0;
-}
-
-function isNullableFiniteNonNegative(value: unknown): value is number | null {
-  return value === null || isFiniteNonNegative(value);
 }

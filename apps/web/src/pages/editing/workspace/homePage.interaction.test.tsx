@@ -40,7 +40,7 @@ const FAILED: ActivityItem = {
   ...RUNNING,
   id: 'export:job-9',
   kind: 'export',
-  subtype: 'montage',
+  subtype: 'editor',
   job_id: 'job-9',
   context_id: 'project-1',
   project_id: null,
@@ -135,8 +135,7 @@ describe('工作台首页', () => {
 
     const block = await screen.findByRole('region', { name: '失败可恢复' });
     expect(within(block).getByText(/磁盘空间不足/u)).toBeTruthy();
-    // 「剪辑」 rather than generic 「导出」: the subtype names the failed work.
-    expect(within(block).getByText(/剪辑/u)).toBeTruthy();
+    expect(within(block).getByText(/导出/u)).toBeTruthy();
   });
 
   it('keeps internal HLAE diagnostics on the task detail surface', async () => {

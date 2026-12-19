@@ -7,10 +7,53 @@ import { Button, Surface, cn } from '../../../design/primitives';
 import type { AgentToolCall } from '../../../shared/desktop/dto';
 import { confirmationOf, toolLabel, toolSummary } from './agentPanelHelpers';
 import type {
+  AppExternalExecutionConfirmation,
   ExternalExecutionConfirmation,
   ProjectAgentToolActivity,
+  ProjectExecutionConfirmation,
   ToolDecisionEntry,
 } from './types';
+
+function isProjectExecutionConfirmation(
+  confirmation: ExternalExecutionConfirmation | null,
+): confirmation is ProjectExecutionConfirmation {
+  return confirmation !== null && (confirmation.action === 'recording' || confirmation.action === 'export');
+}
+
+function externalConfirmationDescription(confirmation: AppExternalExecutionConfirmation): string {
+  switch (confirmation.action) {
+    case 'delete_project':
+      return t`将移除该作品及其时间线记录，确认后立即执行。`;
+    case 'delete_demo':
+      return t`将从资料库移除这场 Demo 记录，确认后立即执行。`;
+    case 'delete_output':
+      return t`将移除该成品文件记录，确认后立即执行。`;
+    case 'delete_media_asset':
+      return t`将从素材库移除该媒体素材，确认后立即执行。`;
+    case 'launch_cs2_playback':
+      return t`将在隔离沙盒配置中通过 HLAE 启动 CS2 回放，不会改动你的全局游戏配置。`;
+    case 'stop_cs2_playback':
+      return t`将停止当前运行中的 CS2 游戏内回放。`;
+    case 'rewrite_demo_cosmetics':
+      return t`将按皮肤覆写计划生成新的 Demo 文件，不会覆盖原始比赛文件。`;
+  }
+}
+
+function externalConfirmationButtonLabel(confirmation: AppExternalExecutionConfirmation): string {
+  switch (confirmation.action) {
+    case 'delete_project':
+    case 'delete_demo':
+    case 'delete_output':
+    case 'delete_media_asset':
+      return t`确认移除`;
+    case 'launch_cs2_playback':
+      return t`允许启动 CS2 回放`;
+    case 'stop_cs2_playback':
+      return t`允许停止回放`;
+    case 'rewrite_demo_cosmetics':
+      return t`允许生成新 Demo`;
+  }
+}
 
 export function ToolCallCard({
   call,
@@ -19,8 +62,10 @@ export function ToolCallCard({
   confirming = false,
   deliveryReady = false,
   deliveryGatePending = false,
+  canRecordAndExport = false,
   onConfirmRecording,
   onConfirmExport,
+  onConfirmExternalExecution,
   onRejectConfirmation,
   projectId,
   projectRevision,
@@ -31,23 +76,33 @@ export function ToolCallCard({
   readonly confirming?: boolean | undefined;
   readonly deliveryReady?: boolean | undefined;
   readonly deliveryGatePending?: boolean | undefined;
-  readonly onConfirmRecording?: ((toolCallId: string, confirmation: ExternalExecutionConfirmation) => Promise<void>) | undefined;
-  readonly onConfirmExport?: ((toolCallId: string, confirmation: ExternalExecutionConfirmation) => Promise<void>) | undefined;
+  readonly canRecordAndExport?: boolean | undefined;
+  readonly onConfirmRecording?: ((toolCallId: string, confirmation: ProjectExecutionConfirmation) => Promise<void>) | undefined;
+  readonly onConfirmExport?: ((toolCallId: string, confirmation: ProjectExecutionConfirmation) => Promise<void>) | undefined;
+  readonly onConfirmExternalExecution?: ((toolCallId: string, confirmation: AppExternalExecutionConfirmation) => Promise<void>) | undefined;
   readonly onRejectConfirmation?: ((toolCallId: string) => Promise<void>) | undefined;
-  readonly projectId: string;
+  readonly projectId: string | null;
   readonly projectRevision: number;
 }) {
   const confirmation = confirmationOf(call);
-  const confirmationStale = confirmation !== null
+  const isProjectConfirmation = isProjectExecutionConfirmation(confirmation);
+  const confirmationStale = isProjectConfirmation
+    && projectId !== null
+    && projectRevision > 0
     && (confirmation.projectId !== projectId || confirmation.baseRevision !== projectRevision);
   const running = call.status === 'running';
   const failed = call.status === 'failed';
   const awaitingDecision = confirmation !== null && decision === null;
   const rejected = decision?.decision === 'rejected';
   const approved = decision?.decision === 'approved';
+  const wantsRecordAndExport = isProjectConfirmation
+    && confirmation.action === 'export'
+    && !deliveryReady
+    && (confirmation.recordAndExport === true || canRecordAndExport);
   const exportBlocked = awaitingDecision
-    && confirmation?.action === 'export'
-    && (deliveryGatePending || !deliveryReady);
+    && isProjectConfirmation
+    && confirmation.action === 'export'
+    && (deliveryGatePending || (!deliveryReady && !wantsRecordAndExport));
   return (
     <Surface asChild>
       <article
@@ -83,14 +138,23 @@ export function ToolCallCard({
           <pre className="mt-2 max-h-48 overflow-auto break-words whitespace-pre-wrap bg-neutral-50 p-2 font-mono text-xs">{JSON.stringify({ input: call.input, output: call.output, decision }, null, 2)}</pre>
         </details>
         {failed || running || awaitingDecision || decision !== null ? <p className="mt-2 text-base text-neutral-600">{decision?.content ?? toolSummary(call)}</p> : null}
-        {!awaitingDecision || !confirmationActive ? null : (
+        {!awaitingDecision || !confirmationActive || confirmation === null ? null : (
           <div className="mt-2 border-t border-divider pt-2 text-base">
             <p className="font-medium"><Trans>需要你的确认</Trans></p>
-            <p className="mt-1 text-neutral-600">
-              {confirmation.action === 'recording'
-                ? <Trans>缺失片段已排好录制任务，确认后开始录制。</Trans>
-                : <Trans>成片已准备好导出，确认后开始写出 MP4。</Trans>}
-            </p>
+            {!isProjectExecutionConfirmation(confirmation) ? (
+              <>
+                <p className="mt-1 font-medium text-text">{confirmation.summary}</p>
+                <p className="mt-1 text-neutral-600">{externalConfirmationDescription(confirmation)}</p>
+              </>
+            ) : (
+              <p className="mt-1 text-neutral-600">
+                {confirmation.action === 'recording'
+                  ? <Trans>缺失片段已排好录制任务，确认后开始录制。</Trans>
+                  : wantsRecordAndExport
+                    ? <Trans>将先自动录制缺失片段，录制完成后立即导出 MP4。</Trans>
+                    : <Trans>成片已准备好导出，确认后开始写出 MP4。</Trans>}
+              </p>
+            )}
             {!confirmationStale ? null : (
               <p className="mt-2 text-warn-text">
                 <Trans>作品版本已变化，这次请求已经过期。请拒绝后让 Agent 重新请求。</Trans>
@@ -115,14 +179,27 @@ export function ToolCallCard({
                     : confirming
                       ? t`正在处理确认请求`
                       : undefined}
-                onClick={() => void (confirmation.action === 'recording'
-                  ? onConfirmRecording?.(call.id, confirmation)
-                  : onConfirmExport?.(call.id, confirmation))?.catch((cause: unknown) => {
+                onClick={() => void (isProjectExecutionConfirmation(confirmation)
+                  ? (confirmation.action === 'recording'
+                    ? onConfirmRecording?.(call.id, confirmation)
+                    : onConfirmExport?.(call.id, confirmation))
+                  : onConfirmExternalExecution?.(call.id, confirmation))?.catch((cause: unknown) => {
                     const detail = cause instanceof Error && cause.message.trim() !== '' ? cause.message : String(cause);
-                    toast.error(confirmation.action === 'recording' ? t`启动录制失败` : t`启动导出失败`, { description: detail });
+                    toast.error(
+                      isProjectExecutionConfirmation(confirmation)
+                        ? (confirmation.action === 'recording' ? t`启动录制失败` : t`启动导出失败`)
+                        : t`执行确认操作失败`,
+                      { description: detail },
+                    );
                   })}
               >
-                {confirmation.action === 'recording' ? <Trans>允许录制</Trans> : <Trans>允许导出</Trans>}
+                {isProjectExecutionConfirmation(confirmation)
+                  ? (confirmation.action === 'recording'
+                    ? <Trans>允许录制</Trans>
+                    : wantsRecordAndExport
+                      ? <Trans>允许录制并导出</Trans>
+                      : <Trans>允许导出</Trans>)
+                  : externalConfirmationButtonLabel(confirmation)}
               </Button>
               <Button
                 size="sm"

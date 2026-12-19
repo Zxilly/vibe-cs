@@ -22,6 +22,7 @@ const ClipEffectsAndTransitionsSection = lazy(async () => ({
 
 export function ClipInspector({
   selected,
+  simpleMode = false,
   readOnly,
   timelineTimeSeconds,
   fps,
@@ -32,6 +33,7 @@ export function ClipInspector({
   emptyActions,
 }: {
   readonly selected: { readonly track: TimelineTrack; readonly clip: TimelineClip } | null;
+  readonly simpleMode?: boolean | undefined;
   readonly readOnly: boolean;
   readonly timelineTimeSeconds: number;
   readonly fps: number;
@@ -56,6 +58,7 @@ export function ClipInspector({
           <dt><Trans>切换时间轴吸附</Trans></dt><dd><kbd>S</kbd></dd>
           <dt><Trans>在播放头分割</Trans></dt><dd><kbd>Ctrl K</kbd></dd>
           <dt><Trans>撤销上一次剪辑</Trans></dt><dd><kbd>Ctrl Z</kbd></dd>
+          <dt><Trans>打开命令面板</Trans></dt><dd><kbd>Ctrl Shift P</kbd></dd>
         </dl>
       </aside>
     );
@@ -77,7 +80,7 @@ export function ClipInspector({
   };
   const localTime = clipLocalTimeAtTimeline(clip, timelineTimeSeconds, fps);
   const hasUnsupportedEnabledEffect = clip.effects.some((effect) => effect.enabled && !isSupportedEditorEffectKind(effect.kind));
-  const readOnlyReason = readOnly ? t`当前片段只读，请先结束 Agent 编辑或解锁轨道` : undefined;
+  const readOnlyReason = readOnly ? t`当前轨道已锁定，解锁轨道后才能修改片段` : undefined;
 
   const placement = clip.placement;
   const range = `${formatTimelinePosition(placement.start, fps, 'timecode')} – ${formatTimelinePosition(placement.start + placement.duration, fps, 'timecode')}`;
@@ -119,12 +122,17 @@ export function ClipInspector({
           </Button>
         )}
       </header>
-      {readOnly ? <p role="status" className="mb-3 rounded-md bg-neutral-100 px-2.5 py-2 text-xs text-neutral-600"><Trans>当前片段只读，请先结束 Agent 编辑或解锁轨道。</Trans></p> : null}
+      {readOnly ? (
+        <p role="status" className="mb-3 rounded-md bg-neutral-100 px-2.5 py-2 text-xs text-neutral-600">
+          <Trans>当前轨道已锁定，解锁轨道后才能修改片段。</Trans>
+        </p>
+      ) : null}
       {hasUnsupportedEnabledEffect ? <p role="status" className="mb-3 rounded-md bg-fail-surface px-2.5 py-2 text-xs text-fail-text"><Trans>请先停用不支持的效果，再修改片段。</Trans></p> : null}
       <InspectorGroup title={t`基础`}>
         <ClipTimingSection
           clip={clip}
           track={selected.track}
+          simpleMode={simpleMode}
           readOnly={readOnly}
           readOnlyReason={readOnlyReason}
           fps={fps}
@@ -143,9 +151,10 @@ export function ClipInspector({
         </Checkbox>
       </InspectorGroup>
       {clip.capture_intent === null && clip.text === null ? null : (
-        <InspectorGroup collapsible defaultOpen={clip.text !== null} title={clip.text === null ? t`镜头与运镜` : t`文字样式`}>
+        <InspectorGroup collapsible defaultOpen={clip.text !== null || simpleMode} title={clip.text === null ? t`镜头与运镜` : t`文字样式`}>
           <ClipCaptureAndTextSection
             clip={clip}
+            simpleMode={simpleMode}
             readOnly={readOnly}
             readOnlyReason={readOnlyReason}
             cameraPreview={cameraPreview}
@@ -156,7 +165,7 @@ export function ClipInspector({
       )}
       <InspectorGroup
         collapsible
-        title={t`变换与关键帧`}
+        title={simpleMode && clip.keyframes.length === 0 ? t`画面位置与缩放` : t`变换与关键帧`}
         summary={clip.keyframes.length === 0 ? undefined : clip.keyframes.length}
         defaultOpen={clip.keyframes.length > 0}
       >

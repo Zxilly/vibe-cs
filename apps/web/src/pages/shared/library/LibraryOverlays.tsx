@@ -112,7 +112,7 @@ export function LibraryOverlays({
       />
 
       <WatchDirectoriesDrawer
-        open={overlay === 'watch'}
+        open={overlay === 'watch' || overlay === 'watch-add'}
         onClose={() => {
           setOverlay(null);
           setWatchPaths.reset();

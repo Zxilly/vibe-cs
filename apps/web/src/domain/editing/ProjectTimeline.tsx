@@ -29,17 +29,7 @@ import { useTimelineMarqueeAndDrop } from './timeline/useTimelineMarqueeAndDrop'
 import { useTimelineTrackAndMarkerCommands } from './timeline/useTimelineTrackAndMarkerCommands';
 import { useTimelineViewport } from './timeline/useTimelineViewport';
 
-export type {
-  ProjectTimelineEditing,
-  ProjectTimelineEvidence,
-  ProjectTimelineHistory,
-  ProjectTimelineProject,
-  ProjectTimelineProps,
-  ProjectTimelineSelection,
-  ProjectTimelineServices,
-  ProjectTimelineTransport,
-  TimelineMediaDrop,
-} from './timeline/types';
+export type { ProjectTimelineProps } from './timeline/types';
 
 /**
  * Deep Timeline Module over the canonical Editing Document.
@@ -49,6 +39,8 @@ export type {
  */
 export function ProjectTimeline({
   docked = false,
+  simpleMode = false,
+  agentCursor = null,
   project: { id: projectId, revision: projectRevision, document, readOnly },
   evidence: {
     deliveryStateByClipId = EMPTY_DELIVERY_STATES,
@@ -160,6 +152,17 @@ export function ProjectTimeline({
   const renderPreviewSegments = projectRenderPreviewSegments(renderPreviews, projectRevision);
   const visiblePlayheadSeconds = state.rollingPreviewTime ?? state.slidePreviewTime ?? state.playheadSeconds;
   const playheadViewportPx = timeToPx(viewport.scale, visiblePlayheadSeconds) - viewport.scrollLeft;
+  const resolvedAgentCursorTime = (() => {
+    if (agentCursor === null) return null;
+    if (agentCursor.timeSeconds !== null) return agentCursor.timeSeconds;
+    if (agentCursor.clipId !== null) {
+      for (const track of document.tracks) {
+        const found = track.clips.find((clip) => clip.id === agentCursor.clipId);
+        if (found !== undefined) return found.placement.start;
+      }
+    }
+    return null;
+  })();
 
   return (
     <div ref={viewport.timelinePanelRef} className="contents">
@@ -216,7 +219,7 @@ export function ProjectTimeline({
         })}
       >
         <TimelineToolbar
-          docked={docked} projectId={projectId} document={document} readOnly={readOnly}
+          docked={docked} simpleMode={simpleMode} projectId={projectId} document={document} readOnly={readOnly}
           playheadSeconds={state.playheadSeconds}
           editPlayheadSeconds={state.editPlayheadSeconds} rangeInSeconds={rangeInSeconds}
           rangeOutSeconds={rangeOutSeconds} rangeStart={editCommands.rangeStart} rangeEnd={editCommands.rangeEnd}
@@ -332,6 +335,7 @@ export function ProjectTimeline({
         )}
 
         <TimelineTrackGrid
+          simpleMode={simpleMode}
           document={document} readOnly={readOnly} viewportRef={viewport.viewportRef}
           timelineScrollLeftRef={viewport.timelineScrollLeftRef} setScrollLeft={viewport.setScrollLeft}
           viewportWidth={viewport.viewportWidth} contentWidth={viewport.contentWidth}
@@ -384,6 +388,8 @@ export function ProjectTimeline({
           durationSeconds={document.duration_seconds} fps={document.fps} playheadSeconds={state.playheadSeconds}
           visiblePlayheadSeconds={visiblePlayheadSeconds} playheadViewportPx={playheadViewportPx}
           snapGuideTime={state.snapGuideTime} rangeStart={editCommands.rangeStart} rangeEnd={editCommands.rangeEnd}
+          agentCursorTimeSeconds={resolvedAgentCursorTime}
+          agentCursorLabel={agentCursor?.label ?? null}
           scale={viewport.scale} scrollLeft={viewport.scrollLeft} onSeek={onSeek}
           scrubHandlers={viewport.scrubHandlers} onNavigateEditPoint={trackAndMarkerCommands.navigateEditPoint}
         />

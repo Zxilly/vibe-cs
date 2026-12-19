@@ -47,14 +47,13 @@ async function confirmOneClickExport() {
 }
 
 describe('unified project workspace — persistent one-click export chains', () => {
-  it('passes auto_export to executeRecordingPlan and never double-triggers client exportProject on settlement', async () => {
+  it('passes auto_export to startProjectRecording and never double-triggers client exportProject on settlement', async () => {
     const before: Project = { ...RECORDABLE_PROJECT, revision: 3 };
     const after: Project = { ...RECORDED_PROJECT, revision: 4 };
     let phase: 'idle' | 'waiting' | 'settled' = 'idle';
     const head = () => (phase === 'settled' ? after : before);
 
-    const createProjectRecordingPlan = vi.fn(() => Promise.resolve({ plan_id: 'plan-a' }));
-    const executeRecordingPlan = vi.fn(() => {
+    const startProjectRecording = vi.fn(() => {
       phase = 'waiting';
       return Promise.resolve({ job_id: 'job-a', status: 'running' });
     });
@@ -78,8 +77,7 @@ describe('unified project workspace — persistent one-click export chains', () 
       getProjectDeliveryGate: vi.fn(() => Promise.resolve(deliveryGateFor(head()))),
       getActivity,
       listMediaAssets: vi.fn(() => Promise.resolve({ items: [] })),
-      createProjectRecordingPlan,
-      executeRecordingPlan,
+      startProjectRecording,
       listProjectExportChains,
       exportProject,
     });
@@ -87,14 +85,15 @@ describe('unified project workspace — persistent one-click export chains', () 
     await confirmOneClickExport();
 
     const missing = deliveryGateFor(before).blockers.map((blocker) => blocker.clip_id);
-    await waitFor(() => expect(createProjectRecordingPlan).toHaveBeenCalledWith(PROJECT.id, 3, missing));
-    expect(executeRecordingPlan).toHaveBeenCalledWith(PROJECT.id, 'plan-a', {
+    await waitFor(() => expect(startProjectRecording).toHaveBeenCalledWith(PROJECT.id, {
+      expected_revision: 3,
+      clip_ids: missing,
       auto_export: {
         expected_revision: 3,
         encoder: 'auto',
         quality: 80,
       },
-    });
+    }));
     await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: '导出成片' }).disabled).toBe(true));
 
     // Backend finishes recording and settles the persisted chain to export_started.
@@ -102,8 +101,7 @@ describe('unified project workspace — persistent one-click export chains', () 
     await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: '导出成片' }).disabled).toBe(false), { timeout: 5000 });
     // Critical invariant: client must NEVER call exportProject itself (no double export).
     expect(exportProject).not.toHaveBeenCalled();
-    expect(createProjectRecordingPlan).toHaveBeenCalledTimes(1);
-    expect(executeRecordingPlan).toHaveBeenCalledTimes(1);
+    expect(startProjectRecording).toHaveBeenCalledTimes(1);
   });
 
   it('recovers a persisted waiting_for_recording chain after restart and lets the user cancel it via DELETE export-chains', async () => {

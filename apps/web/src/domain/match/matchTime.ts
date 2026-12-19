@@ -47,9 +47,6 @@ export const CS2_TICK_RATE = 64;
  */
 export const TICK_GROUP_SEPARATOR = '\u202f';
 
-/** The reference's range dash: an en dash, 「148 920–150 440」. */
-export const TICK_RANGE_DASH = '\u2013';
-
 /**
  * A usable rate, or the CS2 default. Zero, negative, NaN and Infinity all mean
  * "the header did not tell us", and a fabricated timecode is worse than the
@@ -69,16 +66,6 @@ export function resolveTickRate(tickRate: number = CS2_TICK_RATE): number {
 export function tickToSeconds(tick: number, tickRate: number = CS2_TICK_RATE): number {
   if (!Number.isFinite(tick)) return 0;
   return tick / resolveTickRate(tickRate);
-}
-
-/**
- * The inverse, rounded to the nearest whole tick — there is no such thing as
- * half a tick in a demo, so a seek target has to land on one. `Math.round`
- * rather than `trunc`, so a seek is never systematically early.
- */
-export function secondsToTick(seconds: number, tickRate: number = CS2_TICK_RATE): number {
-  if (!Number.isFinite(seconds)) return 0;
-  return Math.round(seconds * resolveTickRate(tickRate));
 }
 
 /** Seconds spanned by a tick range. Negative when the range runs backwards. */
@@ -111,28 +98,6 @@ export function formatTickClock(tick: number, tickRate: number = CS2_TICK_RATE):
 export function formatTickTimecode(tick: number, tickRate: number = CS2_TICK_RATE): string {
   const rate = resolveTickRate(tickRate);
   return formatFrameTimecode(tickToSeconds(tick, rate), Math.max(1, Math.round(rate)));
-}
-
-/** 「148 920」 — the grouped tick number itself, for the mono tick column. */
-export function formatTickCount(tick: number): string {
-  if (!Number.isFinite(tick)) return '0';
-  const whole = Math.trunc(tick);
-  const sign = whole < 0 ? '-' : '';
-  const digits = String(Math.abs(whole));
-
-  let grouped = '';
-  for (let index = 0; index < digits.length; index += 1) {
-    // Separators fall before every third digit counted from the right.
-    const fromRight = digits.length - index;
-    if (index > 0 && fromRight % 3 === 0) grouped += TICK_GROUP_SEPARATOR;
-    grouped += digits[index];
-  }
-  return `${sign}${grouped}`;
-}
-
-/** 「148 920–150 440」, the tick-interval column of the highlight list. */
-export function formatTickRange(startTick: number, endTick: number): string {
-  return `${formatTickCount(startTick)}${TICK_RANGE_DASH}${formatTickCount(endTick)}`;
 }
 
 /**

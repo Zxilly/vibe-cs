@@ -82,15 +82,6 @@ export interface PlayerDirectoryState {
   readonly activeId: string;
 }
 
-export const EMPTY_PLAYER_DIRECTORY: PlayerDirectoryState = {
-  search: '',
-  sort: DEFAULT_PLAYER_SORT,
-  direction: DEFAULT_PLAYER_DIRECTION,
-  page: 1,
-  compare: [],
-  activeId: '',
-};
-
 export interface ReadableParams {
   get(name: string): string | null;
 }
@@ -139,25 +130,6 @@ export function toPlayerQuery(state: PlayerDirectoryState): PlayerDirectoryQuery
 /* ── the selection ───────────────────────────────────────────────────────── */
 
 /**
- * Toggling one row's checkbox, capped.
- *
- * `design/data/tableModel`'s `toggleSelection` already implements the cap over
- * a `Set`, and this is the ordered form of the same rule: a comparison has a
- * left and a right, so 「比较 Kael 与 Sable」 needs the order the user picked and
- * a `Set`'s iteration order is insertion order only by accident of the
- * standard. Removing always works — a cap must never trap the user.
- */
-export function toggleCompare(
-  compare: readonly string[],
-  steamId: string,
-  limit: number = PLAYER_COMPARE_LIMIT,
-): readonly string[] {
-  if (compare.includes(steamId)) return compare.filter((id) => id !== steamId);
-  if (compare.length >= limit) return compare;
-  return [...compare, steamId];
-}
-
-/**
  * The ordered selection after `DataTable` handed back an unordered one.
  *
  * `DataTable` speaks `Set<string>`: it applies the cap and the toggle itself
@@ -174,16 +146,6 @@ export function reconcileCompare(
   const kept = previous.filter((id) => next.has(id));
   const added = [...next].filter((id) => !previous.includes(id));
   return [...kept, ...added].slice(0, PLAYER_COMPARE_LIMIT);
-}
-
-/** Whether an *unselected* row's checkbox has to be disabled — the same
- *  question `tableModel.isSelectionBlocked` answers for the `Set` form. */
-export function isCompareBlocked(
-  compare: readonly string[],
-  steamId: string,
-  limit: number = PLAYER_COMPARE_LIMIT,
-): boolean {
-  return !compare.includes(steamId) && compare.length >= limit;
 }
 
 /* ── parsing ─────────────────────────────────────────────────────────────── */

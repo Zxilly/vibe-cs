@@ -31,9 +31,12 @@ import type {
   Highlight,
   RoundSummary,
 } from '../../../../shared/desktop/viewModels';
-import { TICK_GROUP_SEPARATOR, type HighlightKind } from '../../../../domain/match';
+import { TICK_GROUP_SEPARATOR } from '../../../../domain/match';
 import { hasKillEvents } from './duelsModel';
+import { highlightKindOf, teamNames as aggregateTeamNames } from './matchAggregates';
 import { openingEvidence } from './openingEvidence';
+
+export { highlightKindOf };
 
 /* ── formatting ──────────────────────────────────────────────────────────── */
 
@@ -129,8 +132,8 @@ export function teamNames(analysis: AnalysisWorkspace | undefined): {
   readonly A: string;
   readonly B: string;
 } {
-  const [a, b] = analysis?.teams ?? [];
-  return { A: a?.name.trim() ?? '', B: b?.name.trim() ?? '' };
+  const { a, b } = aggregateTeamNames(analysis);
+  return { A: a, B: b };
 }
 
 /**
@@ -288,32 +291,6 @@ export function weaponBreakdown(
 }
 
 /* ── one player's highlights ─────────────────────────────────────────────── */
-
-/**
- * Wire kind → the `domain/match` vocabulary the `HighlightRow` tag speaks.
- *
- * A `Record` over the wire union rather than a switch, so a new detector kind
- * fails to compile here instead of rendering an untagged row. `one_tap` folds
- * onto 爆头 because that is what a one-tap is; `knife` / `taser` / `defuse` /
- * `fail` / `timeline` have no member of their own and become 其他 rather than
- * borrowing a label that would misdescribe them.
- */
-const HIGHLIGHT_KIND_OF: Readonly<Record<Highlight['kind'], HighlightKind>> = {
-  multi_kill: 'multi-kill',
-  clutch: 'clutch',
-  one_tap: 'headshot',
-  wallbang: 'wallbang',
-  no_scope: 'no-scope',
-  knife: 'other',
-  taser: 'other',
-  defuse: 'other',
-  fail: 'other',
-  timeline: 'other',
-};
-
-export function highlightKindOf(kind: Highlight['kind']): HighlightKind {
-  return HIGHLIGHT_KIND_OF[kind];
-}
 
 /** This match's highlights for one player, earliest round first. */
 export function playerHighlights(

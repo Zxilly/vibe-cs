@@ -31,6 +31,7 @@ export interface ProjectWorkspaceDockProps {
 export interface ProjectWorkspaceDockHandle {
   showPanel(panel: ProjectWorkspacePanel): void;
   hidePanel(panel: ProjectWorkspacePanel): void;
+  chooseLayout(id: string): void;
 }
 
 export function ProjectWorkspaceDock({ panels, labels, ref, onPanelVisibilityChange }: ProjectWorkspaceDockProps) {
@@ -44,7 +45,8 @@ export function ProjectWorkspaceDock({ panels, labels, ref, onPanelVisibilityCha
   useImperativeHandle(ref, () => ({
     showPanel: workspace.showPanel,
     hidePanel: workspace.hidePanel,
-  }), [workspace.showPanel, workspace.hidePanel]);
+    chooseLayout: workspace.chooseLayout,
+  }), [workspace.showPanel, workspace.hidePanel, workspace.chooseLayout]);
   useEffect(() => { onPanelVisibilityChange?.(visiblePanels); }, [onPanelVisibilityChange, visiblePanels]);
   useEffect(() => {
     model.visitNodes((node) => {

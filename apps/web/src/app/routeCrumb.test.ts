@@ -10,7 +10,6 @@ import { i18n } from '@lingui/core';
 import { beforeAll, describe, expect, it } from 'vitest';
 
 import { routeCrumb } from './routeCrumb';
-import { LEGACY_UI_TERMS } from '../terminology';
 
 beforeAll(() => {
   i18n.loadAndActivate({ locale: 'zh-CN', messages: {} });
@@ -30,20 +29,6 @@ function targets(pathname: string, search = ''): string {
 }
 
 describe('routeCrumb', () => {
-  it('keeps legacy IA nouns out of breadcrumb chrome', () => {
-    const chrome = [
-      crumb('/'),
-      crumb('/library'),
-      crumb('/agent'),
-      crumb('/montage'),
-      crumb('/delivery'),
-      crumb('/delivery', '?view=tasks'),
-      crumb('/tasks/t-42'),
-    ].join('\n');
-
-    for (const legacy of LEGACY_UI_TERMS) expect(chrome).not.toContain(legacy);
-  });
-
   it('renders 工作台 without a group, because Frame gives it none', () => {
     expect(routeCrumb('/')).toHaveLength(1);
     expect(crumb('/')).toBe('工作台');
@@ -52,11 +37,6 @@ describe('routeCrumb', () => {
   it('opens with the rail group and closes with the entry', () => {
     expect(crumb('/library')).toBe('资料库 › Demo 资料库');
     expect(crumb('/library', '?view=steam')).toBe('资料库 › Demo 资料库 › Steam 下载');
-    expect(crumb('/history')).toBe('资料库 › Demo 资料库');
-    expect(crumb('/agent')).toBe('');
-    expect(crumb('/recording')).toBe('');
-    expect(crumb('/editor')).toBe('');
-    expect(crumb('/montage')).toBe('');
     expect(crumb('/projects')).toBe('制作 › 作品');
   });
 
@@ -72,7 +52,7 @@ describe('routeCrumb', () => {
     expect(crumb('/match/aurora-vs-meridian')).toBe('资料库 › Demo 资料库 › 比赛工作区');
     expect(crumb('/players/kael')).toBe('分析 › 选手目录 › 选手档案');
     expect(crumb('/tasks/t-42')).toBe('任务中心 › 任务详情');
-    expect(crumb('/projects/plan%3Ap-1')).toBe('制作 › 作品 › 作品工作区');
+    expect(crumb('/projects/p-1')).toBe('制作 › 作品 › 作品工作区');
     // The footer entry has no group heading, so its own label opens the crumb —
     // once, carrying the destination rather than being repeated as a heading.
     expect(crumb('/recovery')).toBe('设置与诊断 › 恢复中心');

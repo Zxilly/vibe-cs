@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from 'vitest';
 import type { TimelineClip } from '../../shared/desktop/dto';
 import {
   drawTimelineWaveformCanvas,
-  loudnessToOpacity,
   timelineWaveformSamples,
 } from './timelineWaveform';
 
@@ -51,8 +50,6 @@ describe('Canvas 2D timeline waveform', () => {
     // Middle bars are at full fade gain and raw peak 0.99 >= 0.98 -> clipped!
     expect(samples[1]!.fadeGain).toBe(1);
     expect(samples[1]!.clipped).toBe(true);
-    expect(loudnessToOpacity(0)).toBeCloseTo(0.64, 4);
-    expect(loudnessToOpacity(1)).toBeCloseTo(1, 4);
   });
 
   it('paints DPR-scaled bars, fade-envelope ghosts, and clipping caps on Canvas 2D', () => {

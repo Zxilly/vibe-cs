@@ -6,7 +6,6 @@ import {
   interpolateDynamicPropState,
   interpolateReplayFrame,
   projectileTrails,
-  replayPlayerPov,
 } from './replayModel';
 import { REPLAY_FRAMES, replayMotion } from '../../test/fixtures/matchAnalysis';
 
@@ -63,17 +62,17 @@ describe('replay presentation interpolation', () => {
     right.motion = replayMotion({ active_weapon_entity: 1, active_weapon_ammo: 4, aim_punch_pitch: -5,
       aim_punch_yaw: 3, scoped: true, zoom_level: 1, fov_override: 40,
       flash_remaining: 1.75, flash_max_alpha: 200, flash_onset_tick: 0 });
-    const at = (tick: number) => replayPlayerPov(interpolateReplayFrame(samples, tick, 64)!.players[0]!);
+    const at = (tick: number) => interpolateReplayFrame(samples, tick, 64)!.players[0]!.motion!;
     expect(at(6.5)).toMatchObject({
-      aimPunchPitch: -2.625, aimPunchYaw: 1.8125, flashRemaining: 2 - 6.5 / 64, flashMaxAlpha: 200,
-      activeWeaponEntity: 1, activeWeaponAmmo: 5, scoped: false, zoomLevel: 0, fovOverride: null,
+      aim_punch_pitch: -2.625, aim_punch_yaw: 1.8125, flash_remaining: 2 - 6.5 / 64, flash_max_alpha: 200,
+      active_weapon_entity: 1, active_weapon_ammo: 5, scoped: false, zoom_level: 0, fov_override: null,
     });
-    expect(at(16)).toMatchObject({ activeWeaponAmmo: 4, scoped: true, zoomLevel: 1, fovOverride: 40 });
+    expect(at(16)).toMatchObject({ active_weapon_ammo: 4, scoped: true, zoom_level: 1, fov_override: 40 });
     right.motion.active_weapon_entity = 0x4001;
-    expect(at(8)).toMatchObject({ activeWeaponEntity: 1, aimPunchPitch: -1 });
+    expect(at(8)).toMatchObject({ active_weapon_entity: 1, aim_punch_pitch: -1 });
     right.motion.active_weapon_entity = 1;
     right.alive = false;
-    expect(at(8)).toMatchObject({ aimPunchPitch: -1, flashRemaining: 1.875 });
+    expect(at(8)).toMatchObject({ aim_punch_pitch: -1, flash_remaining: 1.875 });
   });
 
   it('applies a new flash at its recorded onset and blocks interpolation across pawn incarnations', () => {
@@ -81,13 +80,13 @@ describe('replay presentation interpolation', () => {
     samples[0]!.players[0]!.motion = replayMotion({ pawn_entity: 1 });
     const right = samples[1]!.players[0]!;
     right.motion = replayMotion({ pawn_entity: 1, flash_onset_tick: 10, flash_remaining: 3 - 6 / 64, flash_max_alpha: 255 });
-    const at = (tick: number) => replayPlayerPov(interpolateReplayFrame(samples, tick, 64)!.players[0]!);
-    expect(at(9.75).flashRemaining).toBe(0);
-    expect(at(10).flashRemaining).toBe(3);
-    expect(at(10.5).flashRemaining).toBe(3 - 0.5 / 64);
-    expect(at(16.5).flashRemaining).toBe(3 - 6.5 / 64);
+    const at = (tick: number) => interpolateReplayFrame(samples, tick, 64)!.players[0]!.motion!;
+    expect(at(9.75).flash_remaining).toBe(0);
+    expect(at(10).flash_remaining).toBe(3);
+    expect(at(10.5).flash_remaining).toBe(3 - 0.5 / 64);
+    expect(at(16.5).flash_remaining).toBe(3 - 6.5 / 64);
     right.motion.pawn_entity = 0x4001;
-    expect(at(10.5).flashRemaining).toBe(0);
+    expect(at(10.5).flash_remaining).toBe(0);
   });
 
   it('does not smear respawns, teleports or large source gaps', () => {

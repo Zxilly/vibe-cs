@@ -111,12 +111,12 @@ function pointInsideElement(element: HTMLElement | null, position: { readonly x:
 }
 
 export function ProjectMediaBrowser({
+  simpleMode = false,
   query,
   normalizedQuery,
   stateFilter,
   view,
   pending,
-  readOnly,
   busy,
   importAvailable,
   importing,
@@ -157,7 +157,6 @@ export function ProjectMediaBrowser({
   readonly stateFilter: MediaStateFilter;
   readonly view: ProjectMediaView;
   readonly pending: boolean;
-  readonly readOnly: boolean;
   readonly busy: boolean;
   readonly importAvailable: boolean;
   readonly importing: boolean;
@@ -193,6 +192,7 @@ export function ProjectMediaBrowser({
   readonly onCleanupProxies: () => void;
   readonly onOpenAutomate: () => void;
   readonly onOpenMulticam: () => void;
+  readonly simpleMode?: boolean | undefined;
 }) {
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [kindFilter, setKindFilter] = useState<MediaKindFilter>('all');
@@ -322,15 +322,13 @@ export function ProjectMediaBrowser({
         video: item.kind === 'video',
         audio: asset.has_audio,
       };
-      const editBlocked = readOnly
-        ? t`Agent 正在编辑`
-        : busy
-          ? t`请稍候`
-          : asset.metadata_status.status !== 'ready' || mediaAssetEditDuration(asset) === null
-            ? t`素材尚未就绪`
-            : !canEditAsset(asset, patch)
-              ? t`无可用目标轨道`
-              : undefined;
+      const editBlocked = busy
+        ? t`请稍候`
+        : asset.metadata_status.status !== 'ready' || mediaAssetEditDuration(asset) === null
+          ? t`素材尚未就绪`
+          : !canEditAsset(asset, patch)
+            ? t`无可用目标轨道`
+            : undefined;
       const proxySupported = projectMediaAssetKind(asset) === 'video' && !isStillImageMediaAsset(asset);
       const proxyGenerating = generatingProxyAssetId === asset.id || asset.proxy_status.status === 'generating';
       itemsList.push(
@@ -428,8 +426,6 @@ export function ProjectMediaBrowser({
             variant="secondary"
             title={t`Demo 选材`}
             className="gap-1.5 @max-[380px]:size-[var(--h-ctl-sm)] @max-[380px]:px-0"
-            disabled={readOnly}
-            {...(readOnly ? { disabledReason: t`Agent 操作期间项目素材为只读` } : {})}
             onClick={onCreateFromDemo}
           >
             <FileVideo2 className="size-3.5 shrink-0" aria-hidden="true" />
@@ -449,84 +445,87 @@ export function ProjectMediaBrowser({
             <FolderInput className="size-3.5 shrink-0" aria-hidden="true" />
             <span className="@max-[380px]:sr-only">{importing ? <Trans>正在导入…</Trans> : <Trans>导入</Trans>}</span>
           </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            className="gap-1.5 @max-[480px]:size-[var(--h-ctl-sm)] @max-[480px]:px-0"
-            aria-label={t`检查源片段`}
-            title={t`检查源片段`}
-            disabled={selected === null}
-            {...(selected === null ? { disabledReason: t`选择素材后可检查源片段` } : {})}
-            onClick={onShowSource}
-          >
-            <MonitorPlay className="size-3.5 shrink-0" aria-hidden="true" />
-            <span className="@max-[480px]:sr-only"><Trans>检查源片段</Trans></span>
-          </Button>
-          <Seg<ProjectMediaView>
-            className="project-media-view-toggle ml-auto flex-none gap-1 overflow-visible border-0 [&_[role=radio]]:w-[var(--h-ctl-sm)] [&_[role=radio]]:justify-center [&_[role=radio]]:rounded-md [&_[role=radio]]:border [&_[role=radio]]:border-divider [&_[role=radio]]:px-0 [&_[role=radio][data-state=checked]]:border-accent"
-            name="project-media-view"
-            aria-label={t`项目素材视图`}
-            value={view}
-            options={[
-              {
-                value: 'list',
-                label: <><List className="size-4 shrink-0" aria-hidden="true" /><span className="sr-only"><Trans>列表视图</Trans></span></>,
-              },
-              {
-                value: 'icon',
-                label: <><Grid2X2 className="size-4 shrink-0" aria-hidden="true" /><span className="sr-only"><Trans>图标视图</Trans></span></>,
-              },
-            ]}
-            onChange={onViewChange}
-          />
-          <OverflowMenu
-            label={t`更多素材操作`}
-            triggerLabel={<Ellipsis className="size-4" aria-hidden="true" />}
-            iconOnly
-            align="end"
-            items={[
-              {
-                id: 'toggle-proxies',
-                label: proxiesEnabled ? t`停用代理预览` : t`启用代理预览`,
-                disabled: readOnly || busy,
-                onSelect: onToggleProxies,
-              },
-              {
-                id: 'cleanup-proxies',
-                label: t`清理代理媒体`,
-                disabled: proxyCleanupBusy || busy,
-                onSelect: onCleanupProxies,
-              },
-              {
-                id: 'automate-sequence',
-                label: t`批量组接到序列`,
-                disabled: readOnly || busy || automateAssets.length === 0,
-                disabledReason: readOnly
-                  ? t`Agent 正在编辑`
-                  : automateAssets.length === 0
-                    ? t`需要至少 1 个就绪视频素材`
-                    : undefined,
-                onSelect: onOpenAutomate,
-              },
-              {
-                id: 'multicam-sequence',
-                label: t`创建多机位序列`,
-                disabled: readOnly || busy || automateAssets.length < 2,
-                disabledReason: readOnly
-                  ? t`Agent 正在编辑`
-                  : automateAssets.length < 2
-                    ? t`需要至少 2 个就绪视频素材`
-                    : undefined,
-                onSelect: onOpenMulticam,
-              },
-            ]}
-          />
+          {simpleMode ? null : (
+            <>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="gap-1.5 @max-[480px]:size-[var(--h-ctl-sm)] @max-[480px]:px-0"
+                aria-label={t`检查源片段`}
+                title={t`检查源片段`}
+                disabled={selected === null}
+                {...(selected === null ? { disabledReason: t`选择素材后可检查源片段` } : {})}
+                onClick={onShowSource}
+              >
+                <MonitorPlay className="size-3.5 shrink-0" aria-hidden="true" />
+                <span className="@max-[480px]:sr-only"><Trans>检查源片段</Trans></span>
+              </Button>
+              <Seg<ProjectMediaView>
+                className="project-media-view-toggle ml-auto flex-none gap-1 overflow-visible border-0 [&_[role=radio]]:w-[var(--h-ctl-sm)] [&_[role=radio]]:justify-center [&_[role=radio]]:rounded-md [&_[role=radio]]:border [&_[role=radio]]:border-divider [&_[role=radio]]:px-0 [&_[role=radio][data-state=checked]]:border-accent"
+                name="project-media-view"
+                aria-label={t`项目素材视图`}
+                value={view}
+                options={[
+                  {
+                    value: 'list',
+                    label: <><List className="size-4 shrink-0" aria-hidden="true" /><span className="sr-only"><Trans>列表视图</Trans></span></>,
+                  },
+                  {
+                    value: 'icon',
+                    label: <><Grid2X2 className="size-4 shrink-0" aria-hidden="true" /><span className="sr-only"><Trans>图标视图</Trans></span></>,
+                  },
+                ]}
+                onChange={onViewChange}
+              />
+              <OverflowMenu
+                label={t`更多素材操作`}
+                triggerLabel={<Ellipsis className="size-4" aria-hidden="true" />}
+                iconOnly
+                align="end"
+                items={[
+                  {
+                    id: 'toggle-proxies',
+                    label: proxiesEnabled ? t`停用代理预览` : t`启用代理预览`,
+                    disabled: busy,
+                    onSelect: onToggleProxies,
+                  },
+                  {
+                    id: 'cleanup-proxies',
+                    label: t`清理代理媒体`,
+                    disabled: proxyCleanupBusy || busy,
+                    onSelect: onCleanupProxies,
+                  },
+                  {
+                    id: 'automate-sequence',
+                    label: t`批量组接到序列`,
+                    disabled: busy || automateAssets.length === 0,
+                    disabledReason: automateAssets.length === 0
+                      ? t`需要至少 1 个就绪视频素材`
+                      : undefined,
+                    onSelect: onOpenAutomate,
+                  },
+                  {
+                    id: 'multicam-sequence',
+                    label: t`创建多机位序列`,
+                    disabled: busy || automateAssets.length < 2,
+                    disabledReason: automateAssets.length < 2
+                      ? t`需要至少 2 个就绪视频素材`
+                      : undefined,
+                    onSelect: onOpenMulticam,
+                  },
+                ]}
+              />
+            </>
+          )}
         </div>
       </header>
 
       <div
         data-project-media-filters
-        className="grid min-w-0 flex-none grid-cols-1 gap-2 border-b border-divider bg-bg px-3 py-2 @min-[240px]:grid-cols-[minmax(0,1fr)_6.75rem]"
+        className={cn(
+          'grid min-w-0 flex-none grid-cols-1 gap-2 border-b border-divider bg-bg px-3 py-2',
+          !simpleMode && '@min-[240px]:grid-cols-[minmax(0,1fr)_6.75rem]',
+        )}
       >
         <label className="relative min-w-0">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-neutral-500" aria-hidden="true" />
@@ -537,22 +536,24 @@ export function ProjectMediaBrowser({
             ground="bg"
             value={query}
             aria-label={t`搜索项目素材`}
-            placeholder={t`搜索`}
+            placeholder={t`搜索素材`}
             onChange={(event) => onQueryChange(event.currentTarget.value)}
           />
         </label>
-        <NativeSelect
-          size="sm"
-          value={stateFilter}
-          aria-label={t`筛选素材状态`}
-          onChange={(event) => onStateFilterChange(event.currentTarget.value as MediaStateFilter)}
-        >
-          <option value="all">{t`全部状态`}</option>
-          <option value="planned">{t`未录制`}</option>
-          <option value="recorded">{t`已录制`}</option>
-          <option value="used">{t`已用`}</option>
-          <option value="imported">{t`未使用`}</option>
-        </NativeSelect>
+        {simpleMode ? null : (
+          <NativeSelect
+            size="sm"
+            value={stateFilter}
+            aria-label={t`筛选素材状态`}
+            onChange={(event) => onStateFilterChange(event.currentTarget.value as MediaStateFilter)}
+          >
+            <option value="all">{t`全部状态`}</option>
+            <option value="planned">{t`未录制`}</option>
+            <option value="recorded">{t`已录制`}</option>
+            <option value="used">{t`已用`}</option>
+            <option value="imported">{t`未使用`}</option>
+          </NativeSelect>
+        )}
       </div>
 
       <div
@@ -580,11 +581,13 @@ export function ProjectMediaBrowser({
             </Button>
           ))}
         </div>
-        <Button variant="ghost" size="xs" icon aria-expanded={optionsOpen} aria-label={t`分组与排序`} title={t`分组与排序`}
-          className={cn('size-6 shrink-0 rounded-sm', (optionsOpen || sortKey !== 'project' || groupBy !== 'state') && 'bg-accent-100 text-accent-700')}
-          onClick={() => setOptionsOpen((open) => !open)}>
-          <SlidersHorizontal className="size-3.5" aria-hidden="true" />
-        </Button>
+        {simpleMode ? null : (
+          <Button variant="ghost" size="xs" icon aria-expanded={optionsOpen} aria-label={t`分组与排序`} title={t`分组与排序`}
+            className={cn('size-6 shrink-0 rounded-sm', (optionsOpen || sortKey !== 'project' || groupBy !== 'state') && 'bg-accent-100 text-accent-700')}
+            onClick={() => setOptionsOpen((open) => !open)}>
+            <SlidersHorizontal className="size-3.5" aria-hidden="true" />
+          </Button>
+        )}
         {optionsOpen && <div className="grid w-full grid-cols-2 gap-1">
           <NativeSelect
             size="sm"
@@ -645,16 +648,25 @@ export function ProjectMediaBrowser({
                 <Trans>清空筛选</Trans>
               </Button>
             ) : (
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={!importAvailable || importing}
-                disabledReason={importDisabledReason}
-                aria-busy={importing}
-                onClick={onImport}
-              >
-                {importing ? <Trans>正在导入…</Trans> : <Trans>导入文件</Trans>}
-              </Button>
+              <div className="flex flex-wrap items-center justify-center gap-1.5">
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={onCreateFromDemo}
+                >
+                  <Trans>从 Demo 选材</Trans>
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={!importAvailable || importing}
+                  disabledReason={importDisabledReason}
+                  aria-busy={importing}
+                  onClick={onImport}
+                >
+                  {importing ? <Trans>正在导入…</Trans> : <Trans>导入文件</Trans>}
+                </Button>
+              </div>
             )}
           />
         )}

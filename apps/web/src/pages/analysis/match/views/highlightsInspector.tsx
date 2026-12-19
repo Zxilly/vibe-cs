@@ -65,11 +65,11 @@ export function HighlightsInspector({ demoId, context, updateContext, addToVideo
     [highlights, filter],
   );
   const batch = useMemo(() => visibleSelection(selected, visible), [selected, visible]);
-  const currentId = context.highlight ?? currentHighlightId(highlights, context.round, context.tick, context.player)
-    ?? visible[0]?.id
-    ?? highlights[0]?.id
-    ?? null;
-  const highlight = highlights.find((entry) => entry.id === currentId) ?? null;
+  const candidateId = context.highlight ?? currentHighlightId(highlights, context.round, context.tick, context.player);
+  const currentId = candidateId !== null && visible.some((entry) => entry.id === candidateId)
+    ? candidateId
+    : visible[0]?.id ?? null;
+  const highlight = visible.find((entry) => entry.id === currentId) ?? null;
   const previewTarget = highlight ?? batch[0] ?? null;
 
   if (batch.length > 0) {

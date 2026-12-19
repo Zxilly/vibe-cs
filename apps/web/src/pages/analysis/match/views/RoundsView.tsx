@@ -61,7 +61,8 @@ import {
 import type { AnalysisWorkspace } from '../../../../shared/desktop/viewModels';
 import { roundSummaries } from '../matchModel';
 import type { MatchContextPatch } from '../workspaceContext';
-import type { MatchViewModule, MatchViewProps } from '../viewContract';
+import type { MatchVideoAction, MatchViewModule, MatchViewProps } from '../viewContract';
+import { killClipSelection } from './killSelection';
 import { teamNames } from './matchAggregates';
 import {
   buildRoundDetail,
@@ -100,6 +101,7 @@ export interface RoundDetailPanelsProps {
   readonly nextRound: number | null;
   readonly selectedTick: number | null;
   readonly onUpdateContext: (patch: MatchContextPatch) => void;
+  readonly addToVideo?: MatchVideoAction | undefined;
 }
 
 export function RoundDetailPanels({
@@ -111,6 +113,7 @@ export function RoundDetailPanels({
   nextRound,
   selectedTick,
   onUpdateContext,
+  addToVideo,
 }: RoundDetailPanelsProps) {
   const { i18n } = useLingui();
   const reason = ROUND_END_REASON[detail.reason];
@@ -171,18 +174,59 @@ export function RoundDetailPanels({
       id: 'locate',
       headerLabel: i18n._(LOCATE_COLUMN),
       align: 'end',
-      width: '5.5rem',
+      width: addToVideo === undefined ? '5.5rem' : '11rem',
       hideable: false,
-      cell: (moment) => (
-        <Button
-          variant="ghost"
-          size="sm"
-          data-match-locate={moment.tick}
-          onClick={() => onUpdateContext({ view: 'replay', round: detail.number, tick: moment.tick })}
-        >
-          <Trans>定位</Trans>
-        </Button>
-      ),
+      cell: (moment) => {
+        const killerId = moment.kind === 'kill' ? moment.actorId : null;
+        return (
+          <span className="inline-flex items-center justify-end gap-1.5">
+            <Button
+              variant="ghost"
+              size="sm"
+              data-match-locate={moment.tick}
+              onClick={() =>
+                onUpdateContext({
+                  view: 'replay',
+                  round: detail.number,
+                  tick: moment.tick,
+                  ...(killerId === null ? {} : { player: killerId }),
+                })
+              }
+            >
+              <Trans>定位</Trans>
+            </Button>
+            {addToVideo !== undefined && killerId !== null ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                data-match-add-kill={moment.id}
+                disabled={addToVideo.disabled}
+                {...(addToVideo.disabledReason === undefined
+                  ? {}
+                  : { disabledReason: addToVideo.disabledReason })}
+                onClick={() =>
+                  addToVideo.onAdd?.(
+                    killClipSelection({
+                      evidenceId: moment.id,
+                      round: detail.number,
+                      tick: moment.tick,
+                      tickRate,
+                      killerId,
+                      killerName: moment.actor,
+                      victimName: moment.target,
+                      weapon: moment.weapon,
+                      roundStartTick: detail.startTick,
+                      roundEndTick: detail.endTick,
+                    }),
+                  )
+                }
+              >
+                <Trans>加入作品</Trans>
+              </Button>
+            ) : null}
+          </span>
+        );
+      },
     },
   ];
 
@@ -300,6 +344,7 @@ export interface RoundsBodyProps {
   readonly selectedRound: number | null;
   readonly selectedTick: number | null;
   readonly onUpdateContext: (patch: MatchContextPatch) => void;
+  readonly addToVideo?: MatchVideoAction | undefined;
 }
 
 export function RoundsPanels({
@@ -308,6 +353,7 @@ export function RoundsPanels({
   selectedRound,
   selectedTick,
   onUpdateContext,
+  addToVideo,
 }: RoundsBodyProps) {
   const names = teamNames(analysis);
   const teamAName = names.a === '' ? <Trans>队伍 A</Trans> : names.a;
@@ -371,13 +417,14 @@ export function RoundsPanels({
           nextRound={neighbours.next}
           selectedTick={selectedTick}
           onUpdateContext={onUpdateContext}
+          addToVideo={addToVideo}
         />
       )}
     </>
   );
 }
 
-function RoundsBody({ demoId, context, updateContext }: MatchViewProps) {
+function RoundsBody({ demoId, context, updateContext, addToVideo }: MatchViewProps) {
   const gate = useAnalysisGate(demoId);
 
   return (
@@ -394,6 +441,7 @@ function RoundsBody({ demoId, context, updateContext }: MatchViewProps) {
           selectedRound={context.round}
           selectedTick={context.tick}
           onUpdateContext={updateContext}
+          addToVideo={addToVideo}
         />
       )}
     </ViewFrame>

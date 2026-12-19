@@ -5,9 +5,9 @@ import { SETTINGS_ITEM_SECTION, settingsPath } from './settingsRoutes';
 describe('settings deep links', () => {
   it('names a section for every directly addressable setting block', () => {
     expect(Object.keys(SETTINGS_ITEM_SECTION)).toEqual([
-      'appearance', 'updates', 'storage', 'watch-folders', 'steam', 'game', 'map-geometry',
+      'appearance', 'storage', 'watch-folders', 'steam', 'game', 'map-geometry',
       'recording-defaults', 'video-output', 'model', 'conversations',
-      'behavior', 'runtime', 'dependencies', 'capture', 'diagnostics', 'recovery',
+      'runtime', 'dependencies', 'capture', 'diagnostics', 'recovery',
     ]);
   });
 

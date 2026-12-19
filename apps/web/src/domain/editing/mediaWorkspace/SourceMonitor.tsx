@@ -23,13 +23,12 @@ import { MarkerEditorFields, normalizeEditorMarker } from '../MarkerEditorFields
 import { formatDuration, formatSourceTime } from './mediaWorkspaceHelpers';
 import type { ProjectMediaItem, ProjectSourceRange } from './types';
 
-export function SourceMonitor({ active, item, fps, sourceTime, sourceRange, readOnly, busy, onSourceTimeChange, onSourceRangeChange, onReplaceAssetMarkers, onPreviewInProgram }: {
+export function SourceMonitor({ active, item, fps, sourceTime, sourceRange, busy, onSourceTimeChange, onSourceRangeChange, onReplaceAssetMarkers, onPreviewInProgram }: {
   readonly active: boolean;
   readonly item: ProjectMediaItem | null;
   readonly fps: number;
   readonly sourceTime: number;
   readonly sourceRange: ProjectSourceRange;
-  readonly readOnly: boolean;
   readonly busy: boolean;
   readonly onSourceTimeChange: (seconds: number) => void;
   readonly onSourceRangeChange: (range: ProjectSourceRange) => void;
@@ -133,7 +132,7 @@ export function SourceMonitor({ active, item, fps, sourceTime, sourceRange, read
   const sourceAsset = item?.sourceAsset ?? null;
   const sourceMarkers = sourceAsset?.markers ?? [];
   const editSourceMarker = () => {
-    if (sourceAsset === null || readOnly || busy) return;
+    if (sourceAsset === null || busy) return;
     const existing = sourceMarkers.find((marker) => Math.abs(marker.time - sourceTime) <= 0.5 * frame);
     setMarkerDraft(existing === undefined ? {
       id: globalThis.crypto.randomUUID(),
@@ -175,10 +174,14 @@ export function SourceMonitor({ active, item, fps, sourceTime, sourceRange, read
   return (
     <>
       <div
-        className="grid min-h-0 min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)_auto] bg-media"
+        className="grid min-h-0 min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)_auto] bg-media focus:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent"
         role="group"
+        tabIndex={0}
         aria-label={t`源素材预览`}
         onKeyDown={(event) => {
+          if (event.ctrlKey || event.metaKey || event.altKey) return;
+          if (event.target instanceof HTMLInputElement && event.target.type !== 'range') return;
+          if (event.target instanceof HTMLTextAreaElement) return;
           if (event.key.toLowerCase() === 'i') {
             event.preventDefault();
             if (canMarkSourceRange) markSourceIn();
@@ -186,6 +189,7 @@ export function SourceMonitor({ active, item, fps, sourceTime, sourceRange, read
             event.preventDefault();
             if (canMarkSourceRange) markSourceOut();
           } else if (event.key === ' ') {
+            if (event.target instanceof HTMLButtonElement) return;
             event.preventDefault();
             togglePlayback();
           }
@@ -305,7 +309,7 @@ export function SourceMonitor({ active, item, fps, sourceTime, sourceRange, read
             </Tooltip>
             <Button variant="media" size="xs" icon className="border-transparent bg-transparent" aria-label={t`源素材下一帧`} disabled={item === null} onClick={() => stepFrame(1)}><ChevronRight className="size-3.5" aria-hidden="true" /></Button>
             <span className="ml-1 whitespace-nowrap font-mono text-xs">{formatSourceTime(sourceTime)}</span>
-            <Button variant="media" size="xs" icon className="ml-auto border-transparent bg-transparent" aria-label={t`在源播放头添加或编辑片段标记`} disabled={sourceAsset === null || readOnly || busy || duration <= 0} onClick={editSourceMarker}><BookmarkPlus className="size-3.5" aria-hidden="true" /></Button>
+            <Button variant="media" size="xs" icon className="ml-auto border-transparent bg-transparent" aria-label={t`在源播放头添加或编辑片段标记`} disabled={sourceAsset === null || busy || duration <= 0} onClick={editSourceMarker}><BookmarkPlus className="size-3.5" aria-hidden="true" /></Button>
             <Button variant="media" size="xs" className="border-transparent bg-transparent px-1.5 font-mono" aria-label={t`标记源入点`} disabled={!canMarkSourceRange} onClick={markSourceIn}>I</Button>
             <Button variant="media" size="xs" className="border-transparent bg-transparent px-1.5 font-mono" aria-label={t`标记源出点`} disabled={!canMarkSourceRange} onClick={markSourceOut}>O</Button>
             <Button variant="media" size="xs" className="mr-1 border-transparent bg-transparent px-1.5" aria-label={t`清除源入出点`} disabled={item === null} onClick={() => onSourceRangeChange({ sourceIn: 0, sourceOut: duration })}>×</Button>
@@ -346,7 +350,7 @@ export function SourceMonitor({ active, item, fps, sourceTime, sourceRange, read
                 ].join(' · ')}
                 onClick={() => onSourceTimeChange(marker.time)}
                 onDoubleClick={() => {
-                  if (!readOnly && !busy) setMarkerDraft({ ...marker });
+                  if (!busy) setMarkerDraft({ ...marker });
                 }}
               />
             ))}

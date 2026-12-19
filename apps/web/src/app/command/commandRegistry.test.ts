@@ -56,7 +56,6 @@ describe('PAGE_COMMANDS', () => {
       '/library?view=steam',
       '/players',
       '/projects',
-      '/projects/new',
       '/delivery?view=outputs',
       '/tasks',
       '/settings',
@@ -129,9 +128,9 @@ describe('buildCommandList', () => {
   });
 
   it('lets an extension override a built-in in place, keeping its position', () => {
-    const replacement = stubCommand('page.agent', { group: 'page' });
+    const replacement = stubCommand('page.projects', { group: 'page' });
     const built = buildCommandList([replacement]);
-    const position = PAGE_COMMANDS.findIndex((command) => command.id === 'page.agent');
+    const position = PAGE_COMMANDS.findIndex((command) => command.id === 'page.projects');
 
     expect(built).toHaveLength(PAGE_COMMANDS.length);
     expect(built[position]).toBe(replacement);

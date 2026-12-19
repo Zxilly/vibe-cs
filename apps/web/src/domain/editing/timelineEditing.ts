@@ -1,5 +1,4 @@
 export {
-  deleteRippleClip,
   deleteRippleClips,
   moveFreeClipGroup,
   moveRippleClip,

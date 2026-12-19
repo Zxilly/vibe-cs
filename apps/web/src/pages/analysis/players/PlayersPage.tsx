@@ -372,19 +372,20 @@ export function PlayersPage() {
               />
             }
             footer={
-              !collapsed && state.compare.length >= PLAYER_COMPARE_LIMIT ? (
-                <SelectionBar
-                  summary={
-                    <Trans>
-                      已选 {state.compare.length} 名 · 比较上限 {PLAYER_COMPARE_LIMIT} 名
-                    </Trans>
-                  }
-                >
-                  <Button variant="secondary" size="sm" onClick={clearCompare}>
-                    <Trans>清空选择</Trans>
-                  </Button>
-                </SelectionBar>
-              ) : (
+              <>
+                {!collapsed && state.compare.length >= PLAYER_COMPARE_LIMIT ? (
+                  <SelectionBar
+                    summary={
+                      <Trans>
+                        已选 {state.compare.length} 名 · 比较上限 {PLAYER_COMPARE_LIMIT} 名
+                      </Trans>
+                    }
+                  >
+                    <Button variant="secondary" size="sm" onClick={clearCompare}>
+                      <Trans>清空选择</Trans>
+                    </Button>
+                  </SelectionBar>
+                ) : null}
                 <Pagination
                   page={state.page}
                   pageSize={PLAYER_PAGE_SIZE}
@@ -393,7 +394,7 @@ export function PlayersPage() {
                   onPageChange={(page) => commit({ ...state, page })}
                   summary={<Trans>共 {total} 名选手</Trans>}
                 />
-              )
+              </>
             }
           />}
         </div>

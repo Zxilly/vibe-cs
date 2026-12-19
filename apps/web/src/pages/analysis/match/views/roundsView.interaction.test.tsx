@@ -12,7 +12,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { DesktopClient } from '../../../../data/desktopClient';
 import { stubMatchMedia, type MatchMediaStub } from '../../../../design/layout/collapse.testing';
-import { REGULATION_ROUNDS } from '../../../../domain/densityFixtures';
 import { DEMO } from '../test/fixtures';
 import { renderWorkspace } from '../test/renderWorkspace';
 import { ANALYSIS, DEMO_ID } from './test/matchFixture';
@@ -125,7 +124,81 @@ describe('定位 writes the playhead', () => {
       expect(address()).toContain('view=replay');
       expect(address()).toContain('round=4');
       expect(address()).toContain(`tick=${String(tick)}`);
+      expect(address()).toContain('player=');
     });
+  });
+
+  it('adds an individual attributed kill straight to the target project', async () => {
+    const existing = {
+      id: '00000000-0000-4000-8000-000000000001',
+      name: '回合单杀集锦',
+      revision: 1,
+      document: {
+        width: 1920,
+        height: 1080,
+        fps: 60,
+        duration_seconds: 0,
+        story_track_id: '00000000-0000-4000-8000-000000000002',
+        tracks: [{
+          id: '00000000-0000-4000-8000-000000000002',
+          name: 'Story',
+          kind: 'video' as const,
+          order: 0,
+          muted: false,
+          solo: false,
+          volume: 1,
+          pan: 0,
+          keyframes: [],
+          locked: false,
+          hidden: false,
+          clips: [],
+        }],
+        markers: [],
+        settings: { source_demo_ids: [], ripple_sequence_markers: false, use_media_proxies: false },
+      },
+      created_at: '2026-08-20T00:00:00Z',
+      updated_at: '2026-08-20T00:00:00Z',
+    };
+    const applyProjectPatch = vi.fn((_patch: unknown) => Promise.resolve({
+      project: { ...existing, revision: 2 },
+      change_group: {
+        id: 'cg-round-kill',
+        project_id: existing.id,
+        from_revision: 1,
+        to_revision: 2,
+        author: { kind: 'human' as const },
+        status: 'completed' as const,
+        summary: '加入单杀',
+        reverts_change_group_id: null,
+        operations: [],
+        inverse_operations: [],
+        created_at: '2026-08-20T00:00:00Z',
+        completed_at: '2026-08-20T00:00:00Z',
+      },
+    }));
+    media = stubMatchMedia(UNFOLDED_PX);
+    renderWorkspace({
+      url: `/match/${DEMO_ID}?view=rounds&round=4&project=${existing.id}`,
+      client: {
+        ...loaded(),
+        listProjects: () => Promise.resolve([existing]),
+        applyProjectPatch,
+      },
+    });
+
+    const addKillButton = await waitFor(() => {
+      const found = document.querySelector('[data-match-add-kill]');
+      expect(found).not.toBeNull();
+      return found as HTMLElement;
+    });
+    fireEvent.click(addKillButton);
+
+    await waitFor(() => {
+      expect(applyProjectPatch).toHaveBeenCalledTimes(1);
+    });
+    const serialized = JSON.stringify(applyProjectPatch.mock.calls[0]?.[0]);
+    expect(serialized).toContain('"camera_style":"pov"');
+    expect(serialized).toContain('"kind":"evidence"');
   });
 
   it('drops a playhead from the round that is no longer selected', async () => {
@@ -169,7 +242,7 @@ describe('§8 at the fold, with the density §10.3 measured', () => {
     await screen.findByText('回合时间线');
 
     const strip = document.querySelector('[data-round-timeline-state="ready"]');
-    expect(strip?.querySelectorAll('[data-round-cell]')).toHaveLength(REGULATION_ROUNDS);
+    expect(strip?.querySelectorAll('[data-round-cell]')).toHaveLength(24);
     // `planRoundStrip` owns the packing; what matters here is that it ran.
     expect(Number(strip?.getAttribute('data-round-strip-rows'))).toBeGreaterThanOrEqual(1);
   });

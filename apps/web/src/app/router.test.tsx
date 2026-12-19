@@ -9,9 +9,9 @@
 import { matchRoutes } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
 
-import { PAGE_COMMANDS } from './command';
+import { PAGE_COMMANDS } from './command/commandRegistry';
 import { appRoutes, ROUTE_PATHS, routerMode } from '../routes';
-import { SHELL_NAV_ITEMS } from './shell';
+import { SHELL_NAV_ITEMS } from './shell/navigation';
 
 /** `/players/:playerId` → `/players/sample`; `/recording/:taskId?` → `/recording/sample`. */
 function withSampleParams(pattern: string): string {

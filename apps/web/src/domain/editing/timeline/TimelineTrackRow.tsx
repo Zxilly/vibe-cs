@@ -38,6 +38,7 @@ import {
 import { useTrackRowPreviews } from './useTrackRowPreviews';
 
 export interface TimelineTrackRowProps {
+  readonly simpleMode?: boolean | undefined;
   readonly track: RenderedTrack;
   readonly scale: TimeScale;
   readonly contentWidth: number;
@@ -112,6 +113,7 @@ export interface TimelineTrackRowProps {
 }
 
 export const TimelineTrackRow = memo(function TimelineTrackRow({
+  simpleMode = false,
   track,
   scale,
   contentWidth,
@@ -253,6 +255,7 @@ export const TimelineTrackRow = memo(function TimelineTrackRow({
       onDrop={onMediaDrop}
     >
       <TimelineTrackHead
+        simpleMode={simpleMode}
         icon={track.icon}
         targetLabel={track.targetLabel}
         label={track.label}
@@ -266,10 +269,10 @@ export const TimelineTrackRow = memo(function TimelineTrackRow({
         canMoveUp={!track.derivedAudio && nonStoryIndex > 0}
         canMoveDown={!track.derivedAudio && nonStoryIndex >= 0 && nonStoryIndex < nonStoryTrackIds.length - 1}
         onMoveTrack={onReorderTrack}
-        targeted={targetTrackIds.has(track.track.id)}
+        targeted={!simpleMode && targetTrackIds.has(track.track.id)}
         onTargetTrack={onTargetTrack}
         syncLocked={syncLocked}
-        syncLockVisible={!track.derivedAudio}
+        syncLockVisible={!track.derivedAudio && !simpleMode}
         onToggleSyncLock={onToggleSyncLock}
         collapsed={collapsed}
         onToggleCollapse={onToggleCollapse}

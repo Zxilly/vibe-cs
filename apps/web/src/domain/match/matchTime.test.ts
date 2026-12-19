@@ -5,16 +5,11 @@ import {
   CS2_TICK_RATE,
   formatSeconds,
   formatTickClock,
-  formatTickCount,
-  formatTickRange,
   formatTickRangeSeconds,
   formatTickTimecode,
   resolveTickRate,
-  secondsToTick,
   tickRangeSeconds,
   tickToSeconds,
-  TICK_GROUP_SEPARATOR,
-  TICK_RANGE_DASH,
 } from './matchTime';
 
 describe('CS2_TICK_RATE', () => {
@@ -39,40 +34,16 @@ describe('resolveTickRate', () => {
   });
 });
 
-describe('tickToSeconds / secondsToTick', () => {
-  it('divides by the rate', () => {
+describe('tickToSeconds', () => {
+  it('divides by the rate, preserves negative ticks, and guards non-finite inputs', () => {
     expect(tickToSeconds(0)).toBe(0);
     expect(tickToSeconds(64)).toBe(1);
     expect(tickToSeconds(148_920)).toBeCloseTo(2326.875, 6);
     expect(tickToSeconds(128, 128)).toBe(1);
-  });
-
-  it('keeps negative ticks negative — a range may run backwards', () => {
     expect(tickToSeconds(-64)).toBe(-1);
-    expect(secondsToTick(-1)).toBe(-64);
-  });
-
-  it('survives a non-integer rate', () => {
     expect(tickToSeconds(127, 63.5)).toBe(2);
-    expect(secondsToTick(2, 63.5)).toBe(127);
-  });
-
-  it('rounds a seek to the nearest whole tick, never to a fraction of one', () => {
-    expect(secondsToTick(1.001)).toBe(64);
-    expect(secondsToTick(1.008)).toBe(65);
-    expect(Number.isInteger(secondsToTick(Math.PI))).toBe(true);
-  });
-
-  it('answers 0 for a non-finite input instead of propagating NaN', () => {
     expect(tickToSeconds(Number.NaN)).toBe(0);
     expect(tickToSeconds(Number.POSITIVE_INFINITY)).toBe(0);
-    expect(secondsToTick(Number.NaN)).toBe(0);
-  });
-
-  it('round-trips a whole tick', () => {
-    for (const tick of [0, 1, 63, 64, 65, 148_920, -3200]) {
-      expect(secondsToTick(tickToSeconds(tick))).toBe(tick);
-    }
   });
 });
 
@@ -139,43 +110,6 @@ describe('formatTickTimecode', () => {
   it('falls back to the CS2 rate when the header gave none', () => {
     expect(formatTickTimecode(64, 0)).toBe(formatTickTimecode(64));
     expect(formatTickTimecode(64, Number.NaN)).toBe(formatTickTimecode(64));
-  });
-});
-
-describe('formatTickCount', () => {
-  it('groups by three with a no-break space, as the reference writes it', () => {
-    expect(formatTickCount(148_920)).toBe(`148${TICK_GROUP_SEPARATOR}920`);
-    expect(formatTickCount(1_284_632)).toBe(
-      `1${TICK_GROUP_SEPARATOR}284${TICK_GROUP_SEPARATOR}632`,
-    );
-  });
-
-  it('leaves anything under four digits alone', () => {
-    expect(formatTickCount(0)).toBe('0');
-    expect(formatTickCount(7)).toBe('7');
-    expect(formatTickCount(999)).toBe('999');
-    expect(formatTickCount(1000)).toBe(`1${TICK_GROUP_SEPARATOR}000`);
-  });
-
-  it('keeps the sign outside the grouping', () => {
-    expect(formatTickCount(-148_920)).toBe(`-148${TICK_GROUP_SEPARATOR}920`);
-  });
-
-  it('truncates a fractional tick rather than printing a decimal point', () => {
-    expect(formatTickCount(1000.7)).toBe(`1${TICK_GROUP_SEPARATOR}000`);
-  });
-
-  it('answers 0 for a non-finite tick', () => {
-    expect(formatTickCount(Number.NaN)).toBe('0');
-    expect(formatTickCount(Number.POSITIVE_INFINITY)).toBe('0');
-  });
-});
-
-describe('formatTickRange', () => {
-  it('joins two grouped ticks with an en dash', () => {
-    expect(formatTickRange(148_920, 150_440)).toBe(
-      `148${TICK_GROUP_SEPARATOR}920${TICK_RANGE_DASH}150${TICK_GROUP_SEPARATOR}440`,
-    );
   });
 });
 

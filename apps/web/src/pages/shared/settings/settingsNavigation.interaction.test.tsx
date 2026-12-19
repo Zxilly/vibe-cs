@@ -72,13 +72,13 @@ describe('settings navigation', () => {
     media = stubMatchMedia(1400);
     renderPage({
       element: <SettingsPage />,
-      route: '/settings?section=app',
+      route: '/settings?section=ai',
       pattern: '/settings',
       client: {
+        listAgentSessions: () => Promise.resolve({ items: [], total: 0 }),
         getConfig: () => Promise.resolve({
           locale: 'zh-CN',
           theme: 'system',
-          update_manifest_url: '',
           data_dir: 'D:\\vibe-cs',
           cs2_path: '',
           demo_watch_paths: [],
@@ -93,8 +93,8 @@ describe('settings navigation', () => {
       },
     });
 
-    const manifest = await screen.findByLabelText('更新源地址');
-    fireEvent.change(manifest, { target: { value: 'https://example.com/updates.json' } });
+    const modelInput = await screen.findByPlaceholderText('gpt-4.1-mini');
+    fireEvent.change(modelInput, { target: { value: 'gpt-4.1' } });
 
     fireEvent.click(screen.getByRole('button', { name: '游戏与录制' }));
     const dialog = await screen.findByRole('dialog');
@@ -103,7 +103,7 @@ describe('settings navigation', () => {
     // Staying preserves the current section.
     fireEvent.click(screen.getByRole('button', { name: '继续编辑' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    expect(screen.getByRole('button', { name: '应用' }).getAttribute('aria-current')).toBe('page');
+    expect(screen.getByRole('button', { name: 'AI 与 Agent' }).getAttribute('aria-current')).toBe('page');
 
     // Confirming switches sections cleanly.
     fireEvent.click(screen.getByRole('button', { name: '游戏与录制' }));

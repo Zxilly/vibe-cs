@@ -46,8 +46,6 @@ import {
  */
 export type TeamSide = 'ct' | 't';
 
-export const TEAM_SIDES: readonly TeamSide[] = ['ct', 't'];
-
 export interface TeamSideMeta {
   /** 「反恐精英」/「恐怖分子」 — the full name, for an accessible label. */
   readonly label: MessageDescriptor;
@@ -140,15 +138,6 @@ export function normaliseRoundEndReason(reason: string | null | undefined): Roun
  * borrowing the round flag.
  */
 export type EvidenceKind = 'kill' | 'death' | 'round' | 'objective' | 'utility' | 'purchase';
-
-export const EVIDENCE_KINDS: readonly EvidenceKind[] = [
-  'kill',
-  'death',
-  'round',
-  'objective',
-  'utility',
-  'purchase',
-];
 
 export interface EvidenceKindMeta {
   readonly label: MessageDescriptor;

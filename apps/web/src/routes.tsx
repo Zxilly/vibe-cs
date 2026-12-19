@@ -11,8 +11,8 @@ import { lazy } from 'react';
 import { createHashRouter, type RouteObject } from 'react-router-dom';
 
 import { AppShell } from './app/AppShell';
-import { NotFound, RouteErrorElement } from './app/boundary';
-import { WorkspaceModeIntro } from './app/shell';
+import { NotFound, RouteErrorElement } from './app/boundary/RouteBoundary';
+import { WorkspaceModeIntro } from './app/shell/WorkspaceModeIntro';
 
 const HomePage = lazy(async () => ({ default: (await import('./pages/editing/workspace/HomePage')).HomePage }));
 const LibraryPage = lazy(async () => ({ default: (await import('./pages/shared/library/LibraryPage')).LibraryPage }));

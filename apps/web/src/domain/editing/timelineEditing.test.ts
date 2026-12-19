@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 
 import type { MediaAsset, TimelineClip } from '../../shared/desktop/dto';
 import {
-  deleteRippleClip,
   deleteRippleClips,
   extractTimelineRange,
   insertRippleClipAtTime,
@@ -170,7 +169,7 @@ describe('ripple Story Track edits', () => {
   });
 
   it('deletes and closes the removed duration', () => {
-    const deleted = deleteRippleClip(CLIPS, 'b');
+    const deleted = deleteRippleClips(CLIPS, new Set(['b']));
     expect(deleted.map((item) => item.id)).toEqual(['a', 'c']);
     expect(deleted.map((item) => item.placement.start)).toEqual([0, 10]);
   });

@@ -9,12 +9,16 @@ import type {
   Project,
   ProjectChangeGroup,
   ProjectDeliveryGate,
-  ProjectEditLease,
 } from '../../../../shared/desktop/dto';
 import { renderPage } from '../../../../test/renderPage';
 // Preload the lazy AgentPanel chunk during Vitest's import phase so cold ESM
 // transform of react-markdown/remark-gfm does not count against test #1's timeout.
+import { resetAgentStore } from '../../../../domain/agent/agentStore';
 import { AgentPanel } from '../../../../domain/editing/ProjectAgentPanel';
+import {
+  PROJECT_EDITING_LENS_KEY,
+  type ProjectEditingLens,
+} from '../../../../domain/editing/projectWorkspaceLayout';
 import { ProjectWorkspacePage } from '../ProjectWorkspacePage';
 import { deliveryGateFor, PROJECT } from './workspaceFixtures';
 
@@ -29,6 +33,7 @@ export function registerWorkspaceTestHooks(): void {
 
   beforeEach(() => {
     globalThis.localStorage.clear();
+    resetAgentStore();
   });
 }
 
@@ -165,7 +170,6 @@ export function renderWorkspace({
   applyProjectPatch = vi.fn(),
   revertProjectChangeGroup = vi.fn(),
   session = null,
-  lease = null,
   groups = [],
   assets = [],
   agentConfigured = true,
@@ -176,8 +180,7 @@ export function renderWorkspace({
   getActivity,
   listActivities,
   listMediaAssets,
-  createProjectRecordingPlan,
-  executeRecordingPlan,
+  startProjectRecording,
   exportProject,
   listProjectExportChains,
   cancelProjectExportChain,
@@ -199,6 +202,10 @@ export function renderWorkspace({
   streamAgentChat,
   appendAgentSessionEntry,
   cancelAgentChat,
+  listAgentSessions,
+  listDemos,
+  getAnalysis,
+  lens = 'multitrack',
   route,
   shell,
 }: {
@@ -207,7 +214,6 @@ export function renderWorkspace({
   readonly applyProjectPatch?: ReturnType<typeof vi.fn>;
   readonly revertProjectChangeGroup?: ReturnType<typeof vi.fn>;
   readonly session?: AgentSession | null;
-  readonly lease?: ProjectEditLease | null;
   readonly groups?: readonly ProjectChangeGroup[];
   readonly assets?: readonly MediaAsset[];
   readonly agentConfigured?: boolean;
@@ -218,8 +224,7 @@ export function renderWorkspace({
   readonly getActivity?: ReturnType<typeof vi.fn> | undefined;
   readonly listActivities?: ReturnType<typeof vi.fn> | undefined;
   readonly listMediaAssets?: ReturnType<typeof vi.fn> | undefined;
-  readonly createProjectRecordingPlan?: ReturnType<typeof vi.fn> | undefined;
-  readonly executeRecordingPlan?: ReturnType<typeof vi.fn> | undefined;
+  readonly startProjectRecording?: ReturnType<typeof vi.fn> | undefined;
   readonly exportProject?: ReturnType<typeof vi.fn> | undefined;
   readonly listProjectExportChains?: ReturnType<typeof vi.fn> | undefined;
   readonly cancelProjectExportChain?: ReturnType<typeof vi.fn> | undefined;
@@ -241,9 +246,16 @@ export function renderWorkspace({
   readonly streamAgentChat?: ReturnType<typeof vi.fn> | undefined;
   readonly appendAgentSessionEntry?: ReturnType<typeof vi.fn> | undefined;
   readonly cancelAgentChat?: ReturnType<typeof vi.fn> | undefined;
+  readonly listAgentSessions?: ReturnType<typeof vi.fn> | undefined;
+  readonly listDemos?: ReturnType<typeof vi.fn> | undefined;
+  readonly getAnalysis?: ReturnType<typeof vi.fn> | undefined;
+  readonly lens?: ProjectEditingLens | undefined;
   readonly route?: string | undefined;
   readonly shell?: NativeShell | undefined;
 } = {}) {
+  if (globalThis.localStorage.getItem(PROJECT_EDITING_LENS_KEY) === null && lens !== 'quick') {
+    globalThis.localStorage.setItem(PROJECT_EDITING_LENS_KEY, lens);
+  }
   return renderPage({
     element: strictMode ? <StrictMode><ProjectWorkspacePage /></StrictMode> : <ProjectWorkspacePage />,
     client: {
@@ -253,8 +265,7 @@ export function renderWorkspace({
       getProjectDeliveryGate: getProjectDeliveryGate ?? (() => Promise.resolve(deliveryGate)),
       ...(getActivity === undefined ? {} : { getActivity }),
       listActivities: listActivities ?? (() => Promise.resolve({ items: [], total: 0, page: 1, page_size: 20, summary: { total: 0, active: 0, failed: 0, completed: 0, cancelled: 0 } })),
-      ...(createProjectRecordingPlan === undefined ? {} : { createProjectRecordingPlan }),
-      ...(executeRecordingPlan === undefined ? {} : { executeRecordingPlan }),
+      ...(startProjectRecording === undefined ? {} : { startProjectRecording }),
       ...(exportProject === undefined ? {} : { exportProject }),
       listProjectExportChains: listProjectExportChains ?? (() => Promise.resolve([])),
       ...(cancelProjectExportChain === undefined ? {} : { cancelProjectExportChain }),
@@ -277,8 +288,17 @@ export function renderWorkspace({
       ...(streamAgentChat === undefined ? {} : { streamAgentChat }),
       ...(appendAgentSessionEntry === undefined ? {} : { appendAgentSessionEntry }),
       ...(cancelAgentChat === undefined ? {} : { cancelAgentChat }),
-      getProjectEditLease: () => Promise.resolve(lease),
       agentStatus: () => Promise.resolve({ runtimeAvailable: true, configured: agentConfigured, provider: agentConfigured ? 'test' : '', model: agentConfigured ? 'test' : '', streaming: true }),
+      listAgentSessions: listAgentSessions ?? (() => Promise.resolve({
+        items: session === null
+          ? []
+          : [{ id: session.id, title: session.title, created_at: session.created_at, updated_at: session.updated_at, entry_count: session.entries.length }],
+        total: session === null ? 0 : 1,
+        page: 1,
+        page_size: 30,
+      })),
+      ...(listDemos === undefined ? {} : { listDemos }),
+      ...(getAnalysis === undefined ? {} : { getAnalysis }),
       ...(session === null ? {} : { getAgentSession: () => Promise.resolve(session) }),
       applyProjectPatch,
       revertProjectChangeGroup,

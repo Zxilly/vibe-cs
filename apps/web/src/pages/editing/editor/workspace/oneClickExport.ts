@@ -3,12 +3,11 @@ import type {
   Project,
   ProjectDeliveryGate,
 } from '../../../../shared/desktop/dto';
-import type { ProjectExportDraft } from './workspaceHelpers';
 
 /*
  * One-click export: when the only thing between the Timeline and a final
  * export is Demo footage that is missing or stale, the export confirmation
- * passes `auto_export` to `POST /api/projects/{project_id}/recording-plans/{id}/execute`.
+ * passes `auto_export` to `POST /api/projects/{project_id}/record`.
  * The backend persists a `PendingExportChain` and settles it automatically when
  * the recording finishes (including across desktop restarts).
  */
@@ -63,18 +62,4 @@ export function exportChainsByRecordingJobId(
   chains: readonly PendingExportChain[] | undefined,
 ): ReadonlyMap<string, PendingExportChain> {
   return new Map((chains ?? []).map((chain) => [chain.recording_job_id, chain] as const));
-}
-
-/** Reconstructs an export dialog draft from a persisted export chain. */
-export function exportDraftFromChain(chain: PendingExportChain): ProjectExportDraft {
-  const encoder: ProjectExportDraft['encoder'] = chain.encoder === 'libopenh264' ? 'libopenh264' : 'auto';
-  const hasRange = chain.range_start_seconds !== null
-    && chain.range_start_seconds !== undefined
-    && chain.range_end_seconds !== null
-    && chain.range_end_seconds !== undefined;
-  return {
-    encoder,
-    quality: chain.quality,
-    sourceRange: hasRange ? 'in_out' : 'sequence',
-  };
 }

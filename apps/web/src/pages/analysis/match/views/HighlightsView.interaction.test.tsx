@@ -203,4 +203,18 @@ describe('keyboard picking', () => {
     expect(updateContext).not.toHaveBeenCalled();
     expect(onAdd).not.toHaveBeenCalled();
   });
+
+  it('keeps keyboard actions targeting the first visible highlight when filtered away from context.highlight', () => {
+    const onAdd = vi.fn();
+    renderHighlights({
+      ...viewProps({ context: { view: 'highlights', round: null, player: null, tick: null, evidence: null, highlight: 'h-21-clutch' } }),
+      addToVideo: { disabled: false, onAdd },
+    });
+
+    fireEvent.click(screen.getByRole('radio', { name: /多杀/u }));
+    fireEvent.keyDown(document.body, { key: 'a' });
+
+    expect(onAdd).toHaveBeenCalledTimes(1);
+    expect(onAdd.mock.calls[0]?.[0]).not.toMatchObject({ highlightId: 'h-21-clutch' });
+  });
 });

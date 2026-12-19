@@ -10,7 +10,6 @@ import type { AnalysisWorkspace } from '../../../../shared/desktop/viewModels';
 import { normaliseRoundEndReason, type RoundEndReason, type RoundWinner } from '../../../../domain/match';
 
 /** The two sides a purchase event can name. Not a team — see the header. */
-export type EconomySide = 'ct' | 't';
 
 export interface SidePurchases {
   readonly purchases: number;

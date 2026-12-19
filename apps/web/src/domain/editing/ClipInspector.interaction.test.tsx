@@ -179,10 +179,10 @@ describe('ClipInspector direct edits', () => {
     expect(screen.getByText('00:00:02:00')).toBeTruthy();
   });
 
-  it('disables every field with the read-only reason under an Edit Lease', () => {
+  it('disables every field with the locked-track reason when read-only', () => {
     const { onReplace } = renderInspector({ readOnly: true });
 
-    expect(screen.getByText('当前片段只读，请先结束 Agent 编辑或解锁轨道。')).toBeTruthy();
+    expect(screen.getByText('当前轨道已锁定，解锁轨道后才能修改片段。')).toBeTruthy();
     for (const name of ['名称', '源入点', '源出点', '播放速度（倍）']) expect(field(name).disabled).toBe(true);
     expect(onReplace).not.toHaveBeenCalled();
   });

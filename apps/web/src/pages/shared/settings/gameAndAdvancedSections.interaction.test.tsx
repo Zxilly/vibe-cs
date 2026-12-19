@@ -209,13 +209,6 @@ describe('高级与诊断', () => {
     expect(screen.getByRole('link', { name: '打开使用引导' }).getAttribute('href')).toBe('/guide');
   });
 
-  it('uses stacked cards matching the other settings sections', async () => {
-    render(<AdvancedSection />, DIAGNOSTIC_STUBS);
-    await loaded('运行状态');
-
-    expect(document.querySelectorAll('[data-settings-layout="stacked"]')).toHaveLength(5);
-  });
-
   it('renders bundled capture component version and missing state as a read-only readout', async () => {
     render(<AdvancedSection />, {
       ...DIAGNOSTIC_STUBS,

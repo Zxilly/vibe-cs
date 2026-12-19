@@ -67,6 +67,7 @@ function ProgramSourceStatusPill({ status }: { readonly status: ProgramSourceSta
 }
 
 export function ProgramTransportBar({
+  simpleMode = false,
   title,
   sourceStatus,
   playing,
@@ -110,6 +111,7 @@ export function ProgramTransportBar({
   readonly onShuttle: (direction: -1 | 0 | 1) => void;
   readonly onStepFrame: (direction: -1 | 1) => void;
   readonly onSeek: (seconds: number) => void;
+  readonly simpleMode?: boolean | undefined;
 }) {
   const [fullscreen, setFullscreen] = useState(false);
   const barRef = useRef<HTMLDivElement>(null);
@@ -167,12 +169,16 @@ export function ProgramTransportBar({
           )}
         </div>
         <div data-program-transport-controls className="flex flex-none items-center justify-center gap-0.5">
-          <Button variant="ghost" size="xs" icon className={cn('hidden @min-[380px]/program:inline-flex', iconButton)} aria-label={t`上一帧`} onClick={() => onStepFrame(-1)}>
-            <ChevronLeft className="size-4" aria-hidden="true" />
-          </Button>
-          <Button variant="ghost" size="xs" icon className={cn('hidden @min-[460px]/program:inline-flex', iconButton)} aria-label={t`J 反向播放`} onClick={() => onShuttle(-1)}>
-            <ChevronsLeft className="size-4" aria-hidden="true" />
-          </Button>
+          {simpleMode ? null : (
+            <>
+              <Button variant="ghost" size="xs" icon className={cn('hidden @min-[380px]/program:inline-flex', iconButton)} aria-label={t`上一帧`} onClick={() => onStepFrame(-1)}>
+                <ChevronLeft className="size-4" aria-hidden="true" />
+              </Button>
+              <Button variant="ghost" size="xs" icon className={cn('hidden @min-[460px]/program:inline-flex', iconButton)} aria-label={t`J 反向播放`} onClick={() => onShuttle(-1)}>
+                <ChevronsLeft className="size-4" aria-hidden="true" />
+              </Button>
+            </>
+          )}
           <Button
             variant={playing ? 'primary' : 'secondary'}
             size="sm"
@@ -183,29 +189,33 @@ export function ProgramTransportBar({
           >
             {playing ? <Pause className="size-4" aria-hidden="true" /> : <Play className="size-4 translate-x-[1px]" aria-hidden="true" />}
           </Button>
-          <Button variant="ghost" size="xs" icon className={cn('hidden @min-[460px]/program:inline-flex', iconButton)} aria-label={t`L 正向播放`} onClick={() => onShuttle(1)}>
-            <ChevronsRight className="size-4" aria-hidden="true" />
-          </Button>
-          <Button variant="ghost" size="xs" icon className={cn('hidden @min-[380px]/program:inline-flex', iconButton)} aria-label={t`下一帧`} onClick={() => onStepFrame(1)}>
-            <ChevronRight className="size-4" aria-hidden="true" />
-          </Button>
-          {onToggleLoop !== undefined && (
-            <Button
-              variant="ghost"
-              size="xs"
-              icon
-              className={cn(
-                'hidden @min-[420px]/program:inline-flex',
-                iconButton,
-                loopEnabled && 'bg-accent-100 text-accent-700 hover:not-disabled:bg-accent-100',
+          {simpleMode ? null : (
+            <>
+              <Button variant="ghost" size="xs" icon className={cn('hidden @min-[460px]/program:inline-flex', iconButton)} aria-label={t`L 正向播放`} onClick={() => onShuttle(1)}>
+                <ChevronsRight className="size-4" aria-hidden="true" />
+              </Button>
+              <Button variant="ghost" size="xs" icon className={cn('hidden @min-[380px]/program:inline-flex', iconButton)} aria-label={t`下一帧`} onClick={() => onStepFrame(1)}>
+                <ChevronRight className="size-4" aria-hidden="true" />
+              </Button>
+              {onToggleLoop !== undefined && (
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  icon
+                  className={cn(
+                    'hidden @min-[420px]/program:inline-flex',
+                    iconButton,
+                    loopEnabled && 'bg-accent-100 text-accent-700 hover:not-disabled:bg-accent-100',
+                  )}
+                  aria-label={t`循环播放`}
+                  aria-pressed={loopEnabled}
+                  title={t`循环播放`}
+                  onClick={onToggleLoop}
+                >
+                  <Repeat className="size-3.5" aria-hidden="true" />
+                </Button>
               )}
-              aria-label={t`循环播放`}
-              aria-pressed={loopEnabled}
-              title={t`循环播放`}
-              onClick={onToggleLoop}
-            >
-              <Repeat className="size-3.5" aria-hidden="true" />
-            </Button>
+            </>
           )}
         </div>
         <div className="flex min-w-0 items-center justify-end gap-1.5">
@@ -237,7 +247,7 @@ export function ProgramTransportBar({
               )}
             </div>
           )}
-          {onPlaybackRateChange !== undefined ? (
+          {simpleMode ? null : onPlaybackRateChange !== undefined ? (
             <>
               {(!playing || playbackRate < 0) && (
                 <span className="hidden flex-none whitespace-nowrap font-mono tabular-nums text-neutral-600 @min-[420px]/program:inline">
@@ -264,7 +274,7 @@ export function ProgramTransportBar({
               {playing ? `${playbackRate.toFixed(1)}x` : <Trans>暂停</Trans>}
             </span>
           )}
-          {onCanvasZoomChange !== undefined && (
+          {!simpleMode && onCanvasZoomChange !== undefined && (
             <NativeSelect
               size="sm"
               aria-label={t`画布缩放`}

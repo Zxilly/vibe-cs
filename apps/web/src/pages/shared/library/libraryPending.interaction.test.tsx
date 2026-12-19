@@ -9,7 +9,7 @@ const nativeFiles = vi.hoisted(() => ({ choose: vi.fn(), subscribe: vi.fn() }));
 vi.mock('../../../shared/desktop/dialog', async (original) => ({
   ...await original<typeof DesktopDialog>(),
   chooseLocalFiles: nativeFiles.choose,
-  subscribeLocalFileDrop: nativeFiles.subscribe,
+  subscribeLocalFileDragDrop: nativeFiles.subscribe,
 }));
 
 beforeEach(() => {

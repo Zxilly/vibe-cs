@@ -69,3 +69,56 @@ export function projectHistoryCommands(
     redo: redoRoot?.latest ?? null,
   };
 }
+
+/**
+ * Returns IDs of root Change Groups whose edits are currently active (not reverted).
+ */
+export function activeAppliedChangeGroupIds(
+  changeGroups: readonly ProjectChangeGroup[],
+): ReadonlySet<string> {
+  const ordered = [...changeGroups]
+    .filter((group) => group.operations.length > 0 && group.author.kind !== 'system')
+    .toSorted((left, right) => left.to_revision - right.to_revision);
+  const rootIdByGroupId = new Map<string, string>();
+  const roots = new Map<string, HistoryRoot>();
+
+  for (const group of ordered) {
+    const targetId = group.reverts_change_group_id;
+    if (targetId === null) {
+      rootIdByGroupId.set(group.id, group.id);
+      roots.set(group.id, { latest: group, applied: true });
+      continue;
+    }
+    const rootId = rootIdByGroupId.get(targetId);
+    if (rootId === undefined) continue;
+    const root = roots.get(rootId);
+    if (root === undefined) continue;
+    rootIdByGroupId.set(group.id, rootId);
+    root.latest = group;
+    root.applied = !root.applied;
+  }
+
+  const applied = new Set<string>();
+  for (const [rootId, root] of roots) {
+    if (root.applied) applied.add(rootId);
+  }
+  const revertedTargets = new Set(
+    changeGroups
+      .map((group) => group.reverts_change_group_id)
+      .filter((id): id is string => id !== null),
+  );
+  for (const group of changeGroups) {
+    if (group.operations.length === 0 && group.reverts_change_group_id === null && !revertedTargets.has(group.id)) {
+      applied.add(group.id);
+    }
+  }
+  return applied;
+}
+
+export function latestActiveAgentChangeGroup(
+  changeGroups: readonly ProjectChangeGroup[],
+): ProjectChangeGroup | null {
+  const appliedGroupIds = activeAppliedChangeGroupIds(changeGroups);
+  return changeGroups.find((group) =>
+    group.author.kind === 'agent' && appliedGroupIds.has(group.id)) ?? null;
+}

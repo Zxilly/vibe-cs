@@ -15,7 +15,7 @@ import type { ProjectExportDraft } from './workspaceHelpers';
  * Coordinates persisted one-click record -> export chains for the mounted Project.
  *
  * The backend owns automatic export continuation via `auto_export` on
- * `POST /api/projects/{project_id}/recording-plans/{id}/execute` and persists
+ * `POST /api/projects/{project_id}/record` and persists
  * the chain in SQLite (`GET/DELETE /api/projects/{id}/export-chains`).
  * This hook never invokes `exportProject` on recording completion, so restarts
  * recover pending chains cleanly and client + server never double-trigger export.

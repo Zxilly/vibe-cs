@@ -139,21 +139,6 @@ describe('timeline review recovery regressions', () => {
     expect(screen.getByRole('menuitem', {name: '从所选片段创建嵌套序列…'}).getAttribute('aria-disabled')).toBe('true');
   });
 
-  it('Edit Lease blocks group and nest menus on unlocked tracks', async () => {
-    renderWorkspace({lease: {
-      id:'00000000-0000-4000-8000-000000000040', project_id:PROJECT.id,
-      session_id:'00000000-0000-4000-8000-000000000041',
-      turn_id:'00000000-0000-4000-8000-000000000042', base_revision:1,
-      acquired_at:'2026-08-28T10:00:00Z', heartbeat_at:'2026-08-28T10:00:01Z',
-    }});
-    await screen.findByText('Agent 正在编辑 · 你暂时只能查看');
-    fireEvent.click(screen.getByRole('button', {name: /A 5\.0s · 未录制/u}));
-    fireEvent.click(screen.getByRole('button', {name: /B 5\.0s · 已录制/u}), {ctrlKey: true});
-    openTimelineCommands();
-    expect(screen.getByRole('menuitem', {name: '组合所选片段'}).getAttribute('aria-disabled')).toBe('true');
-    expect(screen.getByRole('menuitem', {name: '从所选片段创建嵌套序列…'}).getAttribute('aria-disabled')).toBe('true');
-  });
-
   it('enabled selection permits nesting as the positive control', async () => {
     renderWorkspace();
     await screen.findByRole('region', {name: '时间轴'});

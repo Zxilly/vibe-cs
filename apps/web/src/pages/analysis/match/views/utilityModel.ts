@@ -7,7 +7,6 @@ import type { MessageDescriptor } from '@lingui/core';
 import type {
   AnalysisInsightsRecord,
   CountedItemRecord,
-  InsightCapabilityRecord,
   PlayerUtilityInsightRecord,
   TeamPurchaseInsightRecord,
 } from '../../../../shared/desktop/dto';
@@ -212,31 +211,4 @@ export const ECONOMY_SIDES = ['CT', 'T'] as const;
 
 export function economySide(row: EconomyRow, side: string): EconomySideRow | null {
   return row.sides.find((entry) => entry.side.trim().toUpperCase() === side) ?? null;
-}
-
-/** Total decoded purchases, attributed or not — the denominator of the header. */
-export function economyPurchaseTotal(rows: readonly EconomyRow[]): number {
-  return rows.reduce(
-    (total, row) =>
-      total + row.unattributed + row.sides.reduce((sum, side) => sum + side.purchaseCount, 0),
-    0,
-  );
-}
-
-/* ── capability gates ────────────────────────────────────────────────────── */
-
-/**
- * The reason a capability is unavailable, or `null` when it is available.
- *
- * The service sends English reasons (「no grenade lifecycle events were
- * decoded」). They are shown as the `detail` of a Notice under an authored
- * Chinese sentence rather than as the message itself — a translated sentence
- * the user can act on, with the service's own words kept underneath so a bug
- * report can quote them.
- */
-export function capabilityReason(capability: InsightCapabilityRecord | undefined): string | null {
-  if (capability === undefined) return null;
-  if (capability.available) return null;
-  const reason = capability.reason?.trim() ?? '';
-  return reason === '' ? null : reason;
 }

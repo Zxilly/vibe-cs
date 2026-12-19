@@ -26,7 +26,7 @@
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { useQueryClient } from '@tanstack/react-query';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 
 import { dataErrorMessage, toDataError } from '../../../../data/errors';
@@ -46,7 +46,21 @@ import type { MatchHistoryItem } from '../../../../shared/desktop/dto';
 import { RouteLink } from '../../navigation/RouteLink';
 import { MatchHistoryTable } from './MatchHistoryTable';
 import { DEMO_RETENTION_DAYS, isDownloadable, matchHistoryCounts, matchHistoryState } from './matchHistoryRows';
-import { formatSyncedAt, latestSyncedAt } from './matchHistorySync';
+
+function latestSyncedAt(items: readonly MatchHistoryItem[]): Date | null {
+  let newest: number | null = null;
+  for (const item of items) {
+    const at = Date.parse(item.synced_at);
+    if (!Number.isFinite(at)) continue;
+    if (newest === null || at > newest) newest = at;
+  }
+  return newest === null ? null : new Date(newest);
+}
+
+function formatSyncedAt(at: Date): string {
+  const pad = (value: number): string => String(value).padStart(2, '0');
+  return `${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`;
+}
 
 /** 42px rows, and the artboard's panel shows about a dozen at a time. */
 const HISTORY_PAGE_SIZE = 50;
@@ -57,7 +71,6 @@ const HISTORY_PAGE_SIZE = 50;
 const DOWNLOAD_POLL_MS = 2_000;
 
 export interface HistoryWorkspaceProps {
-  readonly embedded?: boolean | undefined;
   readonly onReturnToLibrary?: (() => void) | undefined;
 }
 
@@ -66,7 +79,7 @@ interface DownloadFailure {
   readonly reason: string;
 }
 
-export function HistoryWorkspace({ embedded = false, onReturnToLibrary }: HistoryWorkspaceProps) {
+export function HistoryWorkspace({ onReturnToLibrary }: HistoryWorkspaceProps) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
@@ -177,7 +190,7 @@ export function HistoryWorkspace({ embedded = false, onReturnToLibrary }: Histor
   };
 
   const toolbarActions = [
-    ...(embedded && onReturnToLibrary !== undefined
+    ...(onReturnToLibrary !== undefined
       ? [{
           id: 'library',
           label: <Trans>返回 Demo 资料库</Trans>,
@@ -200,13 +213,11 @@ export function HistoryWorkspace({ embedded = false, onReturnToLibrary }: Histor
   ];
 
   return (
-    <HistoryFrame
-      embedded={embedded && onReturnToLibrary === undefined}
+    <Page
       scroll={false}
       toolbar={
         <Toolbar
-          height={embedded && onReturnToLibrary === undefined ? 'bar' : 'topbar'}
-          title={embedded && onReturnToLibrary !== undefined ? <Trans>Steam 下载</Trans> : <Trans>比赛历史</Trans>}
+          title={<Trans>Steam 下载</Trans>}
           meta={
             syncedAt === null ? null : (
               <Trans>Steam · 上次同步 {formatSyncedAt(syncedAt)}</Trans>
@@ -282,7 +293,7 @@ export function HistoryWorkspace({ embedded = false, onReturnToLibrary }: Histor
         )
       }
     >
-      <div data-steam-library={embedded ? '' : undefined} className="flex min-h-0 min-w-0 flex-1 flex-col gap-5 p-6">
+      <div data-steam-library="" className="flex min-h-0 min-w-0 flex-1 flex-col gap-5 p-6">
         {readFailure === null ? null : (
           <Alert
             variant="danger"
@@ -402,35 +413,8 @@ export function HistoryWorkspace({ embedded = false, onReturnToLibrary }: Histor
           )}
         />
       </div>
-    </HistoryFrame>
+    </Page>
   );
-}
-
-function HistoryFrame({
-  embedded,
-  toolbar,
-  bar,
-  footer,
-  children,
-}: {
-  readonly embedded: boolean;
-  readonly scroll: false;
-  readonly toolbar: ReactNode;
-  readonly bar: ReactNode;
-  readonly footer: ReactNode;
-  readonly children: ReactNode;
-}) {
-  if (embedded) {
-    return (
-      <section data-steam-library className="flex min-h-0 flex-1 flex-col">
-        {toolbar}
-        {bar}
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{children}</div>
-        {footer}
-      </section>
-    );
-  }
-  return <Page scroll={false} toolbar={toolbar} bar={bar} footer={footer}>{children}</Page>;
 }
 
 /**

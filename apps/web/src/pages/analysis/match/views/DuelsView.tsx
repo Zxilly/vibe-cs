@@ -66,6 +66,7 @@ import {
   type PairKillListProps,
 } from './duelsTables';
 import { openingEvidence } from './openingEvidence';
+import { killClipSelection } from './killSelection';
 import { teamNames } from './playersModel';
 import { SelectedRoundLine, useAnalysisGate, ViewFrame, ViewPanel } from './viewChrome';
 
@@ -82,7 +83,7 @@ export {
   type PairKillListProps,
 };
 
-function DuelsBody({ demoId, context, updateContext }: MatchViewProps) {
+function DuelsBody({ demoId, context, updateContext, addToVideo }: MatchViewProps) {
   const gate = useAnalysisGate(demoId);
   const { mode, setMode, opponentId, setOpponentId, rowTeamOverride, setRowTeamOverride } = useDuelsState();
 
@@ -216,8 +217,26 @@ function DuelsBody({ demoId, context, updateContext }: MatchViewProps) {
               activeRound={context.round}
               onSelectRound={(duel) => updateContext({ round: duel.round, tick: duel.tick })}
               onLocate={(duel) =>
-                updateContext({ view: 'replay', round: duel.round, tick: duel.tick })
+                updateContext({ view: 'replay', round: duel.round, tick: duel.tick, player: duel.killerId })
               }
+              addToVideo={addToVideo}
+              onAddDuel={(duel) => {
+                const roundRecord = rounds.find((entry) => entry.number === duel.round);
+                addToVideo.onAdd?.(
+                  killClipSelection({
+                    evidenceId: duel.eventId,
+                    round: duel.round,
+                    tick: duel.tick,
+                    tickRate: gate.tickRate,
+                    killerId: duel.killerId,
+                    killerName: index.get(duel.killerId)?.name ?? null,
+                    victimName: index.get(duel.victimId)?.name ?? null,
+                    weapon: duel.weapon,
+                    roundStartTick: roundRecord?.start_tick,
+                    roundEndTick: roundRecord?.end_tick,
+                  }),
+                );
+              }}
             />
           ))}
 
@@ -251,7 +270,27 @@ function DuelsBody({ demoId, context, updateContext }: MatchViewProps) {
           victimName={victimName}
           kills={pairKills(rounds, effectivePlayerId, activeOpponent)}
           tickRate={gate.tickRate}
-          onLocate={(kill) => updateContext({ view: 'replay', round: kill.round, tick: kill.tick })}
+          onLocate={(kill) =>
+            updateContext({ view: 'replay', round: kill.round, tick: kill.tick, player: effectivePlayerId })
+          }
+          addToVideo={addToVideo}
+          onAddKill={(kill) => {
+            const roundRecord = rounds.find((entry) => entry.number === kill.round);
+            addToVideo.onAdd?.(
+              killClipSelection({
+                evidenceId: kill.eventId,
+                round: kill.round,
+                tick: kill.tick,
+                tickRate: gate.tickRate,
+                killerId: effectivePlayerId,
+                killerName: killerName === '' ? null : killerName,
+                victimName: victimName === '' ? null : victimName,
+                weapon: kill.weapon,
+                roundStartTick: roundRecord?.start_tick,
+                roundEndTick: roundRecord?.end_tick,
+              }),
+            );
+          }}
           onBack={() => {
             setOpponentId(null);
             if (context.player === null && effectivePlayerId !== null) {

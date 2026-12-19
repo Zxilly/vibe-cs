@@ -7,10 +7,11 @@ import { X } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 
 import { dataErrorMessage } from '../../../data/errors';
-import { useDeleteOutput, useOutputList, useRevealOutput } from '../../../data/outputs';
+import { useRevealPath } from '../../../data/nativeShell';
+import { useDeleteOutput, useOutputList } from '../../../data/outputs';
 import { useProjects } from '../../../data/projects';
 import { clampPage, Empty, Pagination } from '../../../design/data';
-import { Alert, toast } from '../../../design/feedback';
+import { Alert } from '../../../design/feedback';
 import { Toolbar } from '../../../design/layout';
 import { Button, Seg, Surface, badgeVariants } from '../../../design/primitives';
 import type { DeleteOutputResult, OutputItem, OutputQuery } from '../../../shared/desktop/dto';
@@ -21,7 +22,7 @@ import { cn } from '../../../design/cn';
 import { formatOutputMedia, outputDeletionOutcome, outputDeletionRemovesFile } from '../../../domain/media/outputModel';
 
 /** Bound the number of previews loaded on one page. */
-export const OUTPUT_PAGE_SIZE = 12;
+const OUTPUT_PAGE_SIZE = 12;
 
 const OUTPUT_FILTERS = ['all', 'recording', 'export', 'missing'] as const;
 type OutputFilter = (typeof OUTPUT_FILTERS)[number];
@@ -76,7 +77,7 @@ export function OutputsView({ now, banner }: OutputsViewProps) {
   const [pendingDelete, setPendingDelete] = useState<OutputItem | null>(null);
 
   const outputs = useOutputList({ page, page_size: OUTPUT_PAGE_SIZE, ...filterQuery(filter), ...(projectId === null ? {} : { project_id: projectId }) });
-  const reveal = useRevealOutput();
+  const revealPath = useRevealPath();
   const remove = useDeleteOutput();
 
   // A deletion or cleanup can remove the final page. Keep the query on the
@@ -94,14 +95,7 @@ export function OutputsView({ now, banner }: OutputsViewProps) {
     ?? (projects.isPending ? t`正在加载作品…` : projects.isError ? t`指定作品` : t`已删除的作品`);
 
   const onReveal = (output: OutputItem): void => {
-    reveal.mutate(output.path, {
-      onSuccess: (revealed) => {
-        if (!revealed) toast.info(t`只有桌面端能在文件管理器里定位文件。`);
-      },
-      onError: (error) => toast.error(t`无法定位这个文件`, {
-        description: dataErrorMessage(error) ?? undefined,
-      }),
-    });
+    revealPath(output.path);
   };
 
   const confirmDelete = (output: OutputItem): Promise<unknown> =>

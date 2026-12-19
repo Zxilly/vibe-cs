@@ -10,7 +10,7 @@ export const MEDIA_KIND_FILTERS: readonly MediaKindFilter[] = ['all', 'video', '
 const MEDIA_KIND_ORDER: readonly MediaKindCategory[] = ['video', 'audio', 'image'];
 const NAME_COLLATOR = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
 
-export function mediaKindCategory(item: ProjectMediaItem): MediaKindCategory {
+function mediaKindCategory(item: ProjectMediaItem): MediaKindCategory {
   return item.isStillImage ? 'image' : item.kind;
 }
 

@@ -128,18 +128,6 @@
 
 import { msg } from '@lingui/core/macro';
 import type { MessageDescriptor } from '@lingui/core';
-import {
-  ClipboardList,
-  Flame,
-  Gauge,
-  ListOrdered,
-  Map as MapIcon,
-  Shield,
-  Sparkles,
-  Swords,
-  Users,
-  type LucideIcon,
-} from 'lucide-react';
 import type { ReactNode } from 'react';
 
 import type { MatchContextPatch, MatchWorkspaceContext } from './workspaceContext';
@@ -183,7 +171,6 @@ export type MatchViewId = (typeof MATCH_VIEW_IDS)[number];
 export interface MatchViewMeta {
   readonly id: MatchViewId;
   readonly label: MessageDescriptor;
-  readonly icon: LucideIcon;
 }
 
 /**
@@ -206,47 +193,38 @@ export const MATCH_VIEW: Readonly<Record<MatchViewId, MatchViewMeta>> = {
   overview: {
     id: 'overview',
     label: msg({ message: '概览', context: 'match-view' }),
-    icon: Gauge,
   },
   rounds: {
     id: 'rounds',
     label: msg({ message: '回合', context: 'match-view' }),
-    icon: ListOrdered,
   },
   players: {
     id: 'players',
     label: msg({ message: '玩家', context: 'match-view' }),
-    icon: Users,
   },
   duels: {
     id: 'duels',
     label: msg({ message: '对位', context: 'match-view' }),
-    icon: Swords,
   },
   utility: {
     id: 'utility',
     label: msg({ message: '道具与经济', context: 'match-view' }),
-    icon: Flame,
   },
   replay: {
     id: 'replay',
     label: msg({ message: '回放与热力图', context: 'match-view' }),
-    icon: MapIcon,
   },
   highlights: {
     id: 'highlights',
     label: msg({ message: '高光', context: 'match-view' }),
-    icon: Sparkles,
   },
   review: {
     id: 'review',
     label: msg({ message: '复盘笔记', context: 'match-view' }),
-    icon: ClipboardList,
   },
   teams: {
     id: 'teams',
     label: msg({ message: '队伍', context: 'match-view' }),
-    icon: Shield,
   },
 };
 

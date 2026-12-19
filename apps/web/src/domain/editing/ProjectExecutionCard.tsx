@@ -8,7 +8,7 @@ import type { ActivityItem } from '../../shared/desktop/viewModels';
 import { TaskCancelButton } from '../task/TaskCancelButton';
 import { toTaskSummary } from '../task/taskModel';
 
-export function executionStatusLabel(execution: ActivityItem): string {
+function executionStatusLabel(execution: ActivityItem): string {
   const recording = execution.kind === 'recording';
   switch (execution.status) {
     case 'completed': return recording ? t`录制完成` : t`导出完成`;

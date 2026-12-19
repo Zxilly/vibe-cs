@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 
 import { useTimelineEvents } from '../../../data/match';
-import { useAssetWaveform, useRecordedClipWaveform } from '../../../data/mediaAssets';
+import { useAssetWaveform } from '../../../data/mediaAssets';
 import { Tooltip } from '../../../design/feedback';
 import { Button, cn } from '../../../design/primitives';
 import { formatMillisecondTimecode, pxToTime, timeToPx, type TimeScale } from '../../../design/timeline/timeScale';
@@ -50,10 +50,9 @@ export function TimelineClipWaveform({ clip, change, widthPx }: {
     () => (syntheticDemoId === null ? [] : [syntheticDemoId]),
     [syntheticDemoId],
   );
-  const asset = useAssetWaveform(locator?.kind === 'asset' ? locator.id : null, WAVEFORM_BUCKETS);
-  const take = useRecordedClipWaveform(locator?.kind === 'take' ? locator.id : null, WAVEFORM_BUCKETS);
+  const asset = useAssetWaveform(locator?.id ?? null, WAVEFORM_BUCKETS);
   const { data: demoEventsById } = useTimelineEvents(syntheticDemoIds);
-  const peaks = (locator?.kind === 'asset' ? asset : take).data?.waveform;
+  const peaks = asset.data?.waveform;
   const demoEvents = syntheticDemoId === null ? undefined : demoEventsById[syntheticDemoId];
   const samples = useMemo(
     () => (locator !== null

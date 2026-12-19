@@ -4,7 +4,7 @@ import type { NavigateFunction, SetURLSearchParams } from 'react-router-dom';
 import { dataErrorMessage } from '../../../../data/errors';
 import type { NativeShell } from '../../../../data/nativeShell';
 import { toast } from '../../../../design/feedback';
-import { planHumanTrackEdit } from '../../../../domain/editing/humanTrackEdit';
+import { planHumanTrackEdit } from '../../../../domain/editing/timelineSyncLock';
 import { closeSequenceTab, openSequenceTab, writeSequenceTabs } from '../../../../domain/editing/sequenceTabs';
 import { planTimelineAddEdit } from '../../../../domain/editing/timelineAddEdit';
 import { deleteRippleClips, sameTimelineClip } from '../../../../domain/editing/timelineEditing';
@@ -49,7 +49,6 @@ export function createWorkspaceActions({
   navigate,
   searchParams,
   setSearchParams,
-  readOnly,
   selected,
   transportTimeSeconds,
   exportRangeStart,
@@ -70,7 +69,6 @@ export function createWorkspaceActions({
   readonly navigate: NavigateFunction;
   readonly searchParams: URLSearchParams;
   readonly setSearchParams: SetURLSearchParams;
-  readonly readOnly: boolean;
   readonly selected: { readonly track: TimelineTrack; readonly clip: TimelineClip } | null;
   readonly transportTimeSeconds: number;
   readonly exportRangeStart: number | null;
@@ -106,7 +104,6 @@ export function createWorkspaceActions({
     operations: ProjectEditOperation[],
     onSuccess?: (result: ProjectPatchResult) => void,
   ) => {
-    if (readOnly) return;
     /* One patch at a time: the next one is built against the revision this
        one produces. Saying so beats dropping an edit without a word — a field
        that committed on blur keeps its text and commits again on the next. */
@@ -254,23 +251,26 @@ export function createWorkspaceActions({
     });
   };
   const undoEdit = () => {
-    if (historyCommands.undo === null || readOnly) return;
+    if (historyCommands.undo === null) return;
     queries.revertChange.mutate({
       changeGroupId: historyCommands.undo.id,
       expectedRevision: current.revision,
     });
   };
   const redoEdit = () => {
-    if (historyCommands.redo === null || readOnly) return;
+    if (historyCommands.redo === null) return;
     queries.revertChange.mutate({
       changeGroupId: historyCommands.redo.id,
       expectedRevision: current.revision,
     });
   };
   const revertAgentReview = () => {
-    if (latestAgentChangeGroup === null || readOnly) return;
+    const targetGroup = latestAgentChangeGroup
+      ?? (queries.groups.data ?? []).find((group) => group.author.kind === 'agent' && group.operations.length > 0)
+      ?? null;
+    if (targetGroup === null) return;
     queries.revertChange.mutate({
-      changeGroupId: latestAgentChangeGroup.id,
+      changeGroupId: targetGroup.id,
       expectedRevision: current.revision,
     });
   };
@@ -292,10 +292,10 @@ export function createWorkspaceActions({
     session.setExternalConfirm({ kind: 'export', draft: { encoder: 'auto', quality: 80, sourceRange: hasExportRange ? 'in_out' : 'sequence' } });
   };
   const isRetryExecutionDisabled = () => (
-    readOnly || deliveryGatePending || exportReadiness(currentDeliveryGate, recordableClipIds).kind === 'blocked'
+    deliveryGatePending || exportReadiness(currentDeliveryGate, recordableClipIds).kind === 'blocked'
   );
   const startNewAgentSession = () => {
-    if (queries.agentChat.streaming || readOnly || queries.createAgentSession.isPending) return;
+    if (queries.agentChat.streaming || queries.createAgentSession.isPending) return;
     session.persistedAgentSessionRef.current = null;
     writeTimelineWorkspaceSession(current.id, globalThis.localStorage, {
       agentSessionId: null,
@@ -317,8 +317,25 @@ export function createWorkspaceActions({
     session.setAgentDraft('');
     toast.info(t`已开始新的 Agent 对话`);
   };
+  const selectAgentSession = (nextSessionId: string) => {
+    if (queries.agentChat.streaming || queries.createAgentSession.isPending || nextSessionId === '') return;
+    session.persistedAgentSessionRef.current = { projectId: current.id, sessionId: nextSessionId };
+    writeTimelineWorkspaceSession(current.id, globalThis.localStorage, {
+      agentSessionId: nextSessionId,
+      selectedClipIds: session.selectedClipIds,
+      targetTrackIds: [...session.targetTrackIds],
+      syncLockedTrackIds: [...session.syncLockedTrackIds],
+      linkedSelectionEnabled: session.linkedSelectionEnabled,
+      timelineTimeSeconds: session.timelineTimeSeconds,
+      rangeInSeconds: session.rangeInSeconds,
+      rangeOutSeconds: session.rangeOutSeconds,
+      loopPlaybackEnabled: session.loopPlaybackEnabled,
+    });
+    const next = new URLSearchParams(searchParams);
+    next.set('session', nextSessionId);
+    setSearchParams(next, { replace: true });
+  };
   const deleteClipById = (clipId: string) => {
-    if (readOnly) return;
     const found = findClip(current, clipId);
     if (found === null || found.track.locked) return;
     const ids = new Set([clipId]);
@@ -334,7 +351,7 @@ export function createWorkspaceActions({
     .filter((track) => !track.locked)
     .map((track) => ({ track, clips: track.clips.filter((clip) => selectedClipIdSet.has(clip.id)) }))
     .filter((group) => group.clips.length > 0);
-  const canDeleteSelectedClips = !readOnly && editableSelectedTrackGroups.length > 0;
+  const canDeleteSelectedClips = editableSelectedTrackGroups.length > 0;
   const deleteSelectedClips = () => {
     if (!canDeleteSelectedClips) return;
     const updates = editableSelectedTrackGroups.map(({ track, clips: selectedClips }) => {
@@ -353,7 +370,6 @@ export function createWorkspaceActions({
     else selectTimelineClips([]);
   };
   const splitAtPlayhead = (allTracks = false) => {
-    if (readOnly) return;
     const plan = planTimelineAddEdit({
       tracks: current.document.tracks,
       targetTrackIds: session.targetTrackIds,
@@ -368,7 +384,6 @@ export function createWorkspaceActions({
     selectTimelineClips(plan.rightClipIds);
   };
   const openRenameProject = () => {
-    if (readOnly) return;
     queries.apply.reset();
     session.setRenameDraft(current.name);
     session.setRenameDialogOpen(true);
@@ -378,9 +393,7 @@ export function createWorkspaceActions({
     ? t`请输入作品名称`
     : trimmedProjectName === current.name
       ? t`名称没有变化`
-      : readOnly
-        ? t`Agent 正在编辑，完成后才能重命名`
-        : undefined;
+      : undefined;
   const confirmRenameProject = () => {
     if (renameProjectDisabledReason !== undefined || queries.apply.isPending) return;
     const nextName = trimmedProjectName;
@@ -432,6 +445,7 @@ export function createWorkspaceActions({
     retryExecution,
     isRetryExecutionDisabled,
     startNewAgentSession,
+    selectAgentSession,
     deleteClipById,
     canDeleteSelectedClips,
     deleteSelectedClips,

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import type { Project, TimelineClip, TimelineTrack } from '../../shared/desktop/dto';
-import { evaluateTimelineAudio, timelineAudioPool, timelineUnrecordedDemoIds } from './TimelineAudioMonitor';
+import { unrecordedDemoIdsInProject } from './demoEventAudio';
+import { timelineAudioPool } from './TimelineAudioMonitor';
 import { evaluateTimelineAudioMix, timelineTrackAudible } from './timelineAudioMix';
 import { advanceTimelineTransport, transportReachedBoundary } from './TimelineProgramMonitor';
 
@@ -110,26 +111,6 @@ describe('Timeline audio monitor', () => {
     expect(timelineAudioPool(project([track]), 1)).toEqual([]);
   });
 
-  it('evaluates the same gain keyframe and fade envelope as Program audio', () => {
-    const source = {
-      ...clip('fade', 0, 4),
-      placement: { ...clip('fade', 0, 4).placement, volume: 2 },
-      transitions: {
-        video_in: null,
-        video_out: null,
-        audio_in: { kind: 'constant_power' as const, duration_seconds: 2 },
-        audio_out: { kind: 'constant_power' as const, duration_seconds: 2 },
-      },
-      keyframes: [{ id: 'volume', time: 1, property: 'volume' as const, value: 1, interpolation: 'linear' as const, in_tangent: 0, out_tangent: 0  }],
-    };
-
-    expect(evaluateTimelineAudio(source, 0)).toEqual({ canonicalVolume: 1, fadeFactor: 0, outputVolume: 0 });
-    expect(evaluateTimelineAudio(source, 1)).toMatchObject({ canonicalVolume: 1 });
-    expect(evaluateTimelineAudio(source, 1).fadeFactor).toBeCloseTo(Math.SQRT1_2);
-    expect(evaluateTimelineAudio(source, 1).outputVolume).toBeCloseTo(Math.SQRT1_2);
-    expect(evaluateTimelineAudio(source, 4)).toEqual({ canonicalVolume: 1, fadeFactor: 0, outputVolume: 0 });
-  });
-
   it('applies Solo, track automation and clip plus track pan to Program audio', () => {
     const first: TimelineTrack = {
       id: '00000000-0000-4000-8000-000000000005',
@@ -192,6 +173,6 @@ describe('Timeline audio monitor', () => {
     };
     const current = project([]);
     current.document.tracks[0]!.clips.push(unrecorded, recorded);
-    expect(timelineUnrecordedDemoIds(current)).toEqual(['demo-unrecorded-1']);
+    expect(unrecordedDemoIdsInProject(current)).toEqual(['demo-unrecorded-1']);
   });
 });

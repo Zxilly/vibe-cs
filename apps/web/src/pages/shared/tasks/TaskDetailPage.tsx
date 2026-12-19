@@ -9,8 +9,7 @@ import { useTask } from '../../../data/tasks';
 import { Empty, Skeleton } from '../../../design/data';
 import { Page, Toolbar } from '../../../design/layout';
 import { Button } from '../../../design/primitives';
-import { parseTaskLocator } from '../../../domain/task/taskDetailModel';
-import { TaskDetailBody } from '../../../domain/task/TaskDetailBody';
+import { TaskDetailBody, parseTaskLocator } from '../../../domain/task/TaskDetailBody';
 import { TASK_POLL_DETAIL_MS } from '../../../domain/task/taskPolling';
 import { RouteLink } from '../navigation/RouteLink';
 

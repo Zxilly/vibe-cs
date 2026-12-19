@@ -31,7 +31,8 @@ import type {
   RoundSummary,
   TeamScore,
 } from '../../../domain/match';
-import { normaliseRoundEndReason } from '../../../domain/match';
+import { normaliseRoundEndReason, type TeamSide } from '../../../domain/match';
+import { EMPTY_CELL, formatMapName } from '../../shared/library/libraryFormat';
 
 /* ── the map plate ───────────────────────────────────────────────────────── */
 
@@ -67,11 +68,8 @@ export function mapCode(mapName: string | null | undefined): string | undefined 
  * every artboard prints. The prefix is a file-name convention, not a name.
  */
 export function mapDisplayName(mapName: string | null | undefined): string | null {
-  if (mapName === null || mapName === undefined) return null;
-  const trimmed = mapName.trim();
-  if (trimmed === '') return null;
-  const bare = trimmed.replace(/^(?:de|cs|ar|dz)_/iu, '');
-  return bare.charAt(0).toUpperCase() + bare.slice(1);
+  const formatted = formatMapName(mapName);
+  return formatted === EMPTY_CELL ? null : formatted;
 }
 
 /**
@@ -170,7 +168,7 @@ function teamScore(
   };
 }
 
-function normaliseSide(side: string | undefined): 'ct' | 't' | undefined {
+export function normaliseSide(side: string | undefined): TeamSide | undefined {
   if (side === undefined) return undefined;
   const key = side.trim().toLowerCase();
   if (key === 'ct') return 'ct';

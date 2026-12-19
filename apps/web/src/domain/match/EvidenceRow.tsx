@@ -35,7 +35,6 @@ import { ArrowRight } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { formatMillisecondTimecode } from '../../design/timeline';
 
-import { Skeleton } from '../../design/data';
 import { Button, cn, Badge } from '../../design/primitives';
 import { GameIcon, useGameIcons, type HudIcon } from '../hud/GameIcon';
 import { EVIDENCE_KIND, type EvidenceKind } from './matchEnums';
@@ -322,27 +321,5 @@ export function EvidenceRow({
         </span>
       )}
     </article>
-  );
-}
-
-/**
- * The loading form of the same row. The artboard's rule — 「加载中 · 表格骨架
- * （不显示虚构百分比）」 — means the placeholder holds the row's box and says
- * nothing about how far along anything is.
- */
-export function EvidenceRowSkeleton({ density = 'default' }: { readonly density?: EvidenceDensity }) {
-  return (
-    <div
-      data-evidence-row-skeleton=""
-      className={cn(
-        'flex items-center gap-3 border-b border-divider',
-        HEIGHT_CLASS[density],
-        PADDING_CLASS[density],
-      )}
-    >
-      <Skeleton width="64px" />
-      <Skeleton width="42%" />
-      <Skeleton width="18%" />
-    </div>
   );
 }

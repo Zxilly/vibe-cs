@@ -238,13 +238,6 @@ export function transformAnimationBlockReason(
   return null;
 }
 
-export function canAnimateTransformProperty(
-  clip: TimelineClip,
-  property: ClipTransformProperty,
-): boolean {
-  return transformAnimationBlockReason(clip, property) === null;
-}
-
 export function evaluateClipKeyframeProperty(
   clip: TimelineClip,
   property: EditorKeyframeProperty,
@@ -297,7 +290,7 @@ export function evaluateEditorKeyframes(
 }
 
 /** Normalized cubic Bezier view of one Hermite keyframe segment. Control x is fixed at 1/3 and 2/3. */
-export interface KeyframeSegmentHandles {
+interface KeyframeSegmentHandles {
   readonly p1y: number;
   readonly p2y: number;
 }
@@ -310,8 +303,8 @@ export interface CubicBezierHandles {
   readonly y2: number;
 }
 
-export const DEFAULT_BEZIER_X1 = 1 / 3;
-export const DEFAULT_BEZIER_X2 = 2 / 3;
+const DEFAULT_BEZIER_X1 = 1 / 3;
+const DEFAULT_BEZIER_X2 = 2 / 3;
 const BEZIER_METADATA_KEY = 'keyframe_curves';
 
 function cubicAxis(u: number, c1: number, c2: number): number {
@@ -325,7 +318,7 @@ function cubicAxisDerivative(u: number, c1: number, c2: number): number {
 }
 
 /** Evaluates y(t) for a monotonic 2D cubic Bezier from (0,0) to (1,1) with x1, x2 in [0, 1]. */
-export function evaluateCubicBezier2D(t: number, x1: number, y1: number, x2: number, y2: number): number {
+function evaluateCubicBezier2D(t: number, x1: number, y1: number, x2: number, y2: number): number {
   if (t <= 0) return 0;
   if (t >= 1) return 1;
   const cx1 = Math.min(1, Math.max(0, x1));
@@ -440,7 +433,7 @@ function effectiveSegmentTangents(segment: KeyframeSegment): { readonly out: num
 }
 
 /** Hermite tangents -> normalized Bezier handles (P1 = v0 + d*m0/3, P2 = v1 - d*m1/3). */
-export function segmentHandles(segment: KeyframeSegment): KeyframeSegmentHandles {
+function segmentHandles(segment: KeyframeSegment): KeyframeSegmentHandles {
   const duration = segment.right.time - segment.left.time;
   const scale = segmentValueScale(segment);
   const delta = segment.right.value - segment.left.value;
@@ -452,7 +445,7 @@ export function segmentHandles(segment: KeyframeSegment): KeyframeSegmentHandles
 }
 
 /** Normalized Bezier handles -> Hermite tangents in value per second. */
-export function segmentTangentsFromHandles(
+function segmentTangentsFromHandles(
   segment: KeyframeSegment,
   handles: KeyframeSegmentHandles,
 ): { readonly out_tangent: number; readonly in_tangent: number } {
@@ -489,7 +482,7 @@ export function segmentCubicBezier(
  * When `x1 === 1/3` and `x2 === 2/3` this is exact; otherwise it solves the
  * optimal least-squares Hermite cubic over `[0, 1]`.
  */
-export function segmentTangentsFromBezier(
+function segmentTangentsFromBezier(
   segment: KeyframeSegment,
   bezier: CubicBezierHandles,
 ): { readonly out_tangent: number; readonly in_tangent: number } {
@@ -559,20 +552,6 @@ export function applySegmentBezier(
       return keyframe;
     }),
   };
-}
-
-/** One canonical edit: the left keyframe becomes `bezier` and owns the segment's tangents. */
-export function applySegmentHandles(
-  clip: TimelineClip,
-  segment: KeyframeSegment,
-  handles: KeyframeSegmentHandles,
-): TimelineClip {
-  return applySegmentBezier(clip, segment, {
-    x1: DEFAULT_BEZIER_X1,
-    y1: handles.p1y,
-    x2: DEFAULT_BEZIER_X2,
-    y2: handles.p2y,
-  });
 }
 
 export function applySegmentInterpolation(

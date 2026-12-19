@@ -15,10 +15,10 @@ import { act, fireEvent, waitFor } from '@testing-library/react';
 import { RouterProvider } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { COLLAPSE_BREAKPOINT_PX, COLLAPSE_MEDIA_QUERY } from '../design/layout';
+import { COLLAPSE_BREAKPOINT_PX } from '../design/layout';
 import { stubMatchMedia, type MatchMediaStub } from '../design/layout/collapse.testing';
 import { renderInteractive } from '../test/render';
-import { resetShellStore, useShellStore } from './shell';
+import { resetShellStore, useShellStore } from './shell/shellStore';
 import { objectSearchClient, shellRouter } from './test/appShellTestHarness';
 
 let media: MatchMediaStub | null = null;
@@ -34,10 +34,8 @@ afterEach(() => {
 });
 
 describe('AppShell — the §8 fold', () => {
-  it('folds at 1100px and states the query it listens to', () => {
+  it('folds at 1100px', () => {
     expect(COLLAPSE_BREAKPOINT_PX).toBe(1100);
-    // Inclusive: the artboard is drawn *at* 1100 × 700 and shows the fold.
-    expect(COLLAPSE_MEDIA_QUERY).toBe('(max-width: 1100px)');
   });
 
   it('collapses the rail when the window crosses the breakpoint, without a prop', async () => {
@@ -97,27 +95,6 @@ describe('AppShell — the §8 fold', () => {
     });
 
     expect(container.querySelector('[data-shell-nav]')?.getAttribute('data-shell-nav')).toBe('expanded');
-  });
-});
-
-describe('AppShell — the retired Agent column', () => {
-  it('does not mount the right-edge rail even while the window is wide', async () => {
-    media = stubMatchMedia(false);
-    const { container } = renderInteractive(<RouterProvider router={shellRouter()} />);
-
-    expect(container.querySelector('[data-agent-rail]')).toBeNull();
-    expect(container.querySelector('[data-agent-rail-toggle]')).toBeNull();
-  });
-
-  it('keeps the project Agent entry in the folded rail without restoring the right column', async () => {
-    media = stubMatchMedia(true);
-    const { container } = renderInteractive(<RouterProvider router={shellRouter()} />);
-
-    // The 1100 × 700 board has no right column at all.
-    expect(container.querySelector('[data-agent-rail]')).toBeNull();
-
-    expect(container.querySelector('[data-nav-item="agent"]')).toBeNull();
-    expect(container.querySelector('[data-nav-item="projects"]')).not.toBeNull();
   });
 });
 

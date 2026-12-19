@@ -202,6 +202,8 @@ export function TimelinePlayheadOverlay({
   snapGuideTime,
   rangeStart,
   rangeEnd,
+  agentCursorTimeSeconds = null,
+  agentCursorLabel = null,
   scale,
   scrollLeft,
   onSeek,
@@ -217,6 +219,8 @@ export function TimelinePlayheadOverlay({
   readonly snapGuideTime: number | null;
   readonly rangeStart: number | null;
   readonly rangeEnd: number | null;
+  readonly agentCursorTimeSeconds?: number | null | undefined;
+  readonly agentCursorLabel?: string | null | undefined;
   readonly scale: TimeScale;
   readonly scrollLeft: number;
   readonly onSeek: (seconds: number) => void;
@@ -314,6 +318,17 @@ export function TimelinePlayheadOverlay({
           }}
           aria-label={t`入出点范围 ${formatMillisecondTimecode(rangeStart)} 到 ${formatMillisecondTimecode(rangeEnd)}`}
         />
+      )}
+      {agentCursorTimeSeconds === null ? null : (
+        <div
+          data-agent-cursor
+          className="absolute inset-y-0 z-25 border-l-2 border-dashed border-accent-500"
+          style={{ left: timeToPx(scale, agentCursorTimeSeconds) - scrollLeft }}
+        >
+          <span className="absolute left-1 top-1 max-w-44 truncate rounded-sm border border-accent-300 bg-accent-100 px-1.5 py-0.5 text-xs font-medium text-accent-700 shadow-sm">
+            {agentCursorLabel ?? 'Agent'}
+          </span>
+        </div>
       )}
     </div>
   );

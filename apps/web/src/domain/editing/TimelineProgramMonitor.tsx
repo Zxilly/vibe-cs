@@ -49,6 +49,7 @@ export {
  */
 export function TimelineProgramMonitor({
   showHeader = true,
+  simpleMode = false,
   project,
   deliveryStateByClipId = EMPTY_DELIVERY_STATES,
   mediaAssetsById = EMPTY_MEDIA_ASSETS,
@@ -185,11 +186,18 @@ export function TimelineProgramMonitor({
         <div className="flex min-h-0 flex-1 flex-col bg-media">
           <div className="flex min-h-0 flex-1 flex-col items-center justify-center p-5 text-center text-on-media">
             <h2 className="font-heading text-2xl">{selected?.name ?? project.name}</h2>
-            <p className="mt-2 text-base text-on-media-muted">
-              {selected === null ? <Trans>从时间轴选择一个片段</Trans> : materialLabel(selected, selectedDeliveryState)}
+            <p className="mt-2 max-w-md text-base text-on-media-muted">
+              {selected !== null ? (
+                materialLabel(selected, selectedDeliveryState)
+              ) : project.document.tracks.some((track) => track.clips.length > 0) ? (
+                <Trans>从时间轴选择一个片段</Trans>
+              ) : (
+                <Trans>从「项目素材」执行 Demo 选材、导入视频，或在 Agent 面板描述你的剪辑想法</Trans>
+              )}
             </p>
           </div>
           <ProgramTransportBar
+            simpleMode={simpleMode}
             title={selected?.name}
             sourceStatus={programSourceStatus(selected, selectedDeliveryState, targetCameraKey !== null, renderPreviewPresented)}
             playing={playing}
@@ -498,6 +506,7 @@ export function TimelineProgramMonitor({
             )}
           </div>
           <ProgramTransportBar
+            simpleMode={simpleMode}
             title={slide !== null ? `${slide.previous.name} ← ${slide.clip.name} → ${slide.next.name}` : rolling !== null ? `${rolling.left.name} ↔ ${rolling.right.name}` : selected?.name}
             sourceStatus={slide !== null || rolling !== null ? null : programSourceStatus(selected, selectedDeliveryState, targetCameraKey !== null, renderPreviewPresented)}
             playing={playing}

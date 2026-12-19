@@ -39,6 +39,11 @@ pub use validation::*;
 /// uses a smaller worker stack on Windows, which can overflow on a full-match
 /// replay even though the same input is valid. Keeping this boundary here
 /// makes worker and in-process callers use the same parser execution contract.
+///
+/// # Errors
+///
+/// Returns [`DemoError::Join`] if the parser thread cannot be spawned and
+/// [`DemoError::ParserPanicked`] if the operation panics.
 pub fn run_with_parser_stack<T, F>(operation: F) -> DemoResult<T>
 where
     T: Send + 'static,

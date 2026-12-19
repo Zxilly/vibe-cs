@@ -366,7 +366,7 @@ async fn settle_pending_export_chain(
         return Ok(());
     };
 
-    let allowed_recording_ids = recording_lineage_ids(state, job).await?;
+    let allowed_recording_ids = recording_lineage_ids(state, job);
     let groups = state
         .storage
         .list_project_change_groups(chain.project_id, 200)
@@ -439,11 +439,8 @@ async fn settle_pending_export_chain(
     Ok(())
 }
 
-async fn recording_lineage_ids(
-    _state: &AppState,
-    job: &RecordingJob,
-) -> vibe_cs_storage::Result<HashSet<Uuid>> {
-    Ok(HashSet::from([job.id]))
+fn recording_lineage_ids(_state: &AppState, job: &RecordingJob) -> HashSet<Uuid> {
+    HashSet::from([job.id])
 }
 
 fn only_recording_lineage_attached_since(

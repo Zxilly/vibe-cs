@@ -1091,7 +1091,7 @@ impl DesktopAgentToolHost {
         }
     }
 
-    pub(super) fn handle_control_workspace_ui(&self, input: &Value) -> Result<Value, String> {
+    pub(super) fn handle_control_workspace_ui(input: &Value) -> Result<Value, String> {
         let action = opt_str(input, "action").ok_or("action is required")?;
         if action == "navigate" {
             let route = opt_str(input, "route").ok_or("route is required for navigate")?;

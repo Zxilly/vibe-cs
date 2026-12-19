@@ -594,15 +594,15 @@ impl AgentToolHost for DesktopAgentToolHost {
             timeline_event_coverage(&self.bridge.storage, &clips.iter().collect::<Vec<_>>())
                 .await?;
         let mut operations = Vec::new();
-        let scope = if needed_demos != project.document.settings.source_demo_ids {
+        let scope = if needed_demos == project.document.settings.source_demo_ids {
+            ProjectPatchScope::Track {
+                track_id: project.document.story_track_id,
+            }
+        } else {
             let mut settings = project.document.settings.clone();
             settings.source_demo_ids = needed_demos;
             operations.push(ProjectEditOperation::ReplaceSettings { settings });
             ProjectPatchScope::Project
-        } else {
-            ProjectPatchScope::Track {
-                track_id: project.document.story_track_id,
-            }
         };
         operations.push(ProjectEditOperation::ReplaceTrackClips {
             track_id: project.document.story_track_id,
@@ -687,6 +687,6 @@ impl AgentToolHost for DesktopAgentToolHost {
     }
 
     async fn control_workspace_ui(&self, input: Value) -> Result<Value, String> {
-        self.handle_control_workspace_ui(&input)
+        Self::handle_control_workspace_ui(&input)
     }
 }

@@ -8,10 +8,6 @@ use vibe_cs_domain::{
     TimelineTrack, TrackKind, Transform,
 };
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "co-located typed editing reference examples for every EditingDocument domain shape"
-)]
 pub(super) fn editing_reference(project: &Project, input: &Value) -> Result<Value, String> {
     match input.get("topic").and_then(Value::as_str) {
         Some("transitions") => Ok(transition_reference(project)),

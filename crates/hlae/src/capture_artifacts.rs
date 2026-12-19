@@ -30,6 +30,7 @@ pub const HLAE_TAKE_MAX_ESTIMATED_BYTES: u64 = 512 * 1_024 * 1_024 * 1_024;
 const HLAE_TGA_HEADER_BYTES: usize = 18;
 const HLAE_TGA_MAX_DECODED_BYTES: usize = 256 * 1_024 * 1_024;
 const HLAE_EXR_MAGIC: [u8; 4] = [0x76, 0x2f, 0x31, 0x01];
+const HLAE_EXR_MAGIC_BYTES: u64 = 4;
 const HLAE_EXR_MAX_BYTES: u64 = 512 * 1_024 * 1_024;
 const HLAE_FRAME_COUNT_LOWER_TOLERANCE: usize = 2;
 const HLAE_FRAME_COUNT_UPPER_TOLERANCE: usize = 3;
@@ -267,9 +268,7 @@ fn validate_exr_file(
     if metadata.file_type().is_symlink() || !metadata.is_file() {
         return invalid("HLAE EXR frame must be a regular non-link file");
     }
-    if metadata.len() < u64::from(HLAE_EXR_MAGIC.len() as u32)
-        || metadata.len() > HLAE_EXR_MAX_BYTES
-    {
+    if metadata.len() < HLAE_EXR_MAGIC_BYTES || metadata.len() > HLAE_EXR_MAX_BYTES {
         return invalid(format!(
             "HLAE EXR frame has an invalid size: {}",
             path.display()

@@ -4,7 +4,7 @@ use std::io::{self, Read, Write};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use uuid::Uuid;
-use vibe_cs_domain::{MatchAnalysis, ReplayRequest, RoundReplayRequest};
+use vibe_cs_domain::{ReplayRequest, RoundReplayRequest};
 
 const HEADER: &[u8; 5] = b"VCMP\x04";
 pub const REQUEST_BYTES: u64 = 8 * 1024 * 1024;
@@ -25,9 +25,6 @@ pub enum WorkerRequest {
     ReplayRound {
         demo_path: String,
         request: Box<RoundReplayRequest>,
-    },
-    Heatmap {
-        analysis: Box<MatchAnalysis>,
     },
 }
 

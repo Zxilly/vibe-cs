@@ -22,15 +22,6 @@ impl Default for DemoDecompressionLimits {
     }
 }
 
-/// Decompresses a demo archive using conservative default limits.
-///
-/// # Errors
-///
-/// Returns an error for invalid paths, limits, compression, magic, or atomic publication.
-pub fn decompress_bz2_archive(archive: &Path, output: &Path) -> IntegrationResult<()> {
-    decompress_bz2_archive_with_limits(archive, output, DemoDecompressionLimits::default())
-}
-
 /// Streams a `BZip2` demo archive into a synchronized same-directory temporary file.
 ///
 /// # Errors

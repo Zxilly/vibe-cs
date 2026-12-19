@@ -23,28 +23,16 @@ use self::sql::{
     PLAYER_MATCH_COUNT_SQL, PLAYER_MATCH_PAGE_SQL, player_order_sql,
 };
 pub use self::types::{
-    PlayerAggregateStats, PlayerComparisonProjection, PlayerDirectoryPage, PlayerDirectoryQuery,
-    PlayerDirectorySort, PlayerHeatmapKind, PlayerHeatmapProjection, PlayerHeatmapQuery,
-    PlayerMapPage, PlayerMapQuery, PlayerMatchPage, PlayerMatchQuery, PlayerProfile,
-    PlayerProjectionCoverage, PlayerSortDirection, ProjectedPlayer, ProjectedPlayerHeatPoint,
-    ProjectedPlayerMap, ProjectedPlayerMatch,
+    PlayerAggregateStats, PlayerComparisonProjection, PlayerDirectoryProjection,
+    PlayerDirectoryQuery, PlayerDirectorySort, PlayerHeatmapKind, PlayerHeatmapProjection,
+    PlayerHeatmapQuery, PlayerMapItem, PlayerMapPage, PlayerMapQuery, PlayerMatch, PlayerMatchPage,
+    PlayerMatchQuery, PlayerProjectionCoverage, PlayerSortDirection, ProjectedPlayer,
+    ProjectedPlayerHeatPoint,
 };
 use super::{Storage, decode, row_u64, sql_u64};
 use crate::{Result, StorageError};
 
 impl Storage {
-    pub async fn get_player(&self, steam_id: String) -> Result<Option<PlayerProfile>> {
-        validate_steam_id(&steam_id)?;
-        self.run(move |connection| {
-            let transaction = connection.transaction()?;
-            let coverage = player_projection_coverage(&transaction)?;
-            let player = projected_player_by_id(&transaction, &steam_id)?;
-            transaction.commit()?;
-            Ok(player.map(|player| PlayerProfile { player, coverage }))
-        })
-        .await
-    }
-
     pub async fn get_players(&self, steam_ids: [String; 2]) -> Result<PlayerComparisonProjection> {
         validate_steam_id(&steam_ids[0])?;
         validate_steam_id(&steam_ids[1])?;
@@ -61,7 +49,10 @@ impl Storage {
         .await
     }
 
-    pub async fn list_players(&self, query: PlayerDirectoryQuery) -> Result<PlayerDirectoryPage> {
+    pub async fn list_players(
+        &self,
+        query: PlayerDirectoryQuery,
+    ) -> Result<PlayerDirectoryProjection> {
         let search = validate_directory_query(&query)?;
         self.run(move |connection| {
             let transaction = connection.transaction()?;
@@ -90,7 +81,7 @@ impl Storage {
                 .map(|player| finish_projected_player(&transaction, player))
                 .collect::<Result<Vec<_>>>()?;
             transaction.commit()?;
-            Ok(PlayerDirectoryPage {
+            Ok(PlayerDirectoryProjection {
                 items,
                 total,
                 page: query.page,

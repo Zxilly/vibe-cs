@@ -190,26 +190,6 @@ impl Storage {
         .await
     }
 
-    pub async fn get_active_match_download_job(
-        &self,
-        match_record_id: impl Into<String>,
-    ) -> Result<Option<MatchDownloadJob>> {
-        let match_record_id = match_record_id.into();
-        self.run(move |connection| {
-            let json = connection
-                .query_row(
-                    "SELECT document_json FROM match_download_jobs \
-                     WHERE match_record_id = ?1 AND status NOT IN ('completed', 'cancelled', 'failed') \
-                     ORDER BY updated_at DESC LIMIT 1",
-                    [match_record_id],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()?;
-            json.map(|json| decode(&json)).transpose()
-        })
-        .await
-    }
-
     pub async fn list_active_match_download_jobs(&self) -> Result<Vec<MatchDownloadJob>> {
         self.run(|connection| {
             let mut statement = connection.prepare(

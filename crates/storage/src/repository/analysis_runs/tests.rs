@@ -5,11 +5,10 @@ use chrono::Utc;
 use rusqlite::params;
 use uuid::Uuid;
 use vibe_cs_domain::{
-    AnalysisInputFingerprint, AnalysisRunEvent, AnalysisRunEventCode, AnalysisRunStage,
-    AnalysisRunStatus, DemoRecord, DemoStatus, MAX_ANALYSIS_RUN_EVENTS, MatchAnalysis,
+    AnalysisInputFingerprint, AnalysisRunEventCode, AnalysisRunStage, AnalysisRunStatus,
+    DemoRecord, DemoStatus, MatchAnalysis,
 };
 
-use super::helpers::put_analysis_run_event_row;
 use crate::repository::{Storage, encode};
 
 pub(super) fn demo(id: Uuid) -> DemoRecord {
@@ -51,31 +50,6 @@ pub(super) fn analysis(demo_id: Uuid) -> MatchAnalysis {
         rounds: Vec::new(),
         highlights: Vec::new(),
     }
-}
-
-pub(super) async fn fill_analysis_event_capacity(storage: &Storage, run_id: Uuid, count: u32) {
-    assert!((1..=MAX_ANALYSIS_RUN_EVENTS).contains(&count));
-    storage
-        .run(move |connection| {
-            let transaction = connection.transaction()?;
-            for sequence in 1..count {
-                put_analysis_run_event_row(
-                    &transaction,
-                    &AnalysisRunEvent {
-                        run_id,
-                        sequence,
-                        stage: AnalysisRunStage::ValidatingInput,
-                        message_code: AnalysisRunEventCode::InputValidationStarted,
-                        detail: Some(format!("capacity fixture {sequence}")),
-                        created_at: Utc::now(),
-                    },
-                )?;
-            }
-            transaction.commit()?;
-            Ok(())
-        })
-        .await
-        .expect("fill analysis event capacity");
 }
 
 #[tokio::test]
@@ -300,10 +274,6 @@ async fn completion_atomically_publishes_result_demo_and_attempt_events() {
         .mark_analysis_parser_started(run_id)
         .await
         .expect("parser started");
-    storage
-        .mark_analysis_input_revalidation_started(run_id)
-        .await
-        .expect("input revalidation started");
     let projecting = storage
         .mark_analysis_projection_started(run_id)
         .await
@@ -344,7 +314,6 @@ async fn completion_atomically_publishes_result_demo_and_attempt_events() {
             AnalysisRunEventCode::InputValidationStarted,
             AnalysisRunEventCode::InputVerified,
             AnalysisRunEventCode::ParserStarted,
-            AnalysisRunEventCode::InputRevalidationStarted,
             AnalysisRunEventCode::ProjectionStarted,
             AnalysisRunEventCode::Completed,
         ]

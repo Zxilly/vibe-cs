@@ -63,8 +63,6 @@ pub use sprite_sheet::{
     GpuSpriteSheet, append_barrel_aligned_quad, append_billboard_quad, append_oriented_quad,
     append_tapered_ribbon_quad, sample_sequence_frame,
 };
-#[allow(unused_imports)]
-pub(crate) use sprite_sheet::{create_sheet_bind_group, make_soft_radial_texture};
 pub use tracers::{combat_shot_has_tracer, evaluate_tracer_segment};
 pub use types::{
     BombEvent, BombEventKind, BreakableEvent, CombatFrameInput, DebrisShard, DynamicPointLight,

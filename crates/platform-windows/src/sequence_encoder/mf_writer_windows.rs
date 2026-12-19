@@ -469,7 +469,10 @@ fn copy_frame_to_buffer(buffer: &IMFMediaBuffer, frame: &[u8]) -> PlatformResult
 
 pub(super) fn publish_new(source: &Path, destination: &Path) -> PlatformResult<()> {
     if destination.exists() {
-        return Err(PlatformError::RecoveryPending);
+        return Err(PlatformError::InvalidInput(format!(
+            "native MP4 destination already exists: {}",
+            destination.display()
+        )));
     }
     let source_wide = wide_path(source)?;
     let destination_wide = wide_path(destination)?;

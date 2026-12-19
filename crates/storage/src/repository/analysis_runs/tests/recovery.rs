@@ -1,10 +1,9 @@
 use uuid::Uuid;
 use vibe_cs_domain::{
-    AnalysisInputFingerprint, AnalysisRunEventCode, AnalysisRunStage, AnalysisRunStatus,
-    DemoStatus, MAX_ANALYSIS_RUN_EVENTS,
+    AnalysisInputFingerprint, AnalysisRunEventCode, AnalysisRunStage, AnalysisRunStatus, DemoStatus,
 };
 
-use super::{analysis, demo, fill_analysis_event_capacity};
+use super::{analysis, demo};
 use crate::Storage;
 
 #[tokio::test]
@@ -66,115 +65,6 @@ async fn cancelling_an_already_cancelled_exact_run_is_idempotent() {
         detail.events.last().unwrap().message_code,
         AnalysisRunEventCode::Cancelled
     );
-}
-
-#[tokio::test]
-async fn terminal_transitions_keep_an_exact_event_at_the_event_capacity_boundary() {
-    let storage = Storage::open_in_memory().await.expect("open storage");
-    let cancel_reserved_demo = Uuid::new_v4();
-    let cancel_full_demo = Uuid::new_v4();
-    let fail_full_demo = Uuid::new_v4();
-    let interrupt_full_demo = Uuid::new_v4();
-    storage
-        .put_demos(
-            [
-                cancel_reserved_demo,
-                cancel_full_demo,
-                fail_full_demo,
-                interrupt_full_demo,
-            ]
-            .into_iter()
-            .enumerate()
-            .map(|(index, id)| {
-                let mut record = demo(id);
-                record.path = format!("C:/matches/capacity-{index}.dem");
-                record.file_name = format!("capacity-{index}.dem");
-                record.content_sha256 = Some(format!("{index:064x}"));
-                record
-            })
-            .collect(),
-        )
-        .await
-        .expect("put demos");
-
-    let cancel_reserved = storage
-        .start_analysis_run(cancel_reserved_demo)
-        .await
-        .unwrap()
-        .run;
-    fill_analysis_event_capacity(&storage, cancel_reserved.id, 31).await;
-    assert!(
-        storage
-            .bind_analysis_run_input(
-                cancel_reserved.id,
-                AnalysisInputFingerprint {
-                    sha256: "0".repeat(64),
-                    size: 512,
-                },
-            )
-            .await
-            .is_err(),
-        "non-terminal progress must reserve the terminal event slot"
-    );
-    storage
-        .cancel_analysis_run(cancel_reserved.id)
-        .await
-        .expect("cancel at reserved boundary");
-
-    let cancel_full = storage
-        .start_analysis_run(cancel_full_demo)
-        .await
-        .unwrap()
-        .run;
-    fill_analysis_event_capacity(&storage, cancel_full.id, 32).await;
-    storage
-        .cancel_analysis_run(cancel_full.id)
-        .await
-        .expect("cancel a legacy full-capacity run");
-
-    let fail_full = storage
-        .start_analysis_run(fail_full_demo)
-        .await
-        .unwrap()
-        .run;
-    fill_analysis_event_capacity(&storage, fail_full.id, 32).await;
-    storage
-        .fail_analysis_run(
-            fail_full.id,
-            "parser failed".to_owned(),
-            vibe_cs_domain::JobFailureCode::DependencyFailed,
-        )
-        .await
-        .expect("fail a legacy full-capacity run");
-
-    let interrupt_full = storage
-        .start_analysis_run(interrupt_full_demo)
-        .await
-        .unwrap()
-        .run;
-    fill_analysis_event_capacity(&storage, interrupt_full.id, 32).await;
-    assert_eq!(storage.recover_orphaned_analysis_runs().await.unwrap(), 1);
-
-    for (run_id, expected) in [
-        (cancel_reserved.id, AnalysisRunEventCode::Cancelled),
-        (cancel_full.id, AnalysisRunEventCode::Cancelled),
-        (fail_full.id, AnalysisRunEventCode::Failed),
-        (interrupt_full.id, AnalysisRunEventCode::Interrupted),
-    ] {
-        let detail = storage.get_analysis_run(run_id).await.unwrap().unwrap();
-        assert_eq!(detail.events.len(), MAX_ANALYSIS_RUN_EVENTS as usize);
-        assert_eq!(detail.events.last().unwrap().sequence, 31);
-        assert_eq!(detail.events.last().unwrap().message_code, expected);
-        assert_eq!(
-            detail
-                .events
-                .iter()
-                .filter(|event| event.message_code == expected)
-                .count(),
-            1,
-            "terminal event must be unique"
-        );
-    }
 }
 
 #[tokio::test]
@@ -288,10 +178,6 @@ async fn cancel_complete_and_fail_races_commit_one_exact_terminal_event() {
         .unwrap();
     storage
         .mark_analysis_parser_started(complete_run.id)
-        .await
-        .unwrap();
-    storage
-        .mark_analysis_input_revalidation_started(complete_run.id)
         .await
         .unwrap();
     storage

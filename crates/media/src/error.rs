@@ -16,8 +16,6 @@ pub enum MediaError {
     InvalidToolOutput(String),
     #[error("native FFmpeg operation failed: {0}")]
     NativeFfmpeg(String),
-    #[error("unsupported WAV encoding: {0}")]
-    UnsupportedWave(String),
     #[error("temporary output is missing or empty: {0}")]
     EmptyOutput(PathBuf),
     #[error("refusing to replace an existing output: {0}")]

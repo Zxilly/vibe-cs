@@ -41,8 +41,9 @@ fn download_accepts_valves_http_only_replay_hosts() {
 }
 
 #[tokio::test]
-async fn unconfigured_port_is_explicit() {
-    let error = UnconfiguredSteamPort
+async fn empty_api_key_returns_not_configured() {
+    let client = SteamWebClient::new(SecretString::default()).unwrap();
+    let error = client
         .history(MatchHistoryRequest {
             steam_id: "76561198000000000".to_owned(),
             authentication_code: SecretString::new("ABCD-EFGHI-JKLM"),
@@ -87,7 +88,7 @@ fn decompression_rejects_wrong_magic_without_publishing() {
     std::fs::write(&archive, encoder.finish().unwrap()).unwrap();
     let output = root.path().join("bad.dem");
     assert!(matches!(
-        decompress_bz2_archive(&archive, &output),
+        decompress_bz2_archive_with_limits(&archive, &output, DemoDecompressionLimits::default()),
         Err(IntegrationError::InvalidInput(_))
     ));
     assert!(!output.exists());

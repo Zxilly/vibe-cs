@@ -28,7 +28,6 @@ use super::{
 pub(super) struct ActorStageOutput {
     pub(super) queued_draws: Vec<QueuedCosmetic>,
     /// Dedicated first-person legs draw queue for the live local POV player (`csgo_legs_prepass:8ec206f3`).
-    #[allow(dead_code)]
     pub(super) local_pov_legs: Vec<QueuedCosmetic>,
     pub(super) dynamic_casters: Vec<ShadowCasterBounds>,
     pub(super) player_muzzle_transforms: HashMap<String, crate::fx_gpu::WeaponAttachmentTransforms>,

@@ -3,7 +3,7 @@ use std::path::Path;
 use ffmpeg_next as ffmpeg;
 
 use crate::audio_frame::planar_channel_data;
-use crate::{MediaError, MediaResult, ProcessCancellation, io_error};
+use crate::{MediaError, MediaResult, ProcessCancellation};
 
 #[derive(Debug, Clone, Copy)]
 pub struct WaveformOptions {
@@ -20,25 +20,6 @@ impl Default for WaveformOptions {
             sample_rate: 8_000,
         }
     }
-}
-
-/// Reads a bounded PCM16 or float32 WAV file and aggregates peak buckets.
-///
-/// # Errors
-///
-/// Returns an error for invalid options, oversized input, I/O failure, or an
-/// unsupported/truncated WAV structure.
-pub fn read_wav_waveform(path: &Path, options: WaveformOptions) -> MediaResult<Vec<f32>> {
-    validate_options(options)?;
-    let metadata = std::fs::metadata(path).map_err(|error| io_error(path, error))?;
-    if metadata.len() > options.maximum_input_bytes {
-        return Err(MediaError::InvalidInput(format!(
-            "WAV exceeds {} bytes",
-            options.maximum_input_bytes
-        )));
-    }
-    let bytes = std::fs::read(path).map_err(|error| io_error(path, error))?;
-    parse_wav(&bytes, options.buckets)
 }
 
 /// Decodes audio in-process with libavcodec/libswresample and returns bounded
@@ -230,73 +211,6 @@ fn validate_options(options: WaveformOptions) -> MediaResult<()> {
     }
 }
 
-fn parse_wav(bytes: &[u8], buckets: usize) -> MediaResult<Vec<f32>> {
-    if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
-        return Err(MediaError::UnsupportedWave(
-            "missing RIFF/WAVE header".to_owned(),
-        ));
-    }
-    let mut offset = 12_usize;
-    let mut format = None;
-    let mut data = None;
-    while offset.saturating_add(8) <= bytes.len() {
-        let id = &bytes[offset..offset + 4];
-        let size = u32::from_le_bytes(
-            bytes[offset + 4..offset + 8]
-                .try_into()
-                .expect("four bytes"),
-        ) as usize;
-        let start = offset + 8;
-        let end = start
-            .checked_add(size)
-            .ok_or_else(|| MediaError::UnsupportedWave("chunk size overflow".to_owned()))?;
-        if end > bytes.len() {
-            return Err(MediaError::UnsupportedWave("truncated chunk".to_owned()));
-        }
-        if id == b"fmt " && size >= 16 {
-            format = Some((
-                u16::from_le_bytes(bytes[start..start + 2].try_into().expect("two bytes")),
-                u16::from_le_bytes(bytes[start + 2..start + 4].try_into().expect("two bytes")),
-                u16::from_le_bytes(bytes[start + 14..start + 16].try_into().expect("two bytes")),
-            ));
-        } else if id == b"data" {
-            data = Some(&bytes[start..end]);
-        }
-        offset = end.saturating_add(size & 1);
-    }
-    let (encoding, channels, bits) =
-        format.ok_or_else(|| MediaError::UnsupportedWave("missing fmt chunk".to_owned()))?;
-    if channels == 0 {
-        return Err(MediaError::UnsupportedWave("zero channels".to_owned()));
-    }
-    let data = data.ok_or_else(|| MediaError::UnsupportedWave("missing data chunk".to_owned()))?;
-    let samples = match (encoding, bits) {
-        (1, 16) => data
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|bytes| f32::from(i16::from_le_bytes(*bytes)) / f32::from(i16::MAX))
-            .collect::<Vec<_>>(),
-        (3, 32) => data
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|bytes| f32::from_le_bytes(*bytes))
-            .filter(|sample| sample.is_finite())
-            .collect::<Vec<_>>(),
-        _ => {
-            return Err(MediaError::UnsupportedWave(format!(
-                "format {encoding}, {bits} bit"
-            )));
-        }
-    };
-    let mono = samples
-        .chunks(usize::from(channels))
-        .map(|frame| frame.iter().map(|sample| sample.abs()).sum::<f32>() / f32::from(channels))
-        .collect::<Vec<_>>();
-    Ok(bucket_samples(&mono, buckets))
-}
-
 #[must_use]
 pub fn bucket_samples(samples: &[f32], buckets: usize) -> Vec<f32> {
     if samples.is_empty() || buckets == 0 {
@@ -325,26 +239,6 @@ mod tests {
     fn buckets_use_peak_amplitude() {
         let points = bucket_samples(&[0.1, -0.8, 0.2, 0.4], 2);
         assert_eq!(points, [0.8, 0.4]);
-    }
-
-    #[test]
-    fn reads_pcm16_wave() {
-        let mut wav = b"RIFF".to_vec();
-        wav.extend_from_slice(&40_u32.to_le_bytes());
-        wav.extend_from_slice(b"WAVEfmt ");
-        wav.extend_from_slice(&16_u32.to_le_bytes());
-        wav.extend_from_slice(&1_u16.to_le_bytes());
-        wav.extend_from_slice(&1_u16.to_le_bytes());
-        wav.extend_from_slice(&8_000_u32.to_le_bytes());
-        wav.extend_from_slice(&16_000_u32.to_le_bytes());
-        wav.extend_from_slice(&2_u16.to_le_bytes());
-        wav.extend_from_slice(&16_u16.to_le_bytes());
-        wav.extend_from_slice(b"data");
-        wav.extend_from_slice(&4_u32.to_le_bytes());
-        wav.extend_from_slice(&i16::MAX.to_le_bytes());
-        wav.extend_from_slice(&0_i16.to_le_bytes());
-        let result = parse_wav(&wav, 2).unwrap();
-        assert_eq!(result, [1.0, 0.0]);
     }
 
     #[test]

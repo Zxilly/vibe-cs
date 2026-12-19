@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     REPLAY_MAX_FRAMES, ReplayBomb, ReplaySmokeKeyframe, ReplayWeaponFire, RoundReplayFrame,
-    RoundReplayPlayer, analysis::deserialize_required_nullable,
+    RoundReplayPlayer,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser};
 use std::borrow::Cow;
@@ -28,7 +28,6 @@ struct Sample<'a> {
         deserialize_with = "read_weapon_fires"
     )]
     weapon_fires: Cow<'a, [ReplayWeaponFire]>,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     bomb: Option<Cow<'a, ReplayBomb>>,
 }
 

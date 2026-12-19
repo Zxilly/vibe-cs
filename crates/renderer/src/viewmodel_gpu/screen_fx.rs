@@ -129,13 +129,11 @@ impl PovOverlayRenderer {
 /// Uniform parameters for CS2 `#48` `csgo_flashbang_overlay:6a69fccf` (`client.dll` RVA `0x11e3937`).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, Pod, Zeroable)]
-#[allow(dead_code)]
 pub(crate) struct CsgoFlashbangParams {
     /// `[g_flFlashbangAlpha, g_flFlashbangScreenshotAlpha, inv_width, inv_height]`.
     pub(crate) params: [f32; 4],
 }
 
-#[allow(dead_code)]
 impl CsgoFlashbangParams {
     #[must_use]
     pub(crate) fn new(flash_alpha: f32, screenshot_alpha: f32, width: u32, height: u32) -> Self {
@@ -150,12 +148,10 @@ impl CsgoFlashbangParams {
     }
 }
 
-/// Official CS2 `#48` `csgo_flashbang_overlay` (`6a69fccf`) GPU pass supporting both direct
-/// linear-target additive blending (`ONE + ONE`) and display-space `Rgba8Unorm` compositing.
-#[allow(dead_code)]
+/// Official CS2 `#48` `csgo_flashbang_overlay` (`6a69fccf`) GPU pass for display-space
+/// `Rgba8Unorm` compositing.
 pub(crate) struct CsgoFlashbangOverlayPass {
     bgl: wgpu::BindGroupLayout,
-    additive_pipeline: wgpu::RenderPipeline,
     srgb_composite_pipeline: wgpu::RenderPipeline,
     uniform_buf: wgpu::Buffer,
     point_clamp: wgpu::Sampler,
@@ -168,10 +164,8 @@ impl std::fmt::Debug for CsgoFlashbangOverlayPass {
     }
 }
 
-#[allow(dead_code)]
 impl CsgoFlashbangOverlayPass {
-    /// Creates both the official linear-additive (`fs_flashbang_additive`) and display-space
-    /// composite (`fs_flashbang_srgb_composite`) pipelines for `target_format`.
+    /// Creates the display-space composite (`fs_flashbang_srgb_composite`) pipeline for `target_format`.
     #[must_use]
     pub(crate) fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -218,9 +212,9 @@ impl CsgoFlashbangOverlayPass {
             bind_group_layouts: &[Some(&bgl)],
             immediate_size: 0,
         });
-        let make_pipe = |label, entry, blend| {
+        let srgb_composite_pipeline =
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
+                label: Some("csgo-flashbang-srgb-pipe"),
                 layout: Some(&layout),
                 vertex: wgpu::VertexState {
                     module: &shader,
@@ -230,11 +224,11 @@ impl CsgoFlashbangOverlayPass {
                 },
                 fragment: Some(wgpu::FragmentState {
                     module: &shader,
-                    entry_point: Some(entry),
+                    entry_point: Some("fs_flashbang_srgb_composite"),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format: target_format,
-                        blend,
+                        blend: None,
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                 }),
@@ -243,30 +237,7 @@ impl CsgoFlashbangOverlayPass {
                 multisample: wgpu::MultisampleState::default(),
                 multiview_mask: None,
                 cache: None,
-            })
-        };
-        let additive_blend = Some(wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Zero,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
-            },
-        });
-        let additive_pipeline = make_pipe(
-            "csgo-flashbang-additive-pipe",
-            "fs_flashbang_additive",
-            additive_blend,
-        );
-        let srgb_composite_pipeline = make_pipe(
-            "csgo-flashbang-srgb-pipe",
-            "fs_flashbang_srgb_composite",
-            None,
-        );
+            });
         let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("csgo-flashbang-overlay-ubo"),
             size: std::mem::size_of::<CsgoFlashbangParams>() as u64,
@@ -284,35 +255,10 @@ impl CsgoFlashbangOverlayPass {
         });
         Self {
             bgl,
-            additive_pipeline,
             srgb_composite_pipeline,
             uniform_buf,
             point_clamp,
         }
-    }
-
-    /// Encodes the verbatim CS2 linear-additive flashbang overlay (`ONE + ONE`, zero scene copy).
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn encode_additive(
-        &self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        params: &CsgoFlashbangParams,
-        flashbang_frame_view: &wgpu::TextureView,
-        target_view: &wgpu::TextureView,
-    ) {
-        self.encode_inner(
-            device,
-            queue,
-            encoder,
-            params,
-            flashbang_frame_view,
-            flashbang_frame_view,
-            target_view,
-            &self.additive_pipeline,
-            "csgo-flashbang-additive",
-        );
     }
 
     /// Encodes the flashbang overlay onto a non-sRGB-view `Rgba8Unorm` display target.
@@ -439,7 +385,7 @@ mod tests {
     }
 
     #[test]
-    fn csgo_flashbang_overlay_executes_both_paths_on_gpu() {
+    fn csgo_flashbang_overlay_executes_srgb_composite_on_gpu() {
         let Ok(gpu) = GpuContext::new(None) else {
             return;
         };
@@ -472,7 +418,6 @@ mod tests {
         let mut enc = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        pass.encode_additive(&gpu.device, &gpu.queue, &mut enc, &params, &f_v, &o_v);
         pass.encode_srgb_composite(&gpu.device, &gpu.queue, &mut enc, &params, &f_v, &s_v, &o_v);
         gpu.queue.submit([enc.finish()]);
         let _ = gpu.device.poll(wgpu::PollType::Wait {

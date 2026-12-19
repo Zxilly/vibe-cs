@@ -12,7 +12,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::Notify;
 use url::Url;
 
-use super::{SteamWebClient, UnconfiguredSteamPort, usize_limit};
+use super::{SteamWebClient, usize_limit};
 use crate::{IntegrationError, IntegrationResult};
 
 #[derive(Debug, Clone)]
@@ -63,36 +63,6 @@ impl DemoDownloadRequest {
     }
 }
 
-#[async_trait]
-pub trait DemoDownloadPort: Send + Sync {
-    async fn download_archive(&self, request: DemoDownloadRequest) -> IntegrationResult<PathBuf>;
-
-    async fn download_archive_observed(
-        &self,
-        request: DemoDownloadRequest,
-        cancellation: DownloadCancellation,
-        observer: Option<Arc<dyn DemoDownloadObserver>>,
-    ) -> IntegrationResult<PathBuf> {
-        if cancellation.is_cancelled() {
-            return Err(IntegrationError::Cancelled);
-        }
-        let path = self.download_archive(request).await?;
-        if let Some(observer) = observer {
-            let size = tokio::fs::metadata(&path)
-                .await
-                .map(|metadata| metadata.len())
-                .unwrap_or_default();
-            observer
-                .update(DemoDownloadProgress {
-                    downloaded_bytes: size,
-                    total_bytes: Some(size),
-                })
-                .await?;
-        }
-        Ok(path)
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DemoDownloadProgress {
     pub downloaded_bytes: u64,
@@ -137,14 +107,26 @@ impl DownloadCancellation {
     }
 }
 
-#[async_trait]
-impl DemoDownloadPort for SteamWebClient {
-    async fn download_archive(&self, request: DemoDownloadRequest) -> IntegrationResult<PathBuf> {
+impl SteamWebClient {
+    /// Downloads a `.dem.bz2` archive from a validated Valve replay host.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if validation, HTTP transfer, size bounds, or atomic rename fails.
+    pub async fn download_archive(
+        &self,
+        request: DemoDownloadRequest,
+    ) -> IntegrationResult<PathBuf> {
         self.download_archive_inner(request, DownloadCancellation::default(), None)
             .await
     }
 
-    async fn download_archive_observed(
+    /// Downloads a `.dem.bz2` archive while reporting progress and honoring cancellation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if cancelled or if validation, transfer, bounds, or rename fails.
+    pub async fn download_archive_observed(
         &self,
         request: DemoDownloadRequest,
         cancellation: DownloadCancellation,
@@ -153,9 +135,7 @@ impl DemoDownloadPort for SteamWebClient {
         self.download_archive_inner(request, cancellation, observer)
             .await
     }
-}
 
-impl SteamWebClient {
     async fn download_archive_inner(
         &self,
         request: DemoDownloadRequest,
@@ -289,16 +269,5 @@ impl SteamWebClient {
         }
         result?;
         Ok(request.destination)
-    }
-}
-
-#[async_trait]
-impl DemoDownloadPort for UnconfiguredSteamPort {
-    async fn download_archive(&self, request: DemoDownloadRequest) -> IntegrationResult<PathBuf> {
-        request.validate()?;
-        Err(IntegrationError::NotConfigured {
-            integration: "Steam demo download",
-            message: "no Steam download provider is configured".to_owned(),
-        })
     }
 }

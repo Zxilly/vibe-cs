@@ -7,14 +7,6 @@ pub use derive::derive_analysis_insights;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-fn deserialize_required_nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Option::<T>::deserialize(deserializer)
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
 #[serde(deny_unknown_fields)]
 #[ts(export)]
@@ -30,7 +22,6 @@ pub struct AnalysisInsights {
 #[ts(export)]
 pub struct RoundEconomyInsight {
     pub round: u32,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub freeze_end_tick: Option<u64>,
     pub team_equipment: Vec<crate::TeamEquipmentInsight>,
     pub teams: Vec<TeamPurchaseInsight>,
@@ -46,7 +37,6 @@ pub struct TeamPurchaseInsight {
     pub items: Vec<CountedItem>,
     /// Only present when every decoded purchase for this team carried an
     /// explicit non-negative price. No static price table is used.
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub spend: Option<u64>,
 }
 
@@ -71,7 +61,6 @@ pub struct PlayerUtilityInsight {
     pub flash_events: u32,
     pub players_flashed: u32,
     /// Absent when at least one decoded blind event omitted its duration.
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub flash_duration_seconds: Option<f64>,
 }
 
@@ -106,7 +95,6 @@ pub struct AnalysisInsightAvailability {
 #[ts(export)]
 pub struct InsightCapability {
     pub available: bool,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub reason: Option<String>,
 }
 

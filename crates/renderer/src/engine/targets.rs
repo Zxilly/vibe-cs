@@ -144,7 +144,7 @@ impl OffscreenTargets {
         &self,
         encoder: &'a mut wgpu::CommandEncoder,
         label: &str,
-        aperture: super::ApertureRect,
+        aperture: super::types::ApertureRect,
         sky: Option<&wgpu::TextureView>,
         clear: bool,
         load_z: bool,

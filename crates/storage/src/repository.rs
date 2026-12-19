@@ -27,18 +27,16 @@ pub use demos::{
 pub use jobs::ExportJobRecord;
 pub use lineups::{
     LineupDirectoryItem, LineupDirectoryPage, LineupDirectoryQuery, LineupMapItem, LineupMapPage,
-    LineupProjectionCoverage,
 };
 pub use match_downloads::MatchDownloadClaim;
 pub use media::{MediaAssetUpdate, MediaProxyCleanupPlan};
 pub use players::{
-    PlayerAggregateStats, PlayerComparisonProjection, PlayerDirectoryPage, PlayerDirectoryQuery,
-    PlayerDirectorySort, PlayerHeatmapKind, PlayerHeatmapProjection, PlayerHeatmapQuery,
-    PlayerMapPage, PlayerMapQuery, PlayerMatchPage, PlayerMatchQuery, PlayerProfile,
-    PlayerProjectionCoverage, PlayerSortDirection, ProjectedPlayer, ProjectedPlayerHeatPoint,
-    ProjectedPlayerMap, ProjectedPlayerMatch,
+    PlayerAggregateStats, PlayerComparisonProjection, PlayerDirectoryProjection,
+    PlayerDirectoryQuery, PlayerDirectorySort, PlayerHeatmapKind, PlayerHeatmapProjection,
+    PlayerHeatmapQuery, PlayerMapItem, PlayerMapPage, PlayerMapQuery, PlayerMatch, PlayerMatchPage,
+    PlayerMatchQuery, PlayerProjectionCoverage, PlayerSortDirection, ProjectedPlayer,
+    ProjectedPlayerHeatPoint,
 };
-pub use projects::ProjectLeaseAcquire;
 
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension};
@@ -75,8 +73,7 @@ impl Storage {
             let mut connection = open()?;
             schema::configure(&connection)?;
             schema::run(&mut connection)?;
-            // Edit leases are process-owned. No Agent turn survives an app restart, so
-            // retaining one would only leave the Project incorrectly read-only.
+            // No Agent turn survives an app restart; mark any interrupted turn failed.
             agent_sessions::recover_interrupted_turns(&mut connection)?;
             Ok::<_, StorageError>(connection)
         })

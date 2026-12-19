@@ -13,7 +13,7 @@ use vibe_cs_domain::{ReplayDeathEvent, ReplayRagdoll};
 use crate::{
     DemoError, DemoResult, ParseCancellation,
     demoparser_backend::parser_decode_error,
-    entity_replay::{exact_handle, pawn_position, unsigned, vector3},
+    entity_fields::{exact_handle, pawn_position, unsigned, vector3},
 };
 
 pub(crate) fn attach(

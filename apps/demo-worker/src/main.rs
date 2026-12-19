@@ -5,16 +5,13 @@ use std::{
 
 use serde::Serialize;
 use vibe_cs_demo::{
-    DemoEngine, DemoEngineConfig, DemoError, DemoParserBackend, ParseCancellation, extract_replay,
-    extract_round_replay, heatmap_from_events,
+    DemoEngine, DemoError, ParseCancellation, extract_replay, extract_round_replay,
     worker_protocol::{
         BUFFER_BYTES, REQUEST_BYTES, RESPONSE_BYTES, WorkerFailure, WorkerFailureCode,
         WorkerRequest, WorkerResponse, read_message, write_message,
     },
 };
-use vibe_cs_domain::{
-    HeatPoint, MatchAnalysis, ReplayArtifact, RoundReplayArtifact, TimelineEvent,
-};
+use vibe_cs_domain::{MatchAnalysis, ReplayArtifact, RoundReplayArtifact};
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -52,7 +49,6 @@ enum WorkerOutput {
     Analysis(Box<MatchAnalysis>),
     Replay(ReplayArtifact),
     ReplayRound(RoundReplayArtifact),
-    Heatmap(Vec<HeatPoint>),
 }
 
 async fn execute(request: WorkerRequest) -> Result<WorkerOutput, WorkerFailure> {
@@ -61,14 +57,10 @@ async fn execute(request: WorkerRequest) -> Result<WorkerOutput, WorkerFailure> 
             if demo_path.trim().is_empty() {
                 return Err(invalid("analyze requires a non-empty demo_path"));
             }
-            let backend = worker_backend(std::env::var("VIBE_CS_DEMO_BACKEND").ok().as_deref());
-            let analysis = DemoEngine::new(DemoEngineConfig {
-                backend,
-                ..DemoEngineConfig::default()
-            })
-            .analyze(demo_path, demo_id, ParseCancellation::default())
-            .await
-            .map_err(|error| demo_failure(&error))?;
+            let analysis = DemoEngine::default()
+                .analyze(demo_path, demo_id, ParseCancellation::default())
+                .await
+                .map_err(|error| demo_failure(&error))?;
             Ok(WorkerOutput::Analysis(Box::new(analysis)))
         }
         WorkerRequest::Replay { demo_path, request } => {
@@ -87,24 +79,7 @@ async fn execute(request: WorkerRequest) -> Result<WorkerOutput, WorkerFailure> 
                 .map_err(|error| demo_failure(&error))?;
             Ok(WorkerOutput::ReplayRound(replay))
         }
-        WorkerRequest::Heatmap { analysis } => {
-            let events = analysis_events(*analysis);
-            let heatmap = heatmap_from_events(&events).map_err(|error| demo_failure(&error))?;
-            Ok(WorkerOutput::Heatmap(heatmap))
-        }
     }
-}
-
-fn worker_backend(configured: Option<&str>) -> DemoParserBackend {
-    DemoParserBackend::from_environment_value(configured)
-}
-
-fn analysis_events(analysis: MatchAnalysis) -> Vec<TimelineEvent> {
-    analysis
-        .rounds
-        .into_iter()
-        .flat_map(|round| round.events)
-        .collect()
 }
 
 fn invalid(message: impl Into<String>) -> WorkerFailure {
@@ -151,10 +126,7 @@ mod tests {
             decode_request(&serde_json::json!({"analyze": {"demo_id": Uuid::new_v4()}})).is_err()
         );
         assert!(decode_request(&serde_json::json!({"replay": {}})).is_err());
-        assert!(
-            decode_request(&serde_json::json!({"heatmap": {"analysis": null,"unexpected": true}}))
-                .is_err()
-        );
+        assert!(decode_request(&serde_json::json!({"heatmap": {"analysis": null}})).is_err());
     }
 
     #[test]
@@ -176,76 +148,6 @@ mod tests {
                 .starts_with("demo parser resource limit exceeded")
         );
         assert!(!failure.message.starts_with("demo parser failed:"));
-    }
-
-    #[test]
-    fn isolated_worker_defaults_fast_and_allows_only_an_explicit_cooperative_override() {
-        assert_eq!(worker_backend(None), DemoParserBackend::Fast);
-        assert_eq!(
-            worker_backend(Some("cooperative")),
-            DemoParserBackend::Cooperative
-        );
-        assert_eq!(worker_backend(Some("unknown")), DemoParserBackend::Fast);
-        assert_eq!(worker_backend(Some("fast")), DemoParserBackend::Fast);
-    }
-
-    #[test]
-    fn worker_rejects_analysis_without_current_total_tick_field() {
-        let mut analysis = serde_json::to_value(MatchAnalysis {
-            demo_id: Uuid::nil(),
-            map_name: "de_mirage".to_owned(),
-            tick_rate: 64.0,
-            duration_seconds: 120.0,
-            verified_total_ticks: None,
-            timeline_events: std::collections::BTreeMap::new(),
-            teams: Vec::new(),
-            players: Vec::new(),
-            rounds: Vec::new(),
-            highlights: Vec::new(),
-        })
-        .expect("current analysis JSON");
-        analysis
-            .as_object_mut()
-            .expect("analysis is an object")
-            .remove("verified_total_ticks");
-        let request = decode_request(&serde_json::json!({ "heatmap": { "analysis": analysis } }));
-        assert!(request.is_err());
-    }
-
-    #[test]
-    fn worker_request_preserves_parser_observed_spectator_slot() {
-        let analysis = MatchAnalysis {
-            demo_id: Uuid::nil(),
-            map_name: "de_mirage".to_owned(),
-            tick_rate: 64.0,
-            duration_seconds: 120.0,
-            verified_total_ticks: None,
-            timeline_events: std::collections::BTreeMap::new(),
-            teams: Vec::new(),
-            players: vec![vibe_cs_domain::PlayerStats {
-                steam_id: "76561198000000001".to_owned(),
-                spectator_slot: Some(8),
-                name: "Player One".to_owned(),
-                team: "T".to_owned(),
-                kills: 1,
-                deaths: 0,
-                assists: 0,
-                headshots: 1,
-                damage: 100,
-                adr: 100.0,
-                kill_death_ratio: 1.0,
-                score: 2,
-            }],
-            rounds: Vec::new(),
-            highlights: Vec::new(),
-        };
-        let request = decode_request(&serde_json::json!({ "heatmap": { "analysis": analysis } }))
-            .expect("worker request with spectator slot");
-
-        let WorkerRequest::Heatmap { analysis } = request else {
-            panic!("expected heatmap request");
-        };
-        assert_eq!(analysis.players[0].spectator_slot, Some(8));
     }
 
     #[test]

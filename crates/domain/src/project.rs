@@ -17,14 +17,6 @@ use crate::{
 
 pub const MAX_PROJECT_SOURCE_DEMOS: usize = 12;
 
-fn deserialize_required_nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Option::<T>::deserialize(deserializer)
-}
-
 /// The one persisted editing authority for a video project.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
 #[serde(deny_unknown_fields)]
@@ -116,13 +108,9 @@ pub struct EditorTransition {
 #[serde(deny_unknown_fields)]
 #[ts(export)]
 pub struct TimelineClipTransitions {
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub video_in: Option<EditorTransition>,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub video_out: Option<EditorTransition>,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub audio_in: Option<EditorTransition>,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub audio_out: Option<EditorTransition>,
 }
 
@@ -132,19 +120,15 @@ pub struct TimelineClipTransitions {
 pub struct TimelineClip {
     pub id: Uuid,
     pub name: String,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub capture_intent: Option<CaptureIntent>,
     pub material: TimelineClipMaterial,
     pub placement: TimelinePlacement,
     pub transform: Transform,
     pub effects: Vec<EditorEffect>,
     pub transitions: TimelineClipTransitions,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub text: Option<TextStyle>,
     pub metadata: serde_json::Value,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub group_id: Option<Uuid>,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub link_group_id: Option<Uuid>,
     pub keyframes: Vec<EditorKeyframe>,
     pub speed_segments: Vec<EditorSpeedSegment>,
@@ -156,7 +140,6 @@ pub struct TimelineClip {
 #[ts(export)]
 pub struct CaptureIntent {
     pub demo_id: Uuid,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub highlight_id: Option<String>,
     pub player_id: String,
     pub start_tick: u64,
@@ -167,7 +150,6 @@ pub struct CaptureIntent {
     pub camera_style: HlaeCameraStyle,
     #[serde(default)]
     pub camera_keys: Vec<crate::FreeCameraKey>,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub presentation: Option<RecordingPresentation>,
 }
 
@@ -181,7 +163,6 @@ pub struct TimelinePlacement {
     pub source_out: f64,
     pub speed: f64,
     pub reverse: bool,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub frame_hold_source_time: Option<f64>,
     pub volume: f64,
     pub pan: f64,
@@ -228,7 +209,6 @@ pub struct ProjectPatch {
     pub base_revision: u64,
     pub scope: ProjectPatchScope,
     pub author: ProjectChangeAuthor,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub reverts_change_group_id: Option<Uuid>,
     pub summary: String,
     pub operations: Vec<ProjectEditOperation>,
@@ -322,23 +302,9 @@ pub struct ProjectChangeGroup {
     pub author: ProjectChangeAuthor,
     pub status: ProjectChangeGroupStatus,
     pub summary: String,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub reverts_change_group_id: Option<Uuid>,
     pub operations: Vec<ProjectEditOperation>,
     pub inverse_operations: Vec<ProjectEditOperation>,
     pub created_at: DateTime<Utc>,
     pub completed_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
-#[serde(deny_unknown_fields)]
-#[ts(export)]
-pub struct ProjectEditLease {
-    pub id: Uuid,
-    pub project_id: Uuid,
-    pub session_id: Uuid,
-    pub turn_id: Uuid,
-    pub base_revision: u64,
-    pub acquired_at: DateTime<Utc>,
-    pub heartbeat_at: DateTime<Utc>,
 }

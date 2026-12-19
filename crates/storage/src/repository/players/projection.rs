@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 use uuid::Uuid;
-use vibe_cs_domain::{DomainError, MatchAnalysis};
+use vibe_cs_domain::{DomainError, MatchAnalysis, is_canonical_review_steam64};
 
 use super::sql::{
     EXACT_PLAYER_SQL, MAXIMUM_PLAYER_ALIASES, MAXIMUM_PLAYER_MATCH_PAGE,
@@ -10,29 +10,26 @@ use super::sql::{
     MAXIMUM_PLAYER_TEAM_CHARS, PLAYER_ALIASES_SQL, PLAYER_PROJECTION_COVERAGE_SQL,
 };
 use super::types::{
-    PersistedProjectedPlayer, PlayerAggregateStats, PlayerDirectoryQuery, PlayerMapQuery,
-    PlayerMatchQuery, PlayerProjectionCoverage, ProjectedPlayer, ProjectedPlayerMap,
-    ProjectedPlayerMatch,
+    PersistedProjectedPlayer, PlayerAggregateStats, PlayerDirectoryQuery, PlayerMapItem,
+    PlayerMapQuery, PlayerMatch, PlayerMatchQuery, PlayerProjectionCoverage, ProjectedPlayer,
 };
-use crate::repository::{row_u64, sql_u64};
+use crate::repository::row_u64;
 use crate::{Result, StorageError};
 
 pub(crate) fn replace_player_match_projection(
     transaction: &Transaction<'_>,
     analysis: &MatchAnalysis,
-    analysis_updated_at: &str,
 ) -> Result<()> {
     validate_player_match_projection(analysis)?;
     let projected = analysis
         .players
         .iter()
-        .filter(|player| is_steam_id(&player.steam_id))
+        .filter(|player| is_canonical_review_steam64(&player.steam_id))
         .collect::<Vec<_>>();
     transaction.execute(
         "DELETE FROM player_match_items WHERE demo_id = ?1",
         [analysis.demo_id.to_string()],
     )?;
-    let mut projected_players = 0_u64;
     for player in projected {
         let name = bounded_text(&player.name, MAXIMUM_PLAYER_NAME_CHARS)
             .unwrap_or_else(|| player.steam_id.clone());
@@ -60,21 +57,7 @@ pub(crate) fn replace_player_match_projection(
                 player.kill_death_ratio,
             ],
         )?;
-        projected_players = projected_players.saturating_add(1);
     }
-    transaction.execute(
-        "INSERT INTO player_match_projection_state(\
-             demo_id, analysis_updated_at, projected_players\
-         ) VALUES (?1, ?2, ?3) \
-         ON CONFLICT(demo_id) DO UPDATE SET \
-             analysis_updated_at = excluded.analysis_updated_at, \
-             projected_players = excluded.projected_players",
-        params![
-            analysis.demo_id.to_string(),
-            analysis_updated_at,
-            sql_u64(projected_players)?,
-        ],
-    )?;
     Ok(())
 }
 
@@ -83,7 +66,7 @@ pub(crate) fn validate_player_match_projection(analysis: &MatchAnalysis) -> Resu
     for player in analysis
         .players
         .iter()
-        .filter(|player| is_steam_id(&player.steam_id))
+        .filter(|player| is_canonical_review_steam64(&player.steam_id))
     {
         if !identities.insert(player.steam_id.as_str()) {
             return Err(StorageError::PlayerProjection(format!(
@@ -146,7 +129,7 @@ fn validate_pagination(page: u32, page_size: u32) -> Result<()> {
 }
 
 pub(super) fn validate_steam_id(steam_id: &str) -> Result<()> {
-    if is_steam_id(steam_id) {
+    if is_canonical_review_steam64(steam_id) {
         return Ok(());
     }
     Err(DomainError::InvalidInput(
@@ -185,22 +168,18 @@ pub(super) fn validate_directory_query(query: &PlayerDirectoryQuery) -> Result<O
 pub(super) fn player_projection_coverage(
     connection: &Connection,
 ) -> Result<PlayerProjectionCoverage> {
-    let (projected_demos, total_analyses) =
-        connection.query_row(PLAYER_PROJECTION_COVERAGE_SQL, [], |row| {
-            Ok((row_u64(row, 0)?, row_u64(row, 1)?))
-        })?;
+    let total_analyses =
+        connection.query_row(PLAYER_PROJECTION_COVERAGE_SQL, [], |row| row_u64(row, 0))?;
     Ok(PlayerProjectionCoverage {
-        projected_demos,
+        projected_demos: total_analyses,
         total_analyses,
-        projection_complete: projected_demos == total_analyses,
+        projection_complete: true,
     })
 }
 
-pub(super) fn projected_player_match(
-    row: &rusqlite::Row<'_>,
-) -> rusqlite::Result<ProjectedPlayerMatch> {
+pub(super) fn projected_player_match(row: &rusqlite::Row<'_>) -> rusqlite::Result<PlayerMatch> {
     let demo_id = row.get::<_, String>(0)?;
-    Ok(ProjectedPlayerMatch {
+    Ok(PlayerMatch {
         demo_id: parse_uuid(&demo_id, 0)?,
         demo_name: row.get(1)?,
         map_name: row.get(2)?,
@@ -217,10 +196,8 @@ pub(super) fn projected_player_match(
     })
 }
 
-pub(super) fn projected_player_map(
-    row: &rusqlite::Row<'_>,
-) -> rusqlite::Result<ProjectedPlayerMap> {
-    Ok(ProjectedPlayerMap {
+pub(super) fn projected_player_map(row: &rusqlite::Row<'_>) -> rusqlite::Result<PlayerMapItem> {
+    Ok(PlayerMapItem {
         map_name: row.get(0)?,
         stats: PlayerAggregateStats {
             matches: row_u32(row, 1)?,
@@ -329,18 +306,4 @@ pub(super) fn bounded_text(value: &str, maximum_chars: usize) -> Option<String> 
         && value.chars().count() <= maximum_chars
         && !value.contains(['\r', '\n', '\0']))
     .then(|| value.to_owned())
-}
-
-fn is_steam_id(value: &str) -> bool {
-    if value.len() != 17 || !value.bytes().all(|byte| byte.is_ascii_digit()) {
-        return false;
-    }
-    let Ok(steam_id) = value.parse::<u64>() else {
-        return false;
-    };
-    let universe = (steam_id >> 56) & 0xff;
-    let account_type = (steam_id >> 52) & 0x0f;
-    let instance = (steam_id >> 32) & 0x000f_ffff;
-    let account_id = steam_id & u64::from(u32::MAX);
-    universe == 1 && account_type == 1 && instance == 1 && account_id != 0
 }

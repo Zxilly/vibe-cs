@@ -35,7 +35,7 @@ pub struct DemoTimelineEvents {
     pub players: BTreeMap<String, PlayerTimelineEvents>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct MatchAnalysis {
     pub demo_id: Uuid,
     pub map_name: String,
@@ -48,75 +48,6 @@ pub struct MatchAnalysis {
     pub rounds: Vec<RoundSummary>,
     pub highlights: Vec<Highlight>,
     pub timeline_events: BTreeMap<String, PlayerTimelineEvents>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct MatchAnalysisInput {
-    demo_id: Uuid,
-    map_name: String,
-    tick_rate: f64,
-    duration_seconds: f64,
-    verified_total_ticks: RequiredNullable<u32>,
-    teams: Vec<crate::TeamSummary>,
-    players: Vec<crate::PlayerStats>,
-    rounds: Vec<RoundSummary>,
-    highlights: Vec<Highlight>,
-    timeline_events: BTreeMap<String, PlayerTimelineEvents>,
-    insights: crate::AnalysisInsights,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum RequiredNullable<T> {
-    Value(T),
-    Null(()),
-}
-
-impl<T> RequiredNullable<T> {
-    fn into_option(self) -> Option<T> {
-        match self {
-            Self::Value(value) => Some(value),
-            Self::Null(()) => None,
-        }
-    }
-}
-
-pub(crate) fn deserialize_required_nullable<'de, D, T>(
-    deserializer: D,
-) -> Result<Option<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Option::<T>::deserialize(deserializer)
-}
-
-impl<'de> Deserialize<'de> for MatchAnalysis {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let input = MatchAnalysisInput::deserialize(deserializer)?;
-        let analysis = Self {
-            demo_id: input.demo_id,
-            map_name: input.map_name,
-            tick_rate: input.tick_rate,
-            duration_seconds: input.duration_seconds,
-            verified_total_ticks: input.verified_total_ticks.into_option(),
-            teams: input.teams,
-            players: input.players,
-            rounds: input.rounds,
-            highlights: input.highlights,
-            timeline_events: input.timeline_events,
-        };
-        if input.insights != analysis.derived_insights() {
-            return Err(serde::de::Error::custom(
-                "analysis insights do not match their event-derived current value",
-            ));
-        }
-        Ok(analysis)
-    }
 }
 
 /// One analyzed match.
@@ -185,15 +116,11 @@ pub struct TimelineEvent {
     pub tick: u64,
     pub seconds: f64,
     pub kind: EventKind,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub actor: Option<String>,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub target: Option<String>,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub weapon: Option<String>,
     pub headshot: bool,
     pub penetrated: bool,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub position: Option<[f64; 3]>,
     pub detail: serde_json::Value,
 }
@@ -253,7 +180,6 @@ pub struct HeatPoint {
     /// Stable evidence identity within a demo analysis.
     pub id: String,
     /// Authoritative analysis round when the point came from a round-scoped API.
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub round: Option<u32>,
     /// Exact source tick for event and movement evidence.
     pub tick: u64,
@@ -262,12 +188,9 @@ pub struct HeatPoint {
     pub weight: f64,
     pub floor: i32,
     pub kind: String,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub player_id: Option<String>,
     /// T/CT side at the evidence tick. This is deliberately not a stable
     /// organization identity across side swaps.
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub side: Option<String>,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub event_kind: Option<String>,
 }

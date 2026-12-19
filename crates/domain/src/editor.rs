@@ -14,14 +14,6 @@ pub const MAX_EDITOR_PROJECT_DURATION_SECONDS: f64 = 86_400.0;
 pub const MIN_EDITOR_CLIP_SPEED: f64 = 0.0625;
 pub const MAX_EDITOR_CLIP_SPEED: f64 = 16.0;
 
-fn deserialize_required_nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Option::<T>::deserialize(deserializer)
-}
-
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
@@ -123,11 +115,9 @@ pub struct EditorEffect {
 pub struct TextStyle {
     pub content: String,
     pub font_family: String,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub font_asset_id: Option<Uuid>,
     pub font_size: f64,
     pub color: String,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub background: Option<String>,
     pub align: String,
 }

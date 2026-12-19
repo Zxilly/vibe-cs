@@ -11,7 +11,7 @@ use crate::{
     REPLAY_MAX_WEAPON_FIRES_PER_FRAME, ReplayBomb, ReplayEyeSample, ReplayFrame, ReplayInputState,
     ReplayInventory, ReplayKickSample, ReplayMotion, ReplayPaint, ReplayPlayer, ReplayPose,
     ReplayPoseSample, ReplayProjectile, ReplayProjectilePhase, ReplaySide, ReplaySmokeKeyframe,
-    ReplayView, ReplayWeaponFire, analysis::deserialize_required_nullable,
+    ReplayView, ReplayWeaponFire,
 };
 
 mod motion;
@@ -46,7 +46,6 @@ struct Sample<'a> {
         deserialize_with = "read_weapon_fires"
     )]
     weapon_fires: Cow<'a, [ReplayWeaponFire]>,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     bomb: Option<Cow<'a, ReplayBomb>>,
 }
 
@@ -67,16 +66,11 @@ struct Player<'a> {
     alive: bool,
     #[serde(borrow)]
     weapon: Cow<'a, str>,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     input: Option<ReplayInputState>,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     side: Option<ReplaySide>,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     character: Option<u16>,
     duck: f32,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     weapon_item: Option<u16>,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     weapon_paint: Option<ReplayPaint>,
     #[serde(default, skip_serializing_if = "Option::is_none", with = "motion")]
     motion: Option<ReplayMotion>,
@@ -107,7 +101,7 @@ struct Player<'a> {
 struct Projectile<'a> {
     #[serde(borrow)]
     id: Cow<'a, str>,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
+    #[serde(borrow)]
     owner_id: Option<Cow<'a, str>>,
     #[serde(borrow)]
     kind: Cow<'a, str>,
@@ -116,7 +110,6 @@ struct Projectile<'a> {
     end_tick: u64,
     position: [f64; 3],
     active: bool,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     radius: Option<f64>,
     masks_vision: bool,
     #[serde(deserialize_with = "read_flames")]

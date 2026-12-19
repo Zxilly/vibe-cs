@@ -1,9 +1,7 @@
 use chrono::Utc;
-use rusqlite::params;
 use uuid::Uuid;
 use vibe_cs_domain::{
-    DomainError, ProjectChangeAuthor, ProjectEditLease, ProjectEditOperation, ProjectPatch,
-    ProjectPatchScope,
+    DomainError, ProjectChangeAuthor, ProjectEditOperation, ProjectPatch, ProjectPatchScope,
 };
 
 use super::project;
@@ -100,7 +98,6 @@ async fn delete_project_removes_project_and_owned_records_including_reverted_cha
     storage
         .put_recording_job(vibe_cs_domain::RecordingJob {
             id: recording_id,
-            retry_of: None,
             status: vibe_cs_domain::JobStatus::Completed,
             items: Vec::new(),
             current_index: 0,
@@ -178,58 +175,6 @@ async fn delete_project_returns_false_for_unknown_project() {
 }
 
 #[tokio::test]
-async fn delete_project_rejects_active_edit_lease_and_allows_stale_lease() {
-    let storage = Storage::open_in_memory().await.expect("storage");
-    let created = storage.create_project(project()).await.expect("create");
-    storage
-        .acquire_project_edit_lease(ProjectEditLease {
-            id: Uuid::from_u128(160),
-            project_id: created.id,
-            session_id: Uuid::from_u128(161),
-            turn_id: Uuid::from_u128(162),
-            base_revision: created.revision,
-            acquired_at: Utc::now(),
-            heartbeat_at: Utc::now(),
-        })
-        .await
-        .expect("acquire lease");
-
-    let blocked = storage.delete_project(created.id).await;
-    assert!(matches!(
-        blocked,
-        Err(StorageError::Domain(DomainError::Conflict(_)))
-    ));
-    assert!(
-        storage
-            .get_project(created.id)
-            .await
-            .expect("read")
-            .is_some()
-    );
-
-    storage
-        .run(move |connection| {
-            connection.execute(
-                "UPDATE project_edit_leases SET heartbeat_at = ?2 WHERE project_id = ?1",
-                params![
-                    created.id.to_string(),
-                    (Utc::now() - chrono::Duration::minutes(1)).to_rfc3339(),
-                ],
-            )?;
-            Ok(())
-        })
-        .await
-        .expect("age lease");
-
-    assert!(
-        storage
-            .delete_project(created.id)
-            .await
-            .expect("delete after stale lease")
-    );
-}
-
-#[tokio::test]
 async fn delete_project_rejects_active_export_and_recording_jobs() {
     let storage = Storage::open_in_memory().await.expect("storage");
     let created = storage.create_project(project()).await.expect("create");
@@ -269,7 +214,6 @@ async fn delete_project_rejects_active_export_and_recording_jobs() {
     let recording_id = Uuid::from_u128(171);
     let recording_job = |status| vibe_cs_domain::RecordingJob {
         id: recording_id,
-        retry_of: None,
         status,
         items: Vec::new(),
         current_index: 0,

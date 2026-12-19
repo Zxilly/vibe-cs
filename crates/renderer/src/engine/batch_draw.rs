@@ -14,23 +14,7 @@ use crate::{
 
 use super::render_pass::BatchFilter;
 
-/// Returns whether a batch belongs to CS2's standalone `#14` static world overlay layer
-/// (`csgo_static_overlay:36f91c8e`: `overlay = true`, `NoZPrepass = true`).
-#[inline]
-#[allow(dead_code)]
-pub(crate) fn is_static_world_overlay_batch(batch: &GpuBatch) -> bool {
-    batch.overlay && is_opaque_or_cutout_bucket(batch.material.bucket)
-}
-
-/// Returns `true` when `batches` contains at least one `#14` static world overlay batch.
-#[must_use]
-#[allow(dead_code)]
-pub(crate) fn has_static_world_overlays(batches: &[GpuBatch]) -> bool {
-    batches.iter().any(is_static_world_overlay_batch)
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
 enum OverlayMode {
     /// Existing combined behavior (used by `draw_extended_batch_list`).
     IncludeAll,
@@ -66,7 +50,7 @@ pub(super) fn draw_extended_batch_list<'a>(
 
 /// Draws `#13` opaque/cutout world geometry while excluding `#14` static world overlays so they
 /// can be submitted in their own standalone pass via [`draw_static_world_overlays`].
-#[allow(clippy::too_many_arguments, dead_code)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_opaque_without_overlays<'a>(
     pass: &mut wgpu::RenderPass<'a>,
     pipelines: &'a MapFullSampledPipelines,
@@ -97,7 +81,7 @@ pub(crate) fn draw_opaque_without_overlays<'a>(
 
 /// Draws CS2's standalone `#14` static world overlay layer (`csgo_static_overlay:36f91c8e`,
 /// `client.dll` RVAs `0x11ded91` / `0x11f28d3`) using dedicated overlay pipelines.
-#[allow(clippy::too_many_arguments, dead_code)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_static_world_overlays<'a>(
     pass: &mut wgpu::RenderPass<'a>,
     pipelines: &'a MapFullSampledPipelines,

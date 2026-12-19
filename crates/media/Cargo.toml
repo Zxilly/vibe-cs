@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 vibe-cs-domain = { path = "../domain" }
+vibe-cs-platform-windows = { path = "../platform-windows" }
 ez-ffmpeg.workspace = true
 ffmpeg-next.workspace = true
 png.workspace = true

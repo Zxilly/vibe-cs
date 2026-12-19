@@ -5,19 +5,17 @@ mod helpers;
 #[cfg(test)]
 mod tests;
 
-use chrono::{Duration, Utc};
+use chrono::Utc;
 use rusqlite::{TransactionBehavior, params};
 use uuid::Uuid;
 use vibe_cs_domain::{
-    AgentSession, AgentSessionEntry, AgentSessionEntryDraft, AgentSessionExport, AgentSessionPage,
-    AgentSessionQuery, AgentSessionRetention, AgentSessionStorageStats, AgentSessionSummary,
-    AgentTurnStatus, AgentTurnUpdate, AgentWorkspaceSettings, DomainError, normalize_session_title,
+    AgentSession, AgentSessionEntry, AgentSessionEntryDraft, AgentSessionPage, AgentSessionQuery,
+    AgentSessionSummary, AgentTurnStatus, AgentTurnUpdate, DomainError, normalize_session_title,
 };
 
 pub(super) use self::helpers::recover_interrupted_turns;
 use self::helpers::{
-    AGENT_SETTINGS_KEY, append_entry, like_pattern, parse_uuid, read_agent_settings, read_session,
-    release_turn_lease, session_exists, touch_session, unsigned,
+    append_entry, like_pattern, parse_uuid, read_session, session_exists, touch_session,
 };
 use super::{Storage, decode, encode, parse_repository_datetime};
 use crate::{Result, StorageError};
@@ -246,8 +244,6 @@ impl Storage {
             let transaction =
                 connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             if !session_exists(&transaction, session_id)? {
-                release_turn_lease(&transaction, session_id, request_id)?;
-                transaction.commit()?;
                 return Ok(None);
             }
             let mut statement = transaction.prepare(
@@ -311,118 +307,9 @@ impl Storage {
                     encode(&next)?,
                 ],
             )?;
-            release_turn_lease(&transaction, session_id, request_id)?;
             touch_session(&transaction, session_id)?;
             transaction.commit()?;
             Ok(Some(next))
-        })
-        .await
-    }
-
-    pub async fn release_agent_turn_lease(&self, session_id: Uuid, request_id: Uuid) -> Result<()> {
-        self.run(move |connection| release_turn_lease(connection, session_id, request_id))
-            .await
-    }
-
-    pub async fn get_agent_workspace_settings(&self) -> Result<AgentWorkspaceSettings> {
-        self.run(|connection| read_agent_settings(connection)).await
-    }
-
-    pub async fn set_agent_workspace_settings(
-        &self,
-        settings: AgentWorkspaceSettings,
-    ) -> Result<AgentWorkspaceSettings> {
-        settings.validate()?;
-        self.run(move |connection| {
-            connection.execute(
-                "INSERT INTO app_config(key, document_json, updated_at) VALUES (?1, ?2, ?3) ON CONFLICT(key) DO UPDATE SET document_json = excluded.document_json, updated_at = excluded.updated_at",
-                params![AGENT_SETTINGS_KEY, encode(&settings)?, Utc::now().to_rfc3339()],
-            )?;
-            Ok(settings)
-        })
-        .await
-    }
-
-    pub async fn apply_agent_session_retention(&self) -> Result<u64> {
-        let settings = self.get_agent_workspace_settings().await?;
-        self.run(move |connection| match settings.session_retention {
-            AgentSessionRetention::All => Ok(0),
-            AgentSessionRetention::None => {
-                Ok(u64::try_from(connection.execute("DELETE FROM agent_sessions", [])?)
-                    .unwrap_or_default())
-            }
-            AgentSessionRetention::RecentCount { count } => {
-                let removed = connection.execute(
-                    "DELETE FROM agent_sessions WHERE id NOT IN (SELECT id FROM agent_sessions ORDER BY updated_at DESC, id LIMIT ?1)",
-                    [i64::from(count)],
-                )?;
-                Ok(u64::try_from(removed).unwrap_or_default())
-            }
-            AgentSessionRetention::MaxAgeDays { days } => {
-                let cutoff = Utc::now() - Duration::days(i64::from(days));
-                let removed = connection.execute(
-                    "DELETE FROM agent_sessions WHERE updated_at < ?1",
-                    [cutoff.to_rfc3339()],
-                )?;
-                Ok(u64::try_from(removed).unwrap_or_default())
-            }
-        })
-        .await
-    }
-
-    pub async fn agent_session_storage_stats(&self) -> Result<AgentSessionStorageStats> {
-        self.run(|connection| {
-            let (session_count, title_bytes, oldest, newest) = connection.query_row(
-                "SELECT COUNT(*), COALESCE(SUM(LENGTH(CAST(title AS BLOB))), 0), MIN(updated_at), MAX(updated_at) FROM agent_sessions",
-                [],
-                |row| Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, Option<String>>(2)?,
-                    row.get::<_, Option<String>>(3)?,
-                )),
-            )?;
-            let (entry_count, entry_bytes) = connection.query_row(
-                "SELECT COUNT(*), COALESCE(SUM(LENGTH(CAST(document_json AS BLOB))), 0) FROM agent_session_entries",
-                [],
-                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
-            )?;
-            Ok(AgentSessionStorageStats {
-                session_count: unsigned(session_count),
-                entry_count: unsigned(entry_count),
-                conversation_bytes: unsigned(title_bytes).saturating_add(unsigned(entry_bytes)),
-                oldest_session_at: oldest
-                    .as_deref()
-                    .map(parse_repository_datetime)
-                    .transpose()?,
-                newest_session_at: newest
-                    .as_deref()
-                    .map(parse_repository_datetime)
-                    .transpose()?,
-            })
-        })
-        .await
-    }
-
-    pub async fn export_agent_sessions(&self) -> Result<AgentSessionExport> {
-        self.run(|connection| {
-            let mut statement =
-                connection.prepare("SELECT id FROM agent_sessions ORDER BY updated_at DESC, id")?;
-            let ids = statement
-                .query_map([], |row| parse_uuid(&row.get::<_, String>(0)?))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            let sessions = ids
-                .into_iter()
-                .map(|id| read_session(connection, id))
-                .collect::<Result<Vec<_>>>()?
-                .into_iter()
-                .flatten()
-                .collect();
-            Ok(AgentSessionExport {
-                exported_at: Utc::now(),
-                settings: read_agent_settings(connection)?,
-                sessions,
-            })
         })
         .await
     }

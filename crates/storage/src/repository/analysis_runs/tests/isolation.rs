@@ -24,10 +24,6 @@ async fn result_availability_is_bound_to_the_exact_producer_attempt() {
         .await
         .unwrap();
     storage
-        .mark_analysis_input_revalidation_started(first_id)
-        .await
-        .unwrap();
-    storage
         .mark_analysis_projection_started(first_id)
         .await
         .unwrap();
@@ -79,10 +75,6 @@ async fn result_availability_is_bound_to_the_exact_producer_attempt() {
         .unwrap();
     storage
         .mark_analysis_parser_started(second_id)
-        .await
-        .unwrap();
-    storage
-        .mark_analysis_input_revalidation_started(second_id)
         .await
         .unwrap();
     storage
@@ -145,10 +137,6 @@ async fn changed_input_cannot_publish_an_analysis_projection() {
         .await
         .unwrap();
     storage.mark_analysis_parser_started(run_id).await.unwrap();
-    storage
-        .mark_analysis_input_revalidation_started(run_id)
-        .await
-        .unwrap();
     storage
         .mark_analysis_projection_started(run_id)
         .await
@@ -280,10 +268,6 @@ async fn completion_cannot_overwrite_an_external_demo_lifecycle_change() {
             .unwrap();
         storage.mark_analysis_parser_started(run_id).await.unwrap();
         storage
-            .mark_analysis_input_revalidation_started(run_id)
-            .await
-            .unwrap();
-        storage
             .mark_analysis_projection_started(run_id)
             .await
             .unwrap();
@@ -319,10 +303,6 @@ async fn unreadable_stored_analysis_allows_reanalysis_and_overwrites_document() 
         .unwrap();
     storage
         .mark_analysis_parser_started(first_run_id)
-        .await
-        .unwrap();
-    storage
-        .mark_analysis_input_revalidation_started(first_run_id)
         .await
         .unwrap();
     storage
@@ -367,10 +347,6 @@ async fn unreadable_stored_analysis_allows_reanalysis_and_overwrites_document() 
         .unwrap();
     storage
         .mark_analysis_parser_started(second_run_id)
-        .await
-        .unwrap();
-    storage
-        .mark_analysis_input_revalidation_started(second_run_id)
         .await
         .unwrap();
     storage

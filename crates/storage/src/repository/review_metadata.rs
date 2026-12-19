@@ -4,7 +4,7 @@ mod queries;
 mod tests;
 
 use chrono::Utc;
-use rusqlite::{TransactionBehavior, params};
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use uuid::Uuid;
 use vibe_cs_domain::{
     DomainError, PlayerReviewMetadata, ReviewMetadataUpdate, ReviewTag, ReviewTagCreate,
@@ -12,20 +12,53 @@ use vibe_cs_domain::{
 };
 
 use self::queries::{
-    current_player_exists, current_round_source, player_projection_complete,
-    read_current_round_metadata, read_player_metadata, read_round_metadata, replace_player_tags,
-    replace_round_tags, validate_player_review_id, validate_round_number, validate_tag_ids,
+    current_player_exists, current_round_source, read_current_round_metadata, read_player_metadata,
+    read_round_metadata, replace_player_tags, replace_round_tags, validate_player_review_id,
+    validate_round_number, validate_tag_ids,
 };
-use super::Storage;
+use crate::repository::{Storage, parse_repository_datetime, read_demo_tag};
 use crate::{Result, StorageError};
 
 impl Storage {
     pub async fn create_review_tag(&self, input: ReviewTagCreate) -> Result<ReviewTag> {
-        self.create_demo_tag(input).await
+        let input = input.normalize()?;
+        self.run(move |connection| {
+            let now = Utc::now();
+            let tag = ReviewTag {
+                id: Uuid::new_v4(),
+                name: input.name,
+                color: input.color,
+                created_at: now,
+                updated_at: now,
+            };
+            connection.execute(
+                "INSERT INTO review_tags(id, name, name_key, color, created_at, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    tag.id.to_string(),
+                    tag.name,
+                    tag.name.to_lowercase(),
+                    tag.color,
+                    tag.created_at.to_rfc3339(),
+                    tag.updated_at.to_rfc3339(),
+                ],
+            )?;
+            Ok(tag)
+        })
+        .await
     }
 
     pub async fn list_review_tags(&self) -> Result<Vec<ReviewTag>> {
-        self.list_demo_tags().await
+        self.run(move |connection| {
+            let mut statement = connection.prepare(
+                "SELECT id, name, color, created_at, updated_at FROM review_tags \
+                 ORDER BY name_key ASC, name ASC, id ASC",
+            )?;
+            let rows = statement.query_map([], read_demo_tag)?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(Into::into)
+        })
+        .await
     }
 
     pub async fn update_review_tag(
@@ -33,11 +66,45 @@ impl Storage {
         id: Uuid,
         input: ReviewTagCreate,
     ) -> Result<Option<ReviewTag>> {
-        self.update_demo_tag(id, input).await
+        let input = input.normalize()?;
+        self.run(move |connection| {
+            let Some(created_at) = connection
+                .query_row(
+                    "SELECT created_at FROM review_tags WHERE id = ?1",
+                    [id.to_string()],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+            else {
+                return Ok(None);
+            };
+            let updated_at = Utc::now();
+            connection.execute(
+                "UPDATE review_tags SET name = ?2, name_key = ?3, color = ?4, updated_at = ?5 WHERE id = ?1",
+                params![
+                    id.to_string(),
+                    input.name,
+                    input.name.to_lowercase(),
+                    input.color,
+                    updated_at.to_rfc3339(),
+                ],
+            )?;
+            Ok(Some(ReviewTag {
+                id,
+                name: input.name,
+                color: input.color,
+                created_at: parse_repository_datetime(&created_at)?,
+                updated_at,
+            }))
+        })
+        .await
     }
 
     pub async fn delete_review_tag(&self, id: Uuid) -> Result<bool> {
-        self.delete_demo_tag(id).await
+        self.run(move |connection| {
+            Ok(connection.execute("DELETE FROM review_tags WHERE id = ?1", [id.to_string()])? > 0)
+        })
+        .await
     }
 
     pub async fn get_player_review_metadata(
@@ -60,13 +127,6 @@ impl Storage {
             let transaction =
                 connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             if !current_player_exists(&transaction, &steam_id)? {
-                if !player_projection_complete(&transaction)? {
-                    return Err(DomainError::DependencyUnavailable(
-                        "Player review metadata requires a complete current Player projection"
-                            .to_owned(),
-                    )
-                    .into());
-                }
                 transaction.commit()?;
                 return Ok(None);
             }

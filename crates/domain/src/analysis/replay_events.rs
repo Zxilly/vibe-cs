@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::{ReplayBomb, ReplayPlayer, ReplayProjectile, deserialize_required_nullable};
+use super::{ReplayBomb, ReplayPlayer, ReplayProjectile};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
 #[serde(deny_unknown_fields)]
@@ -12,7 +12,6 @@ pub struct ReplayFrame {
     pub projectiles: Vec<ReplayProjectile>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub weapon_fires: Vec<ReplayWeaponFire>,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub bomb: Option<ReplayBomb>,
 }
 

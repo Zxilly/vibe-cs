@@ -190,7 +190,10 @@ fn paths_match_for_native_output(left: &Path, right: &Path) -> bool {
 
 fn ensure_new_native_mp4_path(path: &Path) -> PlatformResult<()> {
     match fs::symlink_metadata(path) {
-        Ok(_) => Err(PlatformError::RecoveryPending),
+        Ok(_) => Err(PlatformError::InvalidInput(format!(
+            "native MP4 destination already exists: {}",
+            path.display()
+        ))),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(crate::io_error(
             "checking native MP4 destination",

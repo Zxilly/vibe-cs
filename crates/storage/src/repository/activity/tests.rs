@@ -1,5 +1,4 @@
 mod plans;
-mod retryability;
 
 use super::*;
 use crate::ExportJobRecord;
@@ -44,10 +43,6 @@ pub(super) async fn complete_analysis(storage: &Storage, demo_id: uuid::Uuid) ->
         .await
         .unwrap();
     storage.mark_analysis_parser_started(run_id).await.unwrap();
-    storage
-        .mark_analysis_input_revalidation_started(run_id)
-        .await
-        .unwrap();
     storage
         .mark_analysis_projection_started(run_id)
         .await
@@ -124,7 +119,6 @@ async fn project_activity_filter_scopes_rows_counts_and_summary_before_paging() 
     storage
         .put_recording_job(vibe_cs_domain::RecordingJob {
             id: recording_id,
-            retry_of: None,
             status: vibe_cs_domain::JobStatus::Running,
             items: vec![],
             current_index: 0,
@@ -246,7 +240,6 @@ async fn activity_search_accepts_each_copyable_exact_activity_id() {
     storage
         .put_recording_job(vibe_cs_domain::RecordingJob {
             id: recording_id,
-            retry_of: None,
             status: vibe_cs_domain::JobStatus::Running,
             items: vec![],
             current_index: 0,
@@ -261,7 +254,7 @@ async fn activity_search_accepts_each_copyable_exact_activity_id() {
         .expect("put recording activity");
     storage
         .put_export_job(ExportJobRecord {
-            kind: "editor".to_owned(),
+            kind: "project".to_owned(),
             job: vibe_cs_domain::ExportJob {
                 id: export_id,
                 project_id: export_project_id,
@@ -396,7 +389,7 @@ async fn exact_activity_read_resolves_only_the_requested_kind_and_job_id() {
     let export_project_id = create_export_project(&storage).await;
     storage
         .put_export_job(ExportJobRecord {
-            kind: "editor".to_owned(),
+            kind: "project".to_owned(),
             job: vibe_cs_domain::ExportJob {
                 id: export_id,
                 project_id: export_project_id,

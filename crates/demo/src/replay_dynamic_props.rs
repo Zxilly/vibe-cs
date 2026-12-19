@@ -62,7 +62,7 @@ fn origin(event: &GameEvent) -> Option<[f32; 3]> {
         Variant::F32(value) => Some(f64::from(*value)),
         _ => None,
     };
-    let origin = crate::entity_replay::reconstruct_cell_position(
+    let origin = crate::entity_fields::reconstruct_cell_position(
         [cell("m_cellX")?, cell("m_cellY")?, cell("m_cellZ")?],
         [offset("m_vecX")?, offset("m_vecY")?, offset("m_vecZ")?],
     )?;

@@ -1,10 +1,8 @@
 use serde::{Deserialize, Serialize};
-use ts_rs::TS;
 
 /// Bounded settings for deterministic, local music analysis.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, TS)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-#[ts(export)]
 pub struct AudioAnalysisOptions {
     /// Analysis sample rate. Inputs above this rate are downsampled in-process.
     pub sample_rate: u32,
@@ -29,8 +27,7 @@ impl Default for AudioAnalysisOptions {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AudioBeat {
     pub index: usize,
     pub time_seconds: f64,
@@ -40,23 +37,20 @@ pub struct AudioBeat {
     pub phrase_position: u8,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AudioOnset {
     pub time_seconds: f64,
     pub strength: f32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AudioEnergyPoint {
     pub time_seconds: f64,
     pub rms: f32,
     pub peak: f32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AudioSection {
     pub start_seconds: f64,
     pub end_seconds: f64,
@@ -67,8 +61,7 @@ pub struct AudioSection {
 }
 
 /// One fixed frequency interval used by the bounded, log-power spectral map.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AudioSpectralBand {
     pub label: String,
     pub lower_hz: f32,
@@ -78,8 +71,7 @@ pub struct AudioSpectralBand {
 /// A compact time slice of spectral evidence. `band_levels_db` follows the
 /// order of [`AudioSpectralMap::bands`] and is relative to the loudest band in
 /// the analyzed track.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AudioSpectralPoint {
     pub time_seconds: f64,
     pub band_levels_db: Vec<f32>,
@@ -90,16 +82,14 @@ pub struct AudioSpectralPoint {
 
 /// A token-bounded numerical spectrogram for tools and product visualizations.
 /// This is evidence, not a semantic music classification.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AudioSpectralMap {
     pub floor_db: f32,
     pub bands: Vec<AudioSpectralBand>,
     pub points: Vec<AudioSpectralPoint>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AudioTimeRange {
     pub start_seconds: f64,
     pub end_seconds: f64,
@@ -107,8 +97,7 @@ pub struct AudioTimeRange {
 
 /// A ranked musical boundary that is safe for the Agent to consider. The
 /// editor still decides whether a visual cut belongs there.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AudioCutPoint {
     pub time_seconds: f64,
     /// `section_boundary`, `strong_onset`, or `phrase_boundary`.
@@ -117,8 +106,7 @@ pub struct AudioCutPoint {
 }
 
 /// Bounded, editing-oriented diagnostics derived from real decoded samples.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AudioRhythmDiagnostics {
     pub onset_rate_per_second: f32,
     pub strong_onset_rate_per_second: f32,
@@ -128,8 +116,7 @@ pub struct AudioRhythmDiagnostics {
     pub recommended_cut_points: Vec<AudioCutPoint>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AudioAnalysis {
     pub duration_seconds: f64,
     pub analysis_sample_rate: u32,
@@ -145,27 +132,22 @@ pub struct AudioAnalysis {
     pub limitations: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-#[ts(export)]
 pub struct BeatAlignmentClip {
     pub clip_id: String,
     pub source_duration_seconds: f64,
     #[serde(default)]
-    #[ts(optional)]
     pub minimum_duration_seconds: Option<f64>,
     #[serde(default)]
-    #[ts(optional)]
     pub maximum_duration_seconds: Option<f64>,
     /// Optional preferred beat span. When absent, source duration wins.
     #[serde(default)]
-    #[ts(optional)]
     pub preferred_beats: Option<u16>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, TS)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-#[ts(export)]
 pub struct BeatAlignmentOptions {
     pub timeline_start_seconds: f64,
     pub maximum_duration_change_ratio: f64,
@@ -184,17 +166,15 @@ impl Default for BeatAlignmentOptions {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-#[ts(export)]
 pub struct BeatAlignmentRequest {
     pub beats: Vec<AudioBeat>,
     pub clips: Vec<BeatAlignmentClip>,
     pub options: BeatAlignmentOptions,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct BeatAlignedClip {
     pub clip_id: String,
     pub timeline_start_seconds: f64,
@@ -207,8 +187,7 @@ pub struct BeatAlignedClip {
     pub rationale: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct BeatAlignmentDraft {
     /// This is an advisory plan only. Applying it requires a separate editor action.
     pub advisory_only: bool,

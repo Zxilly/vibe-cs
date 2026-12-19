@@ -3,18 +3,16 @@ mod download;
 #[cfg(test)]
 mod tests;
 
-use async_trait::async_trait;
 use serde::Deserialize;
 use url::Url;
 
 pub use self::{
     decompression::{
-        DemoDecompressionLimits, decompress_bz2_archive, decompress_bz2_archive_cancellable,
+        DemoDecompressionLimits, decompress_bz2_archive_cancellable,
         decompress_bz2_archive_with_limits,
     },
     download::{
-        DemoDownloadObserver, DemoDownloadPort, DemoDownloadProgress, DemoDownloadRequest,
-        DownloadCancellation,
+        DemoDownloadObserver, DemoDownloadProgress, DemoDownloadRequest, DownloadCancellation,
     },
 };
 use crate::{IntegrationError, IntegrationResult, SecretString};
@@ -185,14 +183,6 @@ pub fn decode_match_sharing_code(value: &str) -> IntegrationResult<SteamMatchRef
     })
 }
 
-#[async_trait]
-pub trait SteamMatchHistoryPort: Send + Sync {
-    async fn history(
-        &self,
-        request: MatchHistoryRequest,
-    ) -> IntegrationResult<Vec<SteamMatchReference>>;
-}
-
 #[derive(Debug, Clone)]
 pub struct SteamWebClient {
     http: reqwest::Client,
@@ -230,9 +220,13 @@ struct NextCodeResult {
     nextcode: Option<String>,
 }
 
-#[async_trait]
-impl SteamMatchHistoryPort for SteamWebClient {
-    async fn history(
+impl SteamWebClient {
+    /// Walks Valve's `GetNextMatchSharingCode` chain up to `request.maximum_results`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the request or API key is invalid or the HTTP call fails.
+    pub async fn history(
         &self,
         request: MatchHistoryRequest,
     ) -> IntegrationResult<Vec<SteamMatchReference>> {
@@ -288,23 +282,6 @@ impl SteamMatchHistoryPort for SteamWebClient {
             }
         }
         Ok(matches)
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default)]
-pub struct UnconfiguredSteamPort;
-
-#[async_trait]
-impl SteamMatchHistoryPort for UnconfiguredSteamPort {
-    async fn history(
-        &self,
-        request: MatchHistoryRequest,
-    ) -> IntegrationResult<Vec<SteamMatchReference>> {
-        request.validate()?;
-        Err(IntegrationError::NotConfigured {
-            integration: "Steam match history",
-            message: "no Steam history provider is configured".to_owned(),
-        })
     }
 }
 

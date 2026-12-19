@@ -1,15 +1,20 @@
-mod job;
+pub(crate) mod job;
 #[cfg(test)]
 mod tests;
 
 use std::{path::Path, sync::Arc, time::Duration};
 
-use crate::{
-    CommandSpec, FfmpegProgress, FilterPlan, MediaError, MediaResult, ProcessCancellation,
-    ProgressCallback, publish_temporary_output,
-};
+use crate::{FilterPlan, MediaError, MediaResult, ProcessCancellation, publish_temporary_output};
 
-use self::job::NativeJob;
+pub use self::job::{NativeInput, NativeJob};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct FfmpegProgress {
+    pub out_time_seconds: f64,
+    pub completed: bool,
+}
+
+pub type ProgressCallback = Arc<dyn Fn(FfmpegProgress) + Send + Sync>;
 
 /// Executes an editor/render plan in-process through libavformat, libavfilter,
 /// and libavcodec. No `FFmpeg` executable or command shell is started.
@@ -29,13 +34,13 @@ pub async fn execute_native_filter_plan_with_progress(
     if plan.temporary_output.exists() {
         return Err(MediaError::OutputExists(plan.temporary_output.clone()));
     }
-    let primary = plan.command.clone();
+    let primary = plan.job.clone();
     let temporary = plan.temporary_output.clone();
     let cancellation_for_worker = cancellation.clone();
     let progress_for_worker = Arc::clone(&progress);
     let mut execution = tokio::task::spawn_blocking(move || {
         run_native_job(
-            &primary,
+            primary,
             &temporary,
             &cancellation_for_worker,
             &progress_for_worker,
@@ -46,7 +51,7 @@ pub async fn execute_native_filter_plan_with_progress(
 
     if execution.is_err()
         && !cancellation.is_cancelled()
-        && let Some(fallback) = plan.fallback_command.clone()
+        && let Some(fallback) = plan.fallback_job.clone()
     {
         let _ = std::fs::remove_file(&plan.temporary_output);
         progress(FfmpegProgress::default());
@@ -55,7 +60,7 @@ pub async fn execute_native_filter_plan_with_progress(
         let progress_for_worker = Arc::clone(&progress);
         execution = tokio::task::spawn_blocking(move || {
             run_native_job(
-                &fallback,
+                fallback,
                 &temporary,
                 &cancellation_for_worker,
                 &progress_for_worker,
@@ -92,7 +97,7 @@ pub async fn execute_native_filter_plan(
 }
 
 fn run_native_job(
-    command: &CommandSpec,
+    job: NativeJob,
     output: &Path,
     cancellation: &ProcessCancellation,
     callback: &ProgressCallback,
@@ -100,7 +105,7 @@ fn run_native_job(
     if cancellation.is_cancelled() {
         return Err(MediaError::Cancelled);
     }
-    let context = NativeJob::from_command(command, output)?.into_context(output)?;
+    let context = job.into_context(output)?;
     let scheduler = context
         .start()
         .map_err(|error| MediaError::NativeFfmpeg(error.to_string()))?;

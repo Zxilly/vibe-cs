@@ -12,7 +12,7 @@ mod tests;
 
 use self::effects::{apply_bomb_state, effect_intervals};
 pub(crate) use self::effects::{he_detonations, round_boundary};
-pub use self::heatmap::{heatmap_from_events, heatmap_from_rounds};
+pub use self::heatmap::heatmap_from_rounds;
 
 const MAXIMUM_REPLAY_EFFECTS_PER_FRAME: usize = 512;
 const MAXIMUM_REPLAY_EFFECT_RECORDS: usize = vibe_cs_domain::REPLAY_MAX_EFFECT_RECORDS;

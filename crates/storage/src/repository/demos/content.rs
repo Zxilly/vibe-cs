@@ -319,29 +319,6 @@ impl Storage {
         })
         .await
     }
-
-    /// Reconciles a trusted match date with an existing Demo in one transaction.
-    /// `None` never manufactures a date, and two different known dates conflict.
-    pub async fn reconcile_demo_match_date(
-        &self,
-        id: Uuid,
-        match_date: Option<DateTime<Utc>>,
-    ) -> Result<Option<DemoRecord>> {
-        self.run(move |connection| {
-            let transaction =
-                connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let Some(mut demo) = get_document::<DemoRecord>(&transaction, "demos", id)? else {
-                transaction.commit()?;
-                return Ok(None);
-            };
-            if merge_trusted_match_date(&mut demo, match_date)? {
-                put_demo_row(&transaction, &demo)?;
-            }
-            transaction.commit()?;
-            Ok(Some(demo))
-        })
-        .await
-    }
 }
 
 pub(crate) fn demo_catalog_identity(demo: &DemoRecord) -> DemoCatalogIdentity {

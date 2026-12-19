@@ -81,7 +81,6 @@ impl Storage {
             let mut statement = connection.prepare(
                 "SELECT document_json FROM recorded_clips \
                  WHERE spec_fingerprint = ?1 \
-                    OR (spec_fingerprint IS NULL AND json_extract(document_json, '$.metadata.spec_fingerprint') = ?1) \
                  ORDER BY created_at DESC",
             )?;
             let mut rows = statement.query([spec_fingerprint])?;
@@ -128,9 +127,7 @@ impl Storage {
     pub async fn begin_media_proxy_generation(
         &self,
         id: Uuid,
-        lease_id: Uuid,
         started_at: DateTime<Utc>,
-        expires_at: DateTime<Utc>,
     ) -> Result<MediaAssetUpdate> {
         self.run(move |connection| {
             let transaction =
@@ -139,21 +136,10 @@ impl Storage {
             else {
                 return Ok(MediaAssetUpdate::NotFound);
             };
-            if matches!(
-                &asset.proxy_status,
-                MediaProxyStatus::Generating {
-                    lease_id: current_lease,
-                    expires_at: current_expiry,
-                    ..
-                } if *current_lease != Uuid::nil() && *current_expiry > started_at
-            ) {
+            if matches!(&asset.proxy_status, MediaProxyStatus::Generating { .. }) {
                 return Ok(MediaAssetUpdate::Busy);
             }
-            asset.proxy_status = MediaProxyStatus::Generating {
-                started_at,
-                lease_id,
-                expires_at,
-            };
+            asset.proxy_status = MediaProxyStatus::Generating { started_at };
             put_asset_row(&transaction, &asset)?;
             transaction.commit()?;
             Ok(MediaAssetUpdate::Updated(Box::new(asset)))
@@ -164,7 +150,6 @@ impl Storage {
     pub async fn finish_media_proxy_generation(
         &self,
         asset: MediaAsset,
-        lease_id: Uuid,
     ) -> Result<MediaAssetUpdate> {
         self.run(move |connection| {
             let transaction =
@@ -173,12 +158,9 @@ impl Storage {
             else {
                 return Ok(MediaAssetUpdate::NotFound);
             };
-            let owns_generation = matches!(
-                &current.proxy_status,
-                MediaProxyStatus::Generating { lease_id: current_lease, .. }
-                    if *current_lease == lease_id
-            );
-            if !owns_generation || current.path != asset.path {
+            if !matches!(&current.proxy_status, MediaProxyStatus::Generating { .. })
+                || current.path != asset.path
+            {
                 return Ok(MediaAssetUpdate::Conflict);
             }
             put_asset_row(&transaction, &asset)?;
@@ -188,10 +170,10 @@ impl Storage {
         .await
     }
 
-    /// Converts expired proxy leases into retryable failures.
-    pub async fn recover_expired_media_proxy_generations(
+    /// Marks any proxy generations left in `Generating` after a process restart as failed.
+    pub async fn recover_interrupted_media_proxy_generations(
         &self,
-        now: DateTime<Utc>,
+        failed_at: DateTime<Utc>,
     ) -> Result<Vec<MediaAsset>> {
         self.run(move |connection| {
             let transaction =
@@ -203,20 +185,12 @@ impl Storage {
             drop(statement);
             let mut recovered = Vec::new();
             for asset in &mut assets {
-                let expired = matches!(
-                    &asset.proxy_status,
-                    MediaProxyStatus::Generating {
-                        lease_id,
-                        expires_at,
-                        ..
-                    } if *lease_id == Uuid::nil() || *expires_at <= now
-                );
-                if !expired {
+                if !matches!(&asset.proxy_status, MediaProxyStatus::Generating { .. }) {
                     continue;
                 }
                 asset.proxy_status = MediaProxyStatus::Failed {
-                    message: "proxy generation lease expired and is safe to retry".to_owned(),
-                    failed_at: now,
+                    message: "proxy generation was interrupted before completing".to_owned(),
+                    failed_at,
                 };
                 put_asset_row(&transaction, asset)?;
                 recovered.push(asset.clone());

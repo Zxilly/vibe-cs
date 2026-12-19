@@ -70,11 +70,11 @@ impl NativeMp4VideoWriter {
     ///
     /// # Errors
     ///
-    /// Returns [`PlatformError::InvalidInput`] for unsafe output paths or
-    /// unsupported bounded media settings, [`PlatformError::RecoveryPending`]
-    /// when the destination already exists, [`PlatformError::Unsupported`] on
-    /// non-Windows systems, or [`PlatformError::Windows`] when Media Foundation
-    /// cannot create an H.264 pipeline.
+    /// Returns [`PlatformError::InvalidInput`] for unsafe output paths,
+    /// unsupported bounded media settings, or an already-existing destination,
+    /// [`PlatformError::Unsupported`] on non-Windows systems, or
+    /// [`PlatformError::Windows`] when Media Foundation cannot create an H.264
+    /// pipeline.
     pub fn create(output_path: &Path, config: NativeMp4VideoConfig) -> PlatformResult<Self> {
         let temporary_path = native_mp4_temporary_path(output_path)?;
         Self::create_internal(output_path, &temporary_path, config, None)

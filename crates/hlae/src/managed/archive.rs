@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeSet,
-    fs::{self, File, OpenOptions},
-    io::{BufReader, Cursor, Write as _},
+    fs::{self, File},
+    io::{BufReader, Cursor},
     path::{Component, Path, PathBuf},
 };
 
@@ -11,81 +11,9 @@ use zip::ZipArchive;
 use crate::{HlaeError, HlaeInstallation, installation_from_executable};
 
 use super::{
-    MANAGED_ARCHIVE_FILE, MAXIMUM_ARCHIVE_ENTRIES, MAXIMUM_ENTRY_NAME_BYTES,
-    MAXIMUM_EXTRACTED_BYTES, ManagedHlaeRelease, archive_error, artifact_io, is_reparse_point,
-    validate_release_archive,
+    MANAGED_ARCHIVE_FILE, MAXIMUM_ENTRY_NAME_BYTES, ManagedHlaeRelease, archive_error, artifact_io,
+    is_reparse_point, validate_release_archive,
 };
-
-pub(super) fn extract_archive(archive_bytes: &[u8], staging: &Path) -> Result<(), HlaeError> {
-    let mut archive = ZipArchive::new(Cursor::new(archive_bytes))
-        .map_err(|error| archive_error("open managed HLAE archive", &error))?;
-    if archive.len() > MAXIMUM_ARCHIVE_ENTRIES {
-        return Err(HlaeError::InvalidInstallation(format!(
-            "managed HLAE archive contains more than {MAXIMUM_ARCHIVE_ENTRIES} entries"
-        )));
-    }
-    let mut total_bytes = 0_u64;
-    let mut paths = BTreeSet::new();
-    for index in 0..archive.len() {
-        let mut entry = archive
-            .by_index(index)
-            .map_err(|error| archive_error("read managed HLAE archive entry", &error))?;
-        let name = entry
-            .name()
-            .map_err(|error| archive_error("read managed HLAE entry name", &error))?;
-        let relative = safe_archive_path(&name)?;
-        let windows_key = windows_path_key(&relative);
-        if !paths.insert(windows_key) {
-            return Err(HlaeError::InvalidInstallation(
-                "managed HLAE archive contains duplicate Windows paths".to_owned(),
-            ));
-        }
-        if entry
-            .unix_mode()
-            .is_some_and(|mode| mode & 0o170_000 == 0o120_000)
-        {
-            return Err(HlaeError::InvalidInstallation(
-                "managed HLAE archive contains a symbolic link".to_owned(),
-            ));
-        }
-        total_bytes = total_bytes.checked_add(entry.size()).ok_or_else(|| {
-            HlaeError::InvalidInstallation("managed HLAE archive size overflow".to_owned())
-        })?;
-        if total_bytes > MAXIMUM_EXTRACTED_BYTES {
-            return Err(HlaeError::InvalidInstallation(format!(
-                "managed HLAE archive expands beyond {MAXIMUM_EXTRACTED_BYTES} bytes"
-            )));
-        }
-
-        let output = staging.join(relative);
-        if entry.is_dir() {
-            fs::create_dir_all(&output)
-                .map_err(|error| artifact_io("create managed HLAE directory", &error))?;
-            continue;
-        }
-        if let Some(parent) = output.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|error| artifact_io("create managed HLAE parent directory", &error))?;
-        }
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&output)
-            .map_err(|error| artifact_io("create managed HLAE file", &error))?;
-        let copied = std::io::copy(&mut entry, &mut file)
-            .map_err(|error| artifact_io("extract managed HLAE file", &error))?;
-        if copied != entry.size() {
-            return Err(HlaeError::InvalidInstallation(
-                "managed HLAE archive entry size changed during extraction".to_owned(),
-            ));
-        }
-        file.flush()
-            .map_err(|error| artifact_io("flush managed HLAE file", &error))?;
-        file.sync_all()
-            .map_err(|error| artifact_io("synchronize managed HLAE file", &error))?;
-    }
-    Ok(())
-}
 
 pub(super) fn verify_release_directory(
     directory: &Path,

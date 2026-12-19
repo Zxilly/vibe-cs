@@ -1,18 +1,13 @@
 //! Current `SQLite` DDL for the unreleased storage contract.
 
 pub(super) const CURRENT_SCHEMA: &str = r"
-    CREATE TABLE storage_contract (
-        singleton INTEGER PRIMARY KEY NOT NULL CHECK(singleton = 1),
-        fingerprint TEXT NOT NULL
-    );
-
-    CREATE TABLE app_config (
+    CREATE TABLE IF NOT EXISTS app_config (
         key TEXT PRIMARY KEY NOT NULL,
         document_json TEXT NOT NULL,
         updated_at TEXT NOT NULL
     );
 
-    CREATE TABLE projects (
+    CREATE TABLE IF NOT EXISTS projects (
         id TEXT PRIMARY KEY NOT NULL,
         name TEXT NOT NULL CHECK(length(name) BETWEEN 1 AND 200),
         revision INTEGER NOT NULL CHECK(revision >= 1),
@@ -21,7 +16,7 @@ pub(super) const CURRENT_SCHEMA: &str = r"
         document_json TEXT NOT NULL
     );
 
-    CREATE TABLE project_change_groups (
+    CREATE TABLE IF NOT EXISTS project_change_groups (
         id TEXT PRIMARY KEY NOT NULL,
         project_id TEXT NOT NULL,
         from_revision INTEGER NOT NULL CHECK(from_revision >= 1),
@@ -36,22 +31,11 @@ pub(super) const CURRENT_SCHEMA: &str = r"
         UNIQUE(project_id, to_revision)
     );
 
-    CREATE TABLE project_edit_leases (
-        project_id TEXT PRIMARY KEY NOT NULL,
-        id TEXT NOT NULL UNIQUE,
-        session_id TEXT NOT NULL,
-        turn_id TEXT NOT NULL,
-        base_revision INTEGER NOT NULL CHECK(base_revision >= 1),
-        acquired_at TEXT NOT NULL,
-        heartbeat_at TEXT NOT NULL,
-        FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
-    );
-
-    CREATE INDEX projects_updated_idx ON projects(updated_at DESC, id);
-    CREATE INDEX project_change_groups_project_idx
+    CREATE INDEX IF NOT EXISTS projects_updated_idx ON projects(updated_at DESC, id);
+    CREATE INDEX IF NOT EXISTS project_change_groups_project_idx
         ON project_change_groups(project_id, to_revision DESC);
 
-    CREATE TABLE demos (
+    CREATE TABLE IF NOT EXISTS demos (
         id TEXT PRIMARY KEY NOT NULL,
         path TEXT NOT NULL UNIQUE,
         file_name TEXT NOT NULL,
@@ -66,7 +50,7 @@ pub(super) const CURRENT_SCHEMA: &str = r"
         content_sha256 TEXT
     );
 
-    CREATE TABLE demo_metadata (
+    CREATE TABLE IF NOT EXISTS demo_metadata (
         demo_id TEXT PRIMARY KEY NOT NULL,
         match_source TEXT CHECK(match_source IS NULL OR match_source IN (
             'challengermode', 'ebot', 'esl', 'esplay', 'esportal', 'esportligaen', 'faceit',
@@ -76,10 +60,10 @@ pub(super) const CURRENT_SCHEMA: &str = r"
         FOREIGN KEY (demo_id) REFERENCES demos(id) ON DELETE CASCADE
     );
 
-    CREATE INDEX demo_metadata_match_source_demo_idx
+    CREATE INDEX IF NOT EXISTS demo_metadata_match_source_demo_idx
         ON demo_metadata(match_source, demo_id);
 
-    CREATE TABLE review_tags (
+    CREATE TABLE IF NOT EXISTS review_tags (
         id TEXT PRIMARY KEY NOT NULL,
         name TEXT NOT NULL,
         name_key TEXT NOT NULL UNIQUE,
@@ -88,7 +72,7 @@ pub(super) const CURRENT_SCHEMA: &str = r"
         updated_at TEXT NOT NULL
     );
 
-    CREATE TABLE demo_tag_assignments (
+    CREATE TABLE IF NOT EXISTS demo_tag_assignments (
         demo_id TEXT NOT NULL,
         tag_id TEXT NOT NULL,
         position INTEGER NOT NULL CHECK(position >= 0 AND position < 32),
@@ -98,16 +82,16 @@ pub(super) const CURRENT_SCHEMA: &str = r"
         FOREIGN KEY (tag_id) REFERENCES review_tags(id) ON DELETE CASCADE
     );
 
-    CREATE INDEX demo_tag_assignments_tag_demo_idx
+    CREATE INDEX IF NOT EXISTS demo_tag_assignments_tag_demo_idx
         ON demo_tag_assignments(tag_id, demo_id);
 
-    CREATE TABLE player_review_metadata (
+    CREATE TABLE IF NOT EXISTS player_review_metadata (
         steam_id TEXT PRIMARY KEY NOT NULL,
         comment TEXT NOT NULL CHECK(length(comment) <= 4000 AND instr(comment, char(0)) = 0),
         updated_at TEXT NOT NULL
     );
 
-    CREATE TABLE player_review_tag_assignments (
+    CREATE TABLE IF NOT EXISTS player_review_tag_assignments (
         steam_id TEXT NOT NULL,
         tag_id TEXT NOT NULL,
         position INTEGER NOT NULL CHECK(position >= 0 AND position < 32),
@@ -117,10 +101,10 @@ pub(super) const CURRENT_SCHEMA: &str = r"
         FOREIGN KEY (tag_id) REFERENCES review_tags(id) ON DELETE CASCADE
     );
 
-    CREATE INDEX player_review_tag_assignments_tag_player_idx
+    CREATE INDEX IF NOT EXISTS player_review_tag_assignments_tag_player_idx
         ON player_review_tag_assignments(tag_id, steam_id);
 
-    CREATE TABLE round_review_metadata (
+    CREATE TABLE IF NOT EXISTS round_review_metadata (
         demo_id TEXT NOT NULL,
         source_sha256 TEXT NOT NULL CHECK(length(source_sha256) = 64),
         round INTEGER NOT NULL CHECK(round >= 1),
@@ -130,7 +114,7 @@ pub(super) const CURRENT_SCHEMA: &str = r"
         FOREIGN KEY (demo_id) REFERENCES demos(id) ON DELETE CASCADE
     );
 
-    CREATE TABLE round_review_tag_assignments (
+    CREATE TABLE IF NOT EXISTS round_review_tag_assignments (
         demo_id TEXT NOT NULL,
         source_sha256 TEXT NOT NULL,
         round INTEGER NOT NULL,
@@ -143,10 +127,10 @@ pub(super) const CURRENT_SCHEMA: &str = r"
         FOREIGN KEY (tag_id) REFERENCES review_tags(id) ON DELETE CASCADE
     );
 
-    CREATE INDEX round_review_tag_assignments_tag_round_idx
+    CREATE INDEX IF NOT EXISTS round_review_tag_assignments_tag_round_idx
         ON round_review_tag_assignments(tag_id, demo_id, source_sha256, round);
 
-    CREATE TABLE analyses (
+    CREATE TABLE IF NOT EXISTS analyses (
         demo_id TEXT PRIMARY KEY NOT NULL,
         producer_run_id TEXT NOT NULL UNIQUE,
         producer_status TEXT NOT NULL CHECK(producer_status = 'completed'),
@@ -158,14 +142,14 @@ pub(super) const CURRENT_SCHEMA: &str = r"
             ON DELETE CASCADE
     );
 
-    CREATE TABLE analysis_runs (
+    CREATE TABLE IF NOT EXISTS analysis_runs (
         id TEXT PRIMARY KEY NOT NULL,
         demo_id TEXT NOT NULL,
         input_sha256 TEXT,
         input_size INTEGER CHECK(input_size IS NULL OR input_size >= 0),
         status TEXT NOT NULL CHECK(status IN ('queued', 'running', 'completed', 'failed', 'interrupted', 'cancelled')),
         stage TEXT NOT NULL CHECK(stage IN (
-            'validating_input', 'parser_queued', 'parser_running', 'verifying_input_after_parse', 'projecting',
+            'validating_input', 'parser_queued', 'parser_running', 'projecting',
             'completed', 'failed', 'interrupted', 'cancelled'
         )),
         error TEXT CHECK(error IS NULL OR length(error) <= 2000),
@@ -183,7 +167,7 @@ pub(super) const CURRENT_SCHEMA: &str = r"
         )),
         CHECK(
             (status = 'queued' AND stage IN ('validating_input', 'parser_queued'))
-            OR (status = 'running' AND stage IN ('parser_running', 'verifying_input_after_parse', 'projecting'))
+            OR (status = 'running' AND stage IN ('parser_running', 'projecting'))
             OR (status = 'completed' AND stage = 'completed')
             OR (status = 'failed' AND stage = 'failed')
             OR (status = 'interrupted' AND stage = 'interrupted')
@@ -195,15 +179,15 @@ pub(super) const CURRENT_SCHEMA: &str = r"
         )
     );
 
-    CREATE TABLE analysis_run_events (
+    CREATE TABLE IF NOT EXISTS analysis_run_events (
         run_id TEXT NOT NULL,
         sequence INTEGER NOT NULL CHECK(sequence >= 0 AND sequence < 32),
         stage TEXT NOT NULL CHECK(stage IN (
-            'validating_input', 'parser_queued', 'parser_running', 'verifying_input_after_parse', 'projecting',
+            'validating_input', 'parser_queued', 'parser_running', 'projecting',
             'completed', 'failed', 'interrupted', 'cancelled'
         )),
         message_code TEXT NOT NULL CHECK(message_code IN (
-            'input_validation_started', 'input_verified', 'parser_started', 'input_revalidation_started',
+            'input_validation_started', 'input_verified', 'parser_started',
             'projection_started', 'completed', 'failed', 'interrupted', 'cancelled'
         )),
         detail TEXT CHECK(detail IS NULL OR length(detail) <= 2000),
@@ -215,7 +199,6 @@ pub(super) const CURRENT_SCHEMA: &str = r"
             (stage = 'validating_input' AND message_code = 'input_validation_started')
             OR (stage = 'parser_queued' AND message_code = 'input_verified')
             OR (stage = 'parser_running' AND message_code = 'parser_started')
-            OR (stage = 'verifying_input_after_parse' AND message_code = 'input_revalidation_started')
             OR (stage = 'projecting' AND message_code = 'projection_started')
             OR (stage = 'completed' AND message_code = 'completed')
             OR (stage = 'failed' AND message_code = 'failed')
@@ -224,7 +207,7 @@ pub(super) const CURRENT_SCHEMA: &str = r"
         )
     );
 
-    CREATE TABLE recorded_clips (
+    CREATE TABLE IF NOT EXISTS recorded_clips (
         id TEXT PRIMARY KEY NOT NULL,
         demo_id TEXT,
         title TEXT NOT NULL,
@@ -236,7 +219,7 @@ pub(super) const CURRENT_SCHEMA: &str = r"
         FOREIGN KEY (demo_id) REFERENCES demos(id) ON DELETE SET NULL
     );
 
-    CREATE TABLE media_assets (
+    CREATE TABLE IF NOT EXISTS media_assets (
         id TEXT PRIMARY KEY NOT NULL,
         project_id TEXT,
         kind TEXT NOT NULL,
@@ -247,7 +230,7 @@ pub(super) const CURRENT_SCHEMA: &str = r"
         FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
     );
 
-    CREATE TABLE export_jobs (
+    CREATE TABLE IF NOT EXISTS export_jobs (
         id TEXT PRIMARY KEY NOT NULL,
         project_id TEXT NOT NULL,
         kind TEXT NOT NULL,
@@ -257,16 +240,14 @@ pub(super) const CURRENT_SCHEMA: &str = r"
         FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
     );
 
-    CREATE TABLE recording_jobs (
+    CREATE TABLE IF NOT EXISTS recording_jobs (
         id TEXT PRIMARY KEY NOT NULL,
-        retry_of TEXT UNIQUE CHECK(retry_of IS NULL OR retry_of <> id),
         status TEXT NOT NULL,
         updated_at TEXT NOT NULL,
-        document_json TEXT NOT NULL,
-        FOREIGN KEY (retry_of) REFERENCES recording_jobs(id)
+        document_json TEXT NOT NULL
     );
 
-    CREATE TABLE steam_matches (
+    CREATE TABLE IF NOT EXISTS steam_matches (
         id TEXT PRIMARY KEY NOT NULL,
         steam_id TEXT NOT NULL,
         match_id TEXT NOT NULL,
@@ -276,7 +257,7 @@ pub(super) const CURRENT_SCHEMA: &str = r"
         UNIQUE(steam_id, match_id)
     );
 
-    CREATE TABLE match_download_jobs (
+    CREATE TABLE IF NOT EXISTS match_download_jobs (
         id TEXT PRIMARY KEY NOT NULL,
         match_record_id TEXT NOT NULL,
         status TEXT NOT NULL,
@@ -285,7 +266,7 @@ pub(super) const CURRENT_SCHEMA: &str = r"
         FOREIGN KEY (match_record_id) REFERENCES steam_matches(id) ON DELETE CASCADE
     );
 
-    CREATE TABLE cosmetic_plans (
+    CREATE TABLE IF NOT EXISTS cosmetic_plans (
         id TEXT PRIMARY KEY NOT NULL,
         demo_id TEXT NOT NULL,
         name TEXT NOT NULL,
@@ -294,7 +275,7 @@ pub(super) const CURRENT_SCHEMA: &str = r"
         FOREIGN KEY (demo_id) REFERENCES demos(id) ON DELETE CASCADE
     );
 
-    CREATE TABLE player_match_items (
+    CREATE TABLE IF NOT EXISTS player_match_items (
         demo_id TEXT NOT NULL,
         steam_id TEXT NOT NULL,
         player_name TEXT NOT NULL,
@@ -313,26 +294,7 @@ pub(super) const CURRENT_SCHEMA: &str = r"
         CHECK((team IS NULL) = (team_key IS NULL))
     );
 
-    CREATE TABLE player_match_projection_state (
-        demo_id TEXT PRIMARY KEY NOT NULL,
-        analysis_updated_at TEXT NOT NULL,
-        projected_players INTEGER NOT NULL CHECK(projected_players >= 0),
-        FOREIGN KEY (demo_id) REFERENCES analyses(demo_id) ON DELETE CASCADE
-    );
-
-    CREATE TABLE lineup_projection_state (
-        demo_id TEXT PRIMARY KEY NOT NULL,
-        analysis_updated_at TEXT NOT NULL,
-        status TEXT NOT NULL CHECK(status IN ('verified', 'unavailable')),
-        reason TEXT,
-        projected_lineups INTEGER NOT NULL CHECK(projected_lineups IN (0, 2)),
-        projected_members INTEGER NOT NULL CHECK(projected_members IN (0, 10)),
-        FOREIGN KEY (demo_id) REFERENCES analyses(demo_id) ON DELETE CASCADE,
-        CHECK((status = 'verified' AND reason IS NULL AND projected_lineups = 2 AND projected_members = 10)
-           OR (status = 'unavailable' AND reason IS NOT NULL AND projected_lineups = 0 AND projected_members = 0))
-    );
-
-    CREATE TABLE lineup_map_items (
+    CREATE TABLE IF NOT EXISTS lineup_map_items (
         demo_id TEXT NOT NULL,
         lineup_id TEXT NOT NULL CHECK(length(lineup_id) = 64),
         opponent_lineup_id TEXT NOT NULL CHECK(length(opponent_lineup_id) = 64),
@@ -344,7 +306,7 @@ pub(super) const CURRENT_SCHEMA: &str = r"
         FOREIGN KEY (demo_id) REFERENCES analyses(demo_id) ON DELETE CASCADE
     );
 
-    CREATE TABLE lineup_map_members (
+    CREATE TABLE IF NOT EXISTS lineup_map_members (
         demo_id TEXT NOT NULL,
         lineup_id TEXT NOT NULL,
         position INTEGER NOT NULL CHECK(position BETWEEN 0 AND 4),
@@ -357,7 +319,7 @@ pub(super) const CURRENT_SCHEMA: &str = r"
             ON DELETE CASCADE
     );
 
-    CREATE TABLE agent_sessions (
+    CREATE TABLE IF NOT EXISTS agent_sessions (
         id TEXT PRIMARY KEY NOT NULL,
         title TEXT NOT NULL CHECK(length(title) <= 200 AND instr(title, char(0)) = 0),
         title_key TEXT NOT NULL,
@@ -365,7 +327,7 @@ pub(super) const CURRENT_SCHEMA: &str = r"
         updated_at TEXT NOT NULL
     );
 
-    CREATE TABLE agent_session_entries (
+    CREATE TABLE IF NOT EXISTS agent_session_entries (
         session_id TEXT NOT NULL,
         sequence INTEGER NOT NULL CHECK(sequence >= 0),
         kind TEXT NOT NULL CHECK(kind IN ('user', 'tool_decision', 'assistant')),
@@ -376,14 +338,14 @@ pub(super) const CURRENT_SCHEMA: &str = r"
         FOREIGN KEY (session_id) REFERENCES agent_sessions(id) ON DELETE CASCADE
     );
 
-    CREATE TABLE project_recording_runs (
+    CREATE TABLE IF NOT EXISTS project_recording_runs (
         recording_job_id TEXT PRIMARY KEY NOT NULL,
         project_id TEXT NOT NULL,
         created_at TEXT NOT NULL,
         FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
     );
 
-    CREATE TABLE pending_project_exports (
+    CREATE TABLE IF NOT EXISTS pending_project_exports (
         recording_job_id TEXT PRIMARY KEY NOT NULL,
         project_id TEXT NOT NULL,
         status TEXT NOT NULL CHECK(status IN ('waiting_for_recording', 'export_started', 'cancelled', 'failed')),
@@ -399,53 +361,51 @@ pub(super) const CURRENT_SCHEMA: &str = r"
         PRIMARY KEY (kind, id)
     );
 
-    CREATE INDEX demos_status_idx ON demos(status);
-    CREATE INDEX demos_activity_status_idx ON demos(status, updated_at DESC, id);
-    CREATE INDEX demos_map_idx ON demos(map_name);
-    CREATE INDEX demos_updated_idx ON demos(updated_at DESC);
-    CREATE INDEX demos_content_sha256_idx ON demos(content_sha256);
-    CREATE INDEX analysis_runs_demo_idx ON analysis_runs(demo_id, created_at DESC, id);
-    CREATE INDEX analysis_runs_activity_idx ON analysis_runs(updated_at DESC, id);
-    CREATE INDEX analysis_runs_activity_status_idx ON analysis_runs(status, updated_at DESC, id);
-    CREATE UNIQUE INDEX analysis_runs_one_active_demo_idx ON analysis_runs(demo_id)
+    CREATE INDEX IF NOT EXISTS demos_status_idx ON demos(status);
+    CREATE INDEX IF NOT EXISTS demos_activity_status_idx ON demos(status, updated_at DESC, id);
+    CREATE INDEX IF NOT EXISTS demos_map_idx ON demos(map_name);
+    CREATE INDEX IF NOT EXISTS demos_updated_idx ON demos(updated_at DESC);
+    CREATE INDEX IF NOT EXISTS analysis_runs_demo_idx ON analysis_runs(demo_id, created_at DESC, id);
+    CREATE INDEX IF NOT EXISTS analysis_runs_activity_idx ON analysis_runs(updated_at DESC, id);
+    CREATE INDEX IF NOT EXISTS analysis_runs_activity_status_idx ON analysis_runs(status, updated_at DESC, id);
+    CREATE UNIQUE INDEX IF NOT EXISTS analysis_runs_one_active_demo_idx ON analysis_runs(demo_id)
         WHERE status IN ('queued', 'running');
-    CREATE INDEX recorded_clips_created_idx ON recorded_clips(created_at DESC);
-    CREATE INDEX recorded_clips_spec_fingerprint_idx
+    CREATE INDEX IF NOT EXISTS recorded_clips_created_idx ON recorded_clips(created_at DESC);
+    CREATE INDEX IF NOT EXISTS recorded_clips_spec_fingerprint_idx
         ON recorded_clips(spec_fingerprint, created_at DESC);
-    CREATE INDEX pending_project_exports_project_idx
+    CREATE INDEX IF NOT EXISTS pending_project_exports_project_idx
         ON pending_project_exports(project_id, updated_at DESC);
-    CREATE INDEX pending_project_exports_status_idx
+    CREATE INDEX IF NOT EXISTS pending_project_exports_status_idx
         ON pending_project_exports(status, updated_at DESC);
-    CREATE INDEX media_assets_project_idx ON media_assets(project_id);
-    CREATE INDEX export_jobs_project_idx ON export_jobs(project_id, updated_at DESC);
-    CREATE INDEX export_jobs_activity_idx ON export_jobs(updated_at DESC, id);
-    CREATE INDEX export_jobs_activity_status_idx ON export_jobs(status, updated_at DESC, id);
-    CREATE INDEX recording_jobs_activity_idx ON recording_jobs(updated_at DESC, id);
-    CREATE INDEX recording_jobs_activity_status_idx ON recording_jobs(status, updated_at DESC, id);
-    CREATE INDEX recording_jobs_retry_of_idx ON recording_jobs(retry_of);
-    CREATE INDEX steam_matches_account_idx ON steam_matches(steam_id, match_id DESC);
-    CREATE INDEX match_download_jobs_match_idx
+    CREATE INDEX IF NOT EXISTS media_assets_project_idx ON media_assets(project_id);
+    CREATE INDEX IF NOT EXISTS export_jobs_project_idx ON export_jobs(project_id, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS export_jobs_activity_idx ON export_jobs(updated_at DESC, id);
+    CREATE INDEX IF NOT EXISTS export_jobs_activity_status_idx ON export_jobs(status, updated_at DESC, id);
+    CREATE INDEX IF NOT EXISTS recording_jobs_activity_idx ON recording_jobs(updated_at DESC, id);
+    CREATE INDEX IF NOT EXISTS recording_jobs_activity_status_idx ON recording_jobs(status, updated_at DESC, id);
+    CREATE INDEX IF NOT EXISTS steam_matches_account_idx ON steam_matches(steam_id, match_id DESC);
+    CREATE INDEX IF NOT EXISTS match_download_jobs_match_idx
         ON match_download_jobs(match_record_id, updated_at DESC);
-    CREATE UNIQUE INDEX match_download_jobs_one_active_per_match
+    CREATE UNIQUE INDEX IF NOT EXISTS match_download_jobs_one_active_per_match
         ON match_download_jobs(match_record_id)
         WHERE status NOT IN ('completed', 'cancelled', 'failed');
-    CREATE INDEX match_download_jobs_activity_idx
+    CREATE INDEX IF NOT EXISTS match_download_jobs_activity_idx
         ON match_download_jobs(updated_at DESC, id);
-    CREATE INDEX match_download_jobs_activity_status_idx
+    CREATE INDEX IF NOT EXISTS match_download_jobs_activity_status_idx
         ON match_download_jobs(status, updated_at DESC, id);
-    CREATE INDEX cosmetic_plans_demo_idx ON cosmetic_plans(demo_id, updated_at DESC);
-    CREATE UNIQUE INDEX demos_content_sha256_unique
+    CREATE INDEX IF NOT EXISTS cosmetic_plans_demo_idx ON cosmetic_plans(demo_id, updated_at DESC);
+    CREATE UNIQUE INDEX IF NOT EXISTS demos_content_sha256_unique
         ON demos(content_sha256) WHERE content_sha256 IS NOT NULL;
-    CREATE INDEX player_match_player_idx
+    CREATE INDEX IF NOT EXISTS player_match_player_idx
         ON player_match_items(steam_id, demo_id);
-    CREATE INDEX player_match_name_idx
+    CREATE INDEX IF NOT EXISTS player_match_name_idx
         ON player_match_items(player_name_key, steam_id);
-    CREATE INDEX player_match_team_idx
+    CREATE INDEX IF NOT EXISTS player_match_team_idx
         ON player_match_items(team_key, steam_id);
-    CREATE INDEX lineup_map_lineup_idx
+    CREATE INDEX IF NOT EXISTS lineup_map_lineup_idx
         ON lineup_map_items(lineup_id, demo_id);
-    CREATE INDEX lineup_member_player_idx
+    CREATE INDEX IF NOT EXISTS lineup_member_player_idx
         ON lineup_map_members(steam_id, lineup_id);
-    CREATE INDEX agent_sessions_updated_idx ON agent_sessions(updated_at DESC, id);
-    CREATE INDEX agent_session_entries_kind_idx ON agent_session_entries(session_id, kind);
+    CREATE INDEX IF NOT EXISTS agent_sessions_updated_idx ON agent_sessions(updated_at DESC, id);
+    CREATE INDEX IF NOT EXISTS agent_session_entries_kind_idx ON agent_session_entries(session_id, kind);
 ";

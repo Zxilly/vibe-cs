@@ -332,12 +332,4 @@ impl Storage {
         self.transition_analysis_run(run_id, AnalysisRunEventCode::ProjectionStarted, None)
             .await
     }
-
-    pub async fn mark_analysis_input_revalidation_started(
-        &self,
-        run_id: Uuid,
-    ) -> Result<AnalysisRun> {
-        self.transition_analysis_run(run_id, AnalysisRunEventCode::InputRevalidationStarted, None)
-            .await
-    }
 }

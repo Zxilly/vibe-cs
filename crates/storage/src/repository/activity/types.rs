@@ -136,13 +136,10 @@ pub(super) fn decode_persisted_activity(persisted: PersistedActivity) -> Result<
                     })
                 })
                 .transpose()?;
-            decode(&persisted.document).map(|job: RecordingJob| {
-                let retryable = persisted.retryable && job.retryable_suffix().is_ok();
-                ActivitySource::Recording {
-                    job,
-                    retryable,
-                    project_id,
-                }
+            decode(&persisted.document).map(|job: RecordingJob| ActivitySource::Recording {
+                job,
+                retryable: persisted.retryable,
+                project_id,
             })
         }
         "export" => decode::<ExportActivityDocument>(&persisted.document).map(|document| {

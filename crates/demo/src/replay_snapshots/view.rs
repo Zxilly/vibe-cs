@@ -13,7 +13,7 @@ use source2_demo::prelude::{
 use vibe_cs_domain::{REPLAY_VIEW_TICKS, ReplayEyeSample, ReplayKickSample};
 
 use super::PlayerSnapshot;
-use crate::entity_replay::{exact_handle, reconstruct_cell_position, unsigned, vector3};
+use crate::entity_fields::{exact_handle, reconstruct_cell_position, unsigned, vector3};
 
 mod punch;
 mod stride;

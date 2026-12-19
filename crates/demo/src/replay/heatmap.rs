@@ -1,12 +1,9 @@
 use std::collections::HashMap;
 
-use vibe_cs_domain::{EventKind, HeatPoint, ReplayFrame, RoundSummary, TimelineEvent};
+use vibe_cs_domain::{EventKind, HeatPoint, RoundSummary, TimelineEvent};
 
 use super::detail_f64;
-use crate::{
-    DemoError, DemoResult,
-    entity_replay::{embedded_entity_replay, entity_replay_unavailable_reason},
-};
+use crate::{DemoError, DemoResult};
 
 fn detail_position(event: &TimelineEvent, role: &str) -> Option<[f64; 3]> {
     let position = [
@@ -29,46 +26,30 @@ fn combat_target_position(event: &TimelineEvent, generic: [f64; 3]) -> Option<[f
     })
 }
 
-/// Builds an evidence-based heat map from event coordinates only.
-///
-/// # Errors
-///
-/// Returns an unavailable error when no event contains world coordinates.
-pub fn heatmap_from_events(events: &[TimelineEvent]) -> DemoResult<Vec<HeatPoint>> {
-    let points = heat_points_from_events(events, None)?;
-    require_heat_points(points, events)
-}
-
 /// Builds round-scoped heat evidence while retaining the authoritative round
 /// number carried by the stored analysis.
 ///
 /// # Errors
 ///
 /// Returns an unavailable error when no round contains trustworthy world
-/// coordinates, or when embedded entity evidence is invalid.
+/// coordinates.
 pub fn heatmap_from_rounds(rounds: &[RoundSummary]) -> DemoResult<Vec<HeatPoint>> {
     let mut points = Vec::new();
     for round in rounds {
-        points.extend(heat_points_from_events(&round.events, Some(round.number))?);
+        points.extend(heat_points_from_events(&round.events, Some(round.number)));
     }
-    let events = rounds
-        .iter()
-        .flat_map(|round| round.events.iter())
-        .cloned()
-        .collect::<Vec<_>>();
-    require_heat_points(points, &events)
+    if points.is_empty() {
+        Err(DemoError::Unavailable {
+            capability: "heat map",
+            reason: "the selected events contain no world coordinates".to_owned(),
+        })
+    } else {
+        Ok(points)
+    }
 }
 
-fn heat_points_from_events(
-    events: &[TimelineEvent],
-    round_number: Option<u32>,
-) -> DemoResult<Vec<HeatPoint>> {
-    let entity_frames =
-        embedded_entity_replay(events).map_err(|reason| DemoError::Unavailable {
-            capability: "heat map",
-            reason,
-        })?;
-    let mut points = movement_heat_points(&entity_frames, round_number);
+fn heat_points_from_events(events: &[TimelineEvent], round_number: Option<u32>) -> Vec<HeatPoint> {
+    let mut points = Vec::new();
     let mut ordered_events = events.iter().collect::<Vec<_>>();
     ordered_events.sort_by_key(|event| event.tick);
     let mut round_roster = HashMap::new();
@@ -78,29 +59,7 @@ fn heat_points_from_events(
         }
         points.extend(event_heat_points(event, round_number, &round_roster));
     }
-    Ok(points)
-}
-
-fn require_heat_points(
-    points: Vec<HeatPoint>,
-    events: &[TimelineEvent],
-) -> DemoResult<Vec<HeatPoint>> {
-    if points.is_empty() {
-        let reason = entity_replay_unavailable_reason(events).map_or_else(
-            || "the selected events contain no world coordinates".to_owned(),
-            |entity_reason| {
-                format!(
-                    "entity snapshots are unavailable ({entity_reason}); the selected events contain no world coordinates"
-                )
-            },
-        );
-        Err(DemoError::Unavailable {
-            capability: "heat map",
-            reason,
-        })
-    } else {
-        Ok(points)
-    }
+    points
 }
 
 fn event_heat_points(
@@ -266,49 +225,6 @@ fn event_round_roster(event: &TimelineEvent) -> Option<HashMap<String, String>> 
 
 fn roster_team(round_roster: &HashMap<String, String>, player_id: Option<&str>) -> Option<String> {
     player_id.and_then(|player_id| round_roster.get(player_id).cloned())
-}
-
-pub(super) fn movement_heat_points(
-    frames: &[ReplayFrame],
-    round_number: Option<u32>,
-) -> Vec<HeatPoint> {
-    let mut last_positions = HashMap::<String, [f64; 3]>::new();
-    let mut points = Vec::new();
-    for frame in frames {
-        for player in &frame.players {
-            if !player.alive {
-                last_positions.remove(&player.id);
-                continue;
-            }
-            let moved = last_positions.get(&player.id).is_none_or(|previous| {
-                previous
-                    .iter()
-                    .zip(player.position)
-                    .map(|(previous, current)| (current - previous).powi(2))
-                    .sum::<f64>()
-                    > 0.25
-            });
-            last_positions.insert(player.id.clone(), player.position);
-            if moved {
-                let round =
-                    round_number.map_or_else(|| "unknown".to_owned(), |value| value.to_string());
-                points.push(HeatPoint {
-                    id: format!("round:{round}/frame:{}/movement:{}", frame.tick, player.id),
-                    round: round_number,
-                    tick: frame.tick,
-                    x: player.position[0],
-                    y: player.position[1],
-                    weight: 0.2,
-                    floor: floor_index(player.position[2]),
-                    kind: "movement".to_owned(),
-                    player_id: Some(player.id.clone()),
-                    side: normalized_team(&player.team).map(str::to_owned),
-                    event_kind: Some("movement".to_owned()),
-                });
-            }
-        }
-    }
-    points
 }
 
 #[allow(clippy::cast_possible_truncation)]

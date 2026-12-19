@@ -212,7 +212,7 @@ async fn exports_two_source_ranges_with_overlay_mixed_audio_and_fades() {
         serde_json::to_vec_pretty(&project).unwrap(),
     )
     .unwrap();
-    std::fs::write(root.join("plan.txt"), format!("{:#?}", plan.command)).unwrap();
+    std::fs::write(root.join("plan.txt"), format!("{:#?}", plan.job)).unwrap();
     let cancellation = ProcessCancellation::default();
     let start = Instant::now();
     execute_native_filter_plan(&plan, &cancellation)

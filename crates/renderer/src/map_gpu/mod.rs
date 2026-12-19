@@ -30,10 +30,9 @@ use crate::{
     },
 };
 
-#[allow(unused_imports)]
+#[cfg(test)]
 pub(crate) use dynamic_props::prop_model_matrix;
-#[allow(unused_imports)]
-pub(crate) use textures::{FallbackViews, upload_fallback_textures, upload_native_texture_2d};
+pub(crate) use textures::{upload_fallback_textures, upload_native_texture_2d};
 pub use vertices::is_opaque_or_cutout_bucket;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

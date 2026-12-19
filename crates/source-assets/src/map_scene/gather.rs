@@ -10,7 +10,8 @@ use rayon::prelude::*;
 
 use super::{MapSceneReport, TextureSource, native::Textures, shading::Slot};
 use crate::{
-    MapRender, Result, SkipReason, SkippedMaterial, SourceAssetError, VtexMip, VtexMipChain,
+    MapRender, Result, SkipReason, SourceAssetError, VtexMip, VtexMipChain,
+    map_render::SkippedMaterial,
 };
 
 mod surface;

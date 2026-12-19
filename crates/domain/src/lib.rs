@@ -14,6 +14,7 @@ mod error;
 mod insights;
 mod match_history;
 mod media;
+pub mod players;
 mod project;
 mod recording;
 mod replay_request;
@@ -35,6 +36,7 @@ pub use error::*;
 pub use insights::*;
 pub use match_history::*;
 pub use media::*;
+pub use players::*;
 pub use project::*;
 pub use recording::*;
 pub use replay_request::*;
@@ -78,28 +80,6 @@ mod tests {
         assert_eq!(page.total, 0);
         assert_eq!(page.page, 3);
         assert_eq!(page.page_size, 48);
-    }
-
-    #[test]
-    fn config_requires_the_complete_current_shape() {
-        assert!(serde_json::from_str::<AppConfig>(r#"{"locale":"en-US"}"#).is_err());
-    }
-
-    #[test]
-    fn config_rejects_retired_dependency_and_recording_fields() {
-        for retired in [
-            serde_json::json!({ "obs": { "host": "127.0.0.1" } }),
-            serde_json::json!({ "ffmpeg_path": "C:/Tools/ffmpeg.exe" }),
-            serde_json::json!({ "ffprobe_path": "C:/Tools/ffprobe.exe" }),
-            serde_json::json!({ "preferred_encoder": "h264_nvenc" }),
-            serde_json::json!({ "hlae_path": "C:/Tools/HLAE.exe" }),
-            serde_json::json!({ "recording": { "show_keyboard": true } }),
-            serde_json::json!({ "recording": { "radar_restore_visible": false } }),
-            serde_json::json!({ "recording": { "obs_realtime_kill_fx_media": "old.webm" } }),
-            serde_json::json!({ "recording": { "capture_delay_ms": 250 } }),
-        ] {
-            assert!(serde_json::from_value::<AppConfig>(retired).is_err());
-        }
     }
 
     #[test]
@@ -164,35 +144,6 @@ mod tests {
         .expect("LLM config without optional provider parameters");
         assert_eq!(config.parameter_style, LlmParameterStyle::OpenAi);
         assert_eq!(config.parameters, serde_json::json!({}));
-    }
-
-    #[test]
-    fn player_stats_accept_only_the_current_kill_death_ratio_name() {
-        let current = serde_json::json!({
-            "steam_id": "76561197960287930",
-            "spectator_slot": 7,
-            "name": "FalleN",
-            "team": "A",
-            "kills": 18,
-            "deaths": 12,
-            "assists": 4,
-            "headshots": 7,
-            "damage": 1_640,
-            "adr": 74.5,
-            "kill_death_ratio": 1.5,
-            "score": 36
-        });
-        let stats = serde_json::from_value::<PlayerStats>(current.clone())
-            .expect("current player stats shape");
-        assert_eq!(
-            serde_json::to_value(stats).expect("serialize player stats"),
-            current
-        );
-
-        let mut retired = current;
-        retired["rating"] = retired["kill_death_ratio"].take();
-        retired.as_object_mut().unwrap().remove("kill_death_ratio");
-        assert!(serde_json::from_value::<PlayerStats>(retired).is_err());
     }
 
     #[test]

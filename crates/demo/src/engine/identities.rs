@@ -1,77 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde_json::{Map, Value};
-use source2_demo::proto::CMsgPlayerInfo;
 
 use super::{ParsedEvent, PlayerIdentities, PlayerIdentity};
-
-pub(super) fn register_player_info(identities: &mut PlayerIdentities, info: &CMsgPlayerInfo) {
-    let raw_user_id = info.userid;
-    let user_id = raw_user_id
-        .map(|value| value & 0xff)
-        .filter(|value| *value > 0);
-    let steam_id = info
-        .steamid
-        .filter(|value| *value > 0)
-        .or_else(|| info.xuid.filter(|value| *value > 0));
-    let Some(stable_id) = steam_id
-        .map(|value| value.to_string())
-        .or_else(|| user_id.map(|value| format!("userid:{value}")))
-    else {
-        return;
-    };
-    let name = info
-        .name
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or(&stable_id)
-        .to_owned();
-    let previous = identities.get(&stable_id);
-    let (spectator_slot, spectator_slot_conflicted) = match raw_user_id {
-        None => previous.map_or((None, false), |identity| {
-            (identity.spectator_slot, identity.spectator_slot_conflicted)
-        }),
-        Some(user_id) => match spectator_slot_from_userid(user_id) {
-            None => (None, true),
-            Some(slot) => match previous {
-                Some(identity) if identity.spectator_slot_conflicted => (None, true),
-                Some(identity)
-                    if identity
-                        .spectator_slot
-                        .is_some_and(|existing| existing != slot) =>
-                {
-                    (None, true)
-                }
-                _ => (Some(slot), false),
-            },
-        },
-    };
-    let identity = PlayerIdentity {
-        stable_id: stable_id.clone(),
-        name,
-        spectator_slot,
-        spectator_slot_conflicted,
-    };
-
-    for existing in identities
-        .values_mut()
-        .filter(|existing| existing.stable_id == stable_id)
-    {
-        existing.clone_from(&identity);
-    }
-    identities.insert(stable_id.clone(), identity.clone());
-    if let Some(user_id) = user_id {
-        identities.insert(user_id.to_string(), identity.clone());
-        identities.insert(format!("userid:{user_id}"), identity.clone());
-    }
-    if let Some(xuid) = info.xuid.filter(|value| *value > 0) {
-        identities.insert(xuid.to_string(), identity.clone());
-    }
-    if let Some(steam_id) = info.steamid.filter(|value| *value > 0) {
-        identities.insert(steam_id.to_string(), identity);
-    }
-}
 
 pub(crate) fn spectator_slot_from_userid(user_id: i32) -> Option<u8> {
     let slot = (user_id & 0xff).checked_add(1)?;

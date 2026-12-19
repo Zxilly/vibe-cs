@@ -3,8 +3,6 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::deserialize_required_nullable;
-
 /// One sample in a recorded world-model pose. Both numeric fields use
 /// unsigned normalized 16-bit units. The clip is an asset name, never a path.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
@@ -140,22 +138,17 @@ pub struct ReplayPlayer {
     pub alive: bool,
     pub weapon: String,
     /// Evidence-backed player input sampled from the pawn button mask.
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub input: Option<ReplayInputState>,
     /// Game side at this sample (`team_num` 2/3); `team` stays the stable A/B identity.
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub side: Option<ReplaySide>,
     /// Agent item definition index (`m_nPawnCharacterDefIndex`); null when the
     /// controller reports none (0 or 65535).
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub character: Option<u16>,
     /// Crouch amount `0..=1` (`m_flDuckAmount`).
     pub duck: f32,
     /// Item definition index of the active weapon.
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub weapon_item: Option<u16>,
     /// Paint of the active weapon; null when it carries no paint kit.
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub weapon_paint: Option<ReplayPaint>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -370,7 +363,6 @@ pub struct ReplayInputState {
 pub struct ReplayProjectile {
     /// Stable identity within this replay, including the entity incarnation.
     pub id: String,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub owner_id: Option<String>,
     pub kind: String,
     pub phase: ReplayProjectilePhase,
@@ -380,7 +372,6 @@ pub struct ReplayProjectile {
     pub active: bool,
     /// Evidence-backed effect radius when the event supplies one, otherwise a
     /// conservative game-semantic fallback for persistent utility.
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub radius: Option<f64>,
     /// Whether this effect participates in the tactical utility visibility
     /// mask. This never implies reconstructed volumetric geometry.
@@ -421,6 +412,5 @@ pub const REPLAY_MAX_EFFECT_RECORDS: usize = 1_000_000;
 pub struct ReplayBomb {
     pub position: [f64; 3],
     pub state: String,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub carrier_id: Option<String>,
 }

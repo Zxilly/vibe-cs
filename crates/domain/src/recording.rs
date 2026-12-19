@@ -4,8 +4,11 @@ mod tests;
 
 pub use presentation::*;
 
+use std::path::PathBuf;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use ts_rs::TS;
 use uuid::Uuid;
@@ -52,10 +55,8 @@ impl JobStatus {
 #[serde(deny_unknown_fields)]
 #[ts(export)]
 pub struct RecordingRequest {
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub id: Option<Uuid>,
     pub demo_id: Uuid,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub highlight_id: Option<String>,
     pub player_id: String,
     pub title: String,
@@ -75,47 +76,6 @@ pub struct RecordingRequest {
     #[serde(default)]
     #[ts(optional = nullable)]
     pub presentation: Option<RecordingPresentation>,
-}
-
-fn deserialize_required_nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Option::<T>::deserialize(deserializer)
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
-#[serde(rename_all = "snake_case")]
-#[ts(export)]
-pub enum DirectorShotKind {
-    Player,
-    VictimReaction,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
-#[ts(export)]
-pub struct DirectorShot {
-    pub demo_id: Uuid,
-    pub source_item_ids: Vec<Uuid>,
-    pub player_id: String,
-    pub kind: DirectorShotKind,
-    pub start_tick: u64,
-    pub end_tick: u64,
-    pub score: f64,
-    pub evidence: Vec<String>,
-    pub explanation: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
-#[ts(export)]
-pub struct DirectorPlan {
-    pub shots: Vec<DirectorShot>,
-    pub warnings: Vec<String>,
-    pub source_item_count: usize,
-    pub merged_item_count: usize,
-    pub victim_reaction_count: usize,
-    pub unresolved_victim_requests: usize,
 }
 
 impl RecordingRequest {
@@ -275,8 +235,6 @@ impl RecordingRequest {
 #[ts(export)]
 pub struct RecordingJob {
     pub id: Uuid,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
-    pub retry_of: Option<Uuid>,
     pub status: JobStatus,
     pub items: Vec<RecordingRequest>,
     pub current_index: usize,
@@ -286,55 +244,9 @@ pub struct RecordingJob {
     /// Why a failed job failed, classified. `message` carries the stage the
     /// job was in when it stopped and doubles as the failure text, which is
     /// why there is no separate `error` here — see [`crate::JobFailureCode`].
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub error_code: Option<crate::JobFailureCode>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
-}
-
-impl RecordingJob {
-    /// Returns the exact unpublished suffix that may be retried as a new job.
-    ///
-    /// Every published prefix clip must prove which request produced it. A
-    /// missing or changed request identity makes recovery ambiguous and is
-    /// rejected rather than replaying an unknown portion of the job.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::DomainError::Conflict`] unless this is a failed or
-    /// cancelled job with a valid unpublished suffix and an exact durable
-    /// request identity for every already-published clip.
-    pub fn retryable_suffix(&self) -> Result<&[RecordingRequest], crate::DomainError> {
-        if !matches!(self.status, JobStatus::Failed | JobStatus::Cancelled) {
-            return Err(crate::DomainError::Conflict(
-                "only failed or cancelled recording jobs can be retried".to_owned(),
-            ));
-        }
-        if self.outputs.len() > self.current_index || self.current_index >= self.items.len() {
-            return Err(crate::DomainError::Conflict(
-                "recording retry cursor does not identify an unpublished suffix".to_owned(),
-            ));
-        }
-        for (request, clip) in self.items.iter().zip(&self.outputs) {
-            let request_id = request.id.ok_or_else(|| {
-                crate::DomainError::Conflict(
-                    "published recording request has no durable identity".to_owned(),
-                )
-            })?;
-            let expected = request_id.to_string();
-            if clip
-                .metadata
-                .get("request_id")
-                .and_then(serde_json::Value::as_str)
-                != Some(expected.as_str())
-            {
-                return Err(crate::DomainError::Conflict(
-                    "published recording clip does not match its request identity".to_owned(),
-                ));
-            }
-        }
-        Ok(&self.items[self.outputs.len()..])
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
@@ -345,9 +257,7 @@ pub struct RecordedClip {
     pub path: String,
     pub title: String,
     pub duration_seconds: f64,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub demo_id: Option<Uuid>,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub player_name: Option<String>,
     pub category: String,
     pub tags: Vec<String>,
@@ -410,4 +320,30 @@ pub struct PendingExportChain {
     pub error: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SegmentPlan {
+    pub demo_id: Uuid,
+    pub demo_path: PathBuf,
+    pub title: String,
+    pub player_id: String,
+    pub player_name: Option<String>,
+    /// Parser-backed one-based CS2 spectator slot. Ambiguous userinfo evidence
+    /// leaves this absent; callers must not infer it.
+    pub spectator_slot: Option<u8>,
+    /// Authoritative total demo ticks from the parser header. This remains
+    /// absent when the parser cannot prove it rather than being approximated
+    /// from duration.
+    pub verified_total_ticks: Option<u32>,
+    /// Last permissible observed capture tick, including scheduler tolerance.
+    /// Derived from the next round start and the verified replay boundary.
+    pub recordable_end_tick: Option<u64>,
+    pub start_tick: u64,
+    pub end_tick: u64,
+    pub tick_rate: f64,
+    pub output_file_name: String,
+    pub category: String,
+    pub tags: Vec<String>,
+    pub metadata: Value,
 }

@@ -20,7 +20,6 @@ use crate::{
         DemoEngineConfig, build_rounds_and_players, build_teams, collect_timeline_events,
         verified_replay_metadata,
     },
-    entity_replay::attach_entity_replay,
     validate_demo,
 };
 
@@ -172,14 +171,7 @@ pub(crate) fn analyze_fast(
             limit: config.maximum_events,
         });
     }
-    let (mut rounds, players) = build_rounds_and_players(&events, tick_rate, &identities)?;
-    attach_entity_replay(
-        &mut rounds,
-        &[],
-        Some(
-            "fast statistics parsing omits dense entity replay; request replay as a separate operation",
-        ),
-    );
+    let (rounds, players) = build_rounds_and_players(&events, tick_rate, &identities)?;
     let teams = build_teams(&players, &rounds);
     let highlights = crate::classify_highlights_with_players(&rounds, &players, config.highlights);
     Ok(MatchAnalysis {

@@ -1,26 +1,9 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PlayerDirectorySort {
-    Player,
-    Team,
-    Matches,
-    Kd,
-    Kills,
-    Deaths,
-    Assists,
-    Headshots,
-    Adr,
-    Damage,
-    LastMatch,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PlayerSortDirection {
-    Asc,
-    Desc,
-}
+pub use vibe_cs_domain::players::{
+    PlayerAggregateStats, PlayerDirectorySort, PlayerHeatmapKind, PlayerMapItem, PlayerMapPage,
+    PlayerMatch, PlayerMatchPage, PlayerProjectionCoverage, PlayerSortDirection,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlayerDirectoryQuery {
@@ -29,25 +12,6 @@ pub struct PlayerDirectoryQuery {
     pub page_size: u32,
     pub sort: PlayerDirectorySort,
     pub direction: PlayerSortDirection,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct PlayerProjectionCoverage {
-    pub projected_demos: u64,
-    pub total_analyses: u64,
-    pub projection_complete: bool,
-}
-
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct PlayerAggregateStats {
-    pub matches: u32,
-    pub kills: u64,
-    pub deaths: u64,
-    pub assists: u64,
-    pub headshots: u64,
-    pub damage: u64,
-    pub average_adr: Option<f64>,
-    pub average_kill_death_ratio: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -63,17 +27,11 @@ pub struct ProjectedPlayer {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct PlayerDirectoryPage {
+pub struct PlayerDirectoryProjection {
     pub items: Vec<ProjectedPlayer>,
     pub total: u64,
     pub page: u32,
     pub page_size: u32,
-    pub coverage: PlayerProjectionCoverage,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct PlayerProfile {
-    pub player: ProjectedPlayer,
     pub coverage: PlayerProjectionCoverage,
 }
 
@@ -90,61 +48,11 @@ pub struct PlayerMatchQuery {
     pub page_size: u32,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct ProjectedPlayerMatch {
-    pub demo_id: Uuid,
-    pub demo_name: String,
-    pub map_name: Option<String>,
-    pub match_date: Option<DateTime<Utc>>,
-    pub cataloged_at: DateTime<Utc>,
-    pub team: Option<String>,
-    pub kills: u32,
-    pub deaths: u32,
-    pub assists: u32,
-    pub headshots: u32,
-    pub damage: u32,
-    pub adr: Option<f64>,
-    pub kill_death_ratio: Option<f64>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct PlayerMatchPage {
-    pub steam_id: String,
-    pub items: Vec<ProjectedPlayerMatch>,
-    pub total: u64,
-    pub page: u32,
-    pub page_size: u32,
-    pub coverage: PlayerProjectionCoverage,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlayerMapQuery {
     pub steam_id: String,
     pub page: u32,
     pub page_size: u32,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct ProjectedPlayerMap {
-    pub map_name: Option<String>,
-    pub stats: PlayerAggregateStats,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct PlayerMapPage {
-    pub steam_id: String,
-    pub items: Vec<ProjectedPlayerMap>,
-    pub total: u64,
-    pub page: u32,
-    pub page_size: u32,
-    pub coverage: PlayerProjectionCoverage,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PlayerHeatmapKind {
-    All,
-    Kills,
-    Deaths,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashSet};
-use std::io::SeekFrom;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::thread;
 
 use source2_demo::proto::{CSvcMsgPacketEntities, Message, SvcMessages};
@@ -8,7 +8,6 @@ use source2_demo::writer::{
 };
 use source2_demo::{Context, Entity, EntityEvents, FieldValue};
 
-use crate::backend::{DemoRewriteBackend, ReadSeek, WriteSeek};
 use crate::plan::plan_validated_entity_rewrite;
 use crate::{
     ACCOUNT_ID_PATH, BackendError, BackendReport, CosmeticField, CosmeticFieldValue,
@@ -27,10 +26,6 @@ pub(crate) const INSPECTED_PATHS: [&str; 8] = [
     CosmeticField::StatTrak.schema_path(),
 ];
 const SOURCE2_WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
-
-/// Production backend powered only by the public `source2-demo` writer API.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct Source2RewriteBackend;
 
 #[derive(Debug)]
 struct LimitViolation {
@@ -240,35 +235,40 @@ impl DemoRewriter for CosmeticEntityRewriter {
     }
 }
 
-impl DemoRewriteBackend for Source2RewriteBackend {
-    fn rewrite(
-        &self,
-        input: &mut dyn ReadSeek,
-        output: &mut dyn WriteSeek,
-        request: &RewriteRequest,
-        limits: &RewriteLimits,
-    ) -> Result<BackendReport, BackendError> {
-        thread::scope(|scope| {
-            let worker = thread::Builder::new()
-                .name("vibe-cs-cosmetics-writer".to_owned())
-                .stack_size(SOURCE2_WORKER_STACK_BYTES)
-                .spawn_scoped(scope, move || {
-                    rewrite_source2_stream(input, output, request, limits)
-                })
-                .map_err(|error| BackendError::Io(error.to_string()))?;
-            worker
-                .join()
-                .map_err(|_| BackendError::Stream("Source 2 rewrite worker panicked".to_owned()))?
-        })
-    }
-}
-
-fn rewrite_source2_stream(
-    input: &mut dyn ReadSeek,
-    output: &mut dyn WriteSeek,
+pub(crate) fn rewrite<R, W>(
+    input: &mut R,
+    output: &mut W,
     request: &RewriteRequest,
     limits: &RewriteLimits,
-) -> Result<BackendReport, BackendError> {
+) -> Result<BackendReport, BackendError>
+where
+    R: Read + Seek + Send,
+    W: Write + Seek + Send,
+{
+    thread::scope(|scope| {
+        let worker = thread::Builder::new()
+            .name("vibe-cs-cosmetics-writer".to_owned())
+            .stack_size(SOURCE2_WORKER_STACK_BYTES)
+            .spawn_scoped(scope, move || {
+                rewrite_source2_stream(input, output, request, limits)
+            })
+            .map_err(|error| BackendError::Io(error.to_string()))?;
+        worker
+            .join()
+            .map_err(|_| BackendError::Stream("Source 2 rewrite worker panicked".to_owned()))?
+    })
+}
+
+fn rewrite_source2_stream<R, W>(
+    input: &mut R,
+    output: &mut W,
+    request: &RewriteRequest,
+    limits: &RewriteLimits,
+) -> Result<BackendReport, BackendError>
+where
+    R: Read + Seek,
+    W: Write + Seek,
+{
     input
         .seek(SeekFrom::Start(0))
         .map_err(|error| BackendError::Io(error.to_string()))?;

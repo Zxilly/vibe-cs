@@ -83,32 +83,11 @@ pub(super) fn transition_analysis_run(
         )));
     }
     let detail = detail.map(|value| value.chars().take(2_000).collect::<String>());
-    let mut sequence = transaction.query_row(
+    let sequence = transaction.query_row(
         "SELECT COUNT(*) FROM analysis_run_events WHERE run_id = ?1",
         [run.id.to_string()],
         |row| row.get::<_, u32>(0),
     )?;
-    let terminal = stage.status().is_terminal();
-    if !terminal && sequence >= vibe_cs_domain::MAX_ANALYSIS_RUN_EVENTS - 1 {
-        return Err(StorageError::Domain(vibe_cs_domain::DomainError::Conflict(
-            "analysis run event limit reserved its terminal event".to_owned(),
-        )));
-    }
-    if terminal && sequence >= vibe_cs_domain::MAX_ANALYSIS_RUN_EVENTS {
-        let terminal_sequence = vibe_cs_domain::MAX_ANALYSIS_RUN_EVENTS - 1;
-        let removed = transaction.execute(
-            "DELETE FROM analysis_run_events \
-             WHERE run_id = ?1 AND sequence = ?2 \
-               AND stage NOT IN ('completed', 'failed', 'interrupted', 'cancelled')",
-            params![run.id.to_string(), terminal_sequence],
-        )?;
-        if removed != 1 {
-            return Err(StorageError::Domain(vibe_cs_domain::DomainError::Conflict(
-                "analysis run event capacity has no replaceable non-terminal event".to_owned(),
-            )));
-        }
-        sequence = terminal_sequence;
-    }
     let now = Utc::now();
     run.stage = stage;
     run.status = stage.status();
@@ -209,7 +188,6 @@ const fn analysis_run_stage(stage: AnalysisRunStage) -> &'static str {
         AnalysisRunStage::ValidatingInput => "validating_input",
         AnalysisRunStage::ParserQueued => "parser_queued",
         AnalysisRunStage::ParserRunning => "parser_running",
-        AnalysisRunStage::VerifyingInputAfterParse => "verifying_input_after_parse",
         AnalysisRunStage::Projecting => "projecting",
         AnalysisRunStage::Completed => "completed",
         AnalysisRunStage::Failed => "failed",
@@ -223,7 +201,6 @@ const fn analysis_run_event_code(code: AnalysisRunEventCode) -> &'static str {
         AnalysisRunEventCode::InputValidationStarted => "input_validation_started",
         AnalysisRunEventCode::InputVerified => "input_verified",
         AnalysisRunEventCode::ParserStarted => "parser_started",
-        AnalysisRunEventCode::InputRevalidationStarted => "input_revalidation_started",
         AnalysisRunEventCode::ProjectionStarted => "projection_started",
         AnalysisRunEventCode::Completed => "completed",
         AnalysisRunEventCode::Failed => "failed",

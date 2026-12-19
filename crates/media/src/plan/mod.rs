@@ -15,7 +15,7 @@ pub use self::{
     encoder::{EncoderSelection, select_video_encoder},
     model::{
         EditorMediaKind, EditorMediaSource, EditorRenderOptions, FilterPlan,
-        SingleInputTranscodeOptions, TimedTextOverlay,
+        SingleInputTranscodeOptions,
     },
     output::publish_temporary_output,
     project::build_project_plan_with_sources,

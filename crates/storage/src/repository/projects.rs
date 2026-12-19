@@ -1,4 +1,4 @@
-mod leases;
+mod helpers;
 
 #[cfg(test)]
 mod tests;
@@ -6,22 +6,13 @@ mod tests;
 use chrono::{DateTime, Utc};
 use rusqlite::{TransactionBehavior, params};
 use uuid::Uuid;
-use vibe_cs_domain::{
-    DomainError, Project, ProjectChangeAuthor, ProjectChangeGroup, ProjectEditLease, ProjectPatch,
-};
+use vibe_cs_domain::{DomainError, Project, ProjectChangeAuthor, ProjectChangeGroup, ProjectPatch};
 
-use self::leases::{
-    allocate_inserted_project_ids, authorize_project_patch, insert_change_group, read_change_group,
-    read_live_project_edit_lease, read_project,
+use self::helpers::{
+    allocate_inserted_project_ids, insert_change_group, read_change_group, read_project,
 };
 use super::{Storage, decode, encode, sql_u64};
 use crate::{Result, StorageError};
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ProjectLeaseAcquire {
-    Acquired(ProjectEditLease),
-    Held(ProjectEditLease),
-}
 
 impl Storage {
     pub async fn create_project(&self, project: Project) -> Result<Project> {
@@ -84,12 +75,6 @@ impl Storage {
             if !exists {
                 return Ok(false);
             }
-            if read_live_project_edit_lease(&transaction, project_id, Utc::now())?.is_some() {
-                return Err(StorageError::Domain(DomainError::Conflict(
-                    "Project cannot be deleted while an Agent Operation holds the edit lease"
-                        .to_owned(),
-                )));
-            }
             let has_active_export: bool = transaction.query_row(
                 "SELECT EXISTS(\
                     SELECT 1 FROM export_jobs \
@@ -144,7 +129,6 @@ impl Storage {
         self.run(move |connection| {
             let transaction =
                 connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            authorize_project_patch(&transaction, &patch, Utc::now())?;
             let mut project = read_project(&transaction, patch.project_id)?
                 .ok_or_else(|| StorageError::Domain(DomainError::NotFound("project".to_owned())))?;
             let group = project.apply_patch(patch, change_group_id, now)?;
@@ -188,7 +172,6 @@ impl Storage {
         self.run(move |connection| {
             let transaction =
                 connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            authorize_project_patch(&transaction, &parent_patch, Utc::now())?;
             if read_project(&transaction, child.id)?.is_some() {
                 return Err(StorageError::ProjectAlreadyExists(child.id));
             }
@@ -266,11 +249,6 @@ impl Storage {
         self.run(move |connection| {
             let transaction =
                 connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            if read_live_project_edit_lease(&transaction, project_id, Utc::now())?.is_some() {
-                return Err(StorageError::Domain(DomainError::Conflict(
-                    "Project is read-only while an Agent Operation holds the edit lease".to_owned(),
-                )));
-            }
             let target =
                 read_change_group(&transaction, project_id, change_group_id)?.ok_or_else(|| {
                     StorageError::Domain(DomainError::NotFound("project change group".to_owned()))

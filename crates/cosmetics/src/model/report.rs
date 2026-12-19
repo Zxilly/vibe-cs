@@ -20,9 +20,8 @@ pub struct EntitySnapshot {
 }
 
 /// Identity evidence used for a successful match.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-#[ts(export)]
 pub enum MatchBasis {
     /// Item account ID matched.
     AccountId,
@@ -148,9 +147,8 @@ pub struct RewriteReport {
 /// Repeated entity handles with the same owner and item definition are
 /// intentionally grouped because the writer targets that stable pair rather
 /// than a transient Source 2 entity handle.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-#[ts(export)]
 pub struct CosmeticInspectionItem {
     /// Stable owner identity accepted by [`super::CosmeticTarget`].
     pub owner: StablePlayerIdentity,
@@ -177,9 +175,8 @@ pub struct CosmeticInspectionItem {
 }
 
 /// Bounded, read-only cosmetic inventory inspection.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-#[ts(export)]
 pub struct CosmeticInspectionReport {
     /// Canonical input path.
     pub input_path: PathBuf,

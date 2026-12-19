@@ -3,18 +3,16 @@ mod archive;
 mod tests;
 
 use std::{
-    fs::{self, OpenOptions},
-    io::Write as _,
+    fs,
     path::{Path, PathBuf},
 };
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use tempfile::Builder;
 
 use crate::{HlaeError, HlaeInstallation};
 
-use self::archive::{extract_archive, verify_release_directory};
+use self::archive::verify_release_directory;
 
 pub const HLAE_MANAGED_RELEASE_VERSION: &str = "v2.193.2";
 pub const HLAE_MANAGED_ARCHIVE_URL: &str =
@@ -25,8 +23,6 @@ pub const HLAE_MANAGED_ARCHIVE_SHA256: &str =
 /// Full fingerprint of the release signing key independently reviewed for this release.
 pub const HLAE_MANAGED_SIGNING_FINGERPRINT: &str = "7707F41879766E341A2499D360C1592755AE313F";
 
-const MAXIMUM_ARCHIVE_ENTRIES: usize = 512;
-const MAXIMUM_EXTRACTED_BYTES: u64 = 64 * 1024 * 1024;
 const MAXIMUM_ENTRY_NAME_BYTES: usize = 200;
 const MANAGED_ARCHIVE_FILE: &str = "vibe_cs_hlae_source.zip";
 
@@ -58,64 +54,6 @@ impl ManagedHlaeRelease {
 #[must_use]
 pub fn managed_hlae_release_directory(managed_root: &Path) -> PathBuf {
     managed_root.join(HLAE_MANAGED_RELEASE_VERSION)
-}
-
-/// Validates and atomically publishes the reviewed portable HLAE archive.
-///
-/// The archive bytes must exactly match the pinned size and SHA-256. Extraction
-/// rejects links, absolute/traversal/ADS-style paths, duplicate Windows paths,
-/// excessive entries and decompressed-size expansion. The completed version is
-/// immutable and is never overwritten.
-///
-/// # Errors
-///
-/// Returns [`HlaeError`] when integrity, archive shape, required files or the
-/// no-clobber publication contract cannot be proven.
-pub fn install_managed_hlae_archive(
-    archive_bytes: &[u8],
-    managed_root: &Path,
-) -> Result<HlaeInstallation, HlaeError> {
-    install_release_archive(archive_bytes, managed_root, &ManagedHlaeRelease::current())
-}
-
-fn install_release_archive(
-    archive_bytes: &[u8],
-    managed_root: &Path,
-    release: &ManagedHlaeRelease,
-) -> Result<HlaeInstallation, HlaeError> {
-    validate_release_archive(archive_bytes, release)?;
-    fs::create_dir_all(managed_root)
-        .map_err(|error| artifact_io("create managed HLAE root", &error))?;
-    let root_metadata = fs::symlink_metadata(managed_root)
-        .map_err(|error| artifact_io("inspect managed HLAE root", &error))?;
-    if !root_metadata.is_dir()
-        || root_metadata.file_type().is_symlink()
-        || is_reparse_point(&root_metadata)
-    {
-        return Err(HlaeError::InvalidInstallation(
-            "managed HLAE root must be a regular directory".to_owned(),
-        ));
-    }
-
-    let destination = managed_root.join(&release.version);
-    if destination
-        .try_exists()
-        .map_err(|error| artifact_io("check managed HLAE destination", &error))?
-    {
-        return Err(HlaeError::ArtifactBundleExists(destination));
-    }
-
-    let staging = Builder::new()
-        .prefix(".hlae-staging-")
-        .tempdir_in(managed_root)
-        .map_err(|error| artifact_io("create managed HLAE staging directory", &error))?;
-    extract_archive(archive_bytes, staging.path())?;
-    write_cached_archive(archive_bytes, staging.path())?;
-    verify_release_directory(staging.path(), release)?;
-
-    fs::rename(staging.path(), &destination)
-        .map_err(|error| artifact_io("publish managed HLAE release", &error))?;
-    verify_release_directory(&destination, release)
 }
 
 /// Revalidates the pinned archive and every extracted regular file before a
@@ -152,19 +90,6 @@ fn validate_release_archive(
         ));
     }
     Ok(())
-}
-
-fn write_cached_archive(archive_bytes: &[u8], staging: &Path) -> Result<(), HlaeError> {
-    let path = staging.join(MANAGED_ARCHIVE_FILE);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(|error| artifact_io("create managed HLAE source archive", &error))?;
-    file.write_all(archive_bytes)
-        .and_then(|()| file.flush())
-        .and_then(|()| file.sync_all())
-        .map_err(|error| artifact_io("write managed HLAE source archive", &error))
 }
 
 fn artifact_io(operation: &'static str, error: &std::io::Error) -> HlaeError {

@@ -1,175 +1,91 @@
-use std::{ffi::OsStr, path::Path, time::Duration};
+use std::{path::Path, time::Duration};
 
 use ez_ffmpeg::{FfmpegContext, Input, Output};
 
-use crate::{CommandSpec, MediaError, MediaResult};
+use crate::{MediaError, MediaResult};
 
-#[derive(Debug, Default)]
-struct PendingInput {
-    format: Option<String>,
-    duration_us: Option<i64>,
-    loop_image: Option<String>,
-    framerate: Option<i32>,
-    stream_loop: Option<i32>,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeInput {
+    pub source: String,
+    pub format: Option<String>,
+    pub duration_us: Option<i64>,
+    pub loop_image: bool,
+    pub framerate: Option<u32>,
 }
 
-impl PendingInput {
-    fn is_configured(&self) -> bool {
-        self.format.is_some()
-            || self.duration_us.is_some()
-            || self.loop_image.is_some()
-            || self.framerate.is_some()
-            || self.stream_loop.is_some()
+impl NativeInput {
+    pub(crate) fn file(path: &Path) -> MediaResult<Self> {
+        Ok(Self {
+            source: utf8_path(path)?,
+            format: None,
+            duration_us: None,
+            loop_image: false,
+            framerate: None,
+        })
     }
 
-    fn apply(self, source: String) -> Input {
-        let mut input = Input::from(source);
+    pub(crate) fn image(path: &Path, framerate: u32, duration_seconds: f64) -> MediaResult<Self> {
+        Ok(Self {
+            source: utf8_path(path)?,
+            format: None,
+            duration_us: Some(seconds_to_us(duration_seconds, "image duration")?),
+            loop_image: true,
+            framerate: Some(framerate),
+        })
+    }
+
+    pub(crate) fn lavfi(source: String) -> Self {
+        Self {
+            source,
+            format: Some("lavfi".to_owned()),
+            duration_us: None,
+            loop_image: false,
+            framerate: None,
+        }
+    }
+
+    fn into_ffmpeg_input(self) -> Input {
+        let mut input = Input::from(self.source);
         if let Some(format) = self.format {
             input = input.set_format(format);
         }
         if let Some(duration) = self.duration_us {
             input = input.set_recording_time_us(duration);
         }
-        if let Some(value) = self.loop_image {
-            input = input.set_format_opt("loop", value);
+        if self.loop_image {
+            input = input.set_format_opt("loop", "1");
         }
         if let Some(framerate) = self.framerate {
             // `-framerate` configures the image demuxer; `set_framerate`
             // corresponds to `-r` and would retime its default 25 fps frames.
             input = input.set_format_opt("framerate", framerate.to_string());
         }
-        if let Some(count) = self.stream_loop {
-            input = input.set_stream_loop(count);
-        }
         input
     }
 }
 
-#[derive(Default)]
-pub(super) struct NativeJob {
-    pub(super) inputs: Vec<Input>,
-    filter: Option<String>,
-    pub(super) maps: Vec<String>,
-    video_codec: Option<String>,
-    pub(super) audio_codec: Option<String>,
-    video_options: Vec<(String, String)>,
-    video_bitrate: Option<String>,
-    audio_bitrate: Option<String>,
-    duration_us: Option<i64>,
-    pub(super) disable_video: bool,
-    disable_audio: bool,
-    movflags: Option<String>,
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NativeJob {
+    pub inputs: Vec<NativeInput>,
+    pub filter: Option<String>,
+    pub maps: Vec<String>,
+    pub video_codec: Option<String>,
+    pub audio_codec: Option<String>,
+    pub video_options: Vec<(String, String)>,
+    pub audio_bitrate: Option<String>,
+    pub duration_us: Option<i64>,
+    pub disable_video: bool,
+    pub disable_audio: bool,
+    pub faststart: bool,
 }
 
 impl NativeJob {
-    pub(super) fn from_command(command: &CommandSpec, output: &Path) -> MediaResult<Self> {
-        let mut job = Self::default();
-        let mut pending = PendingInput::default();
-        let mut index = 0_usize;
-        while index < command.args.len() {
-            let token = command.args[index].to_string_lossy();
-            match token.as_ref() {
-                "-hide_banner" | "-nostdin" | "-y" => index += 1,
-                "-f" => {
-                    pending.format = Some(value(command, index + 1, "input format")?);
-                    index += 2;
-                }
-                "-loop" => {
-                    pending.loop_image = Some(value(command, index + 1, "input loop")?);
-                    index += 2;
-                }
-                "-framerate" => {
-                    pending.framerate = Some(parse_value(command, index + 1, "input frame rate")?);
-                    index += 2;
-                }
-                "-stream_loop" => {
-                    pending.stream_loop =
-                        Some(parse_value(command, index + 1, "input loop count")?);
-                    index += 2;
-                }
-                "-i" => {
-                    let source = value(command, index + 1, "input path")?;
-                    job.inputs.push(std::mem::take(&mut pending).apply(source));
-                    index += 2;
-                }
-                "-filter_complex" => {
-                    job.filter = Some(value(command, index + 1, "filter graph")?);
-                    index += 2;
-                }
-                "-map" => {
-                    job.maps.push(value(command, index + 1, "stream map")?);
-                    index += 2;
-                }
-                "-c:v" => {
-                    job.video_codec = Some(value(command, index + 1, "video codec")?);
-                    index += 2;
-                }
-                "-c:a" => {
-                    job.audio_codec = Some(value(command, index + 1, "audio codec")?);
-                    index += 2;
-                }
-                "-b:v" => {
-                    job.video_bitrate = Some(value(command, index + 1, "video bitrate")?);
-                    index += 2;
-                }
-                "-b:a" => {
-                    job.audio_bitrate = Some(value(command, index + 1, "audio bitrate")?);
-                    index += 2;
-                }
-                "-an" => {
-                    job.disable_audio = true;
-                    index += 1;
-                }
-                "-vn" => {
-                    job.disable_video = true;
-                    index += 1;
-                }
-                "-t" => {
-                    let duration = parse_seconds(command, index + 1, "duration")?;
-                    if pending.is_configured() {
-                        pending.duration_us = Some(duration);
-                    } else {
-                        job.duration_us = Some(duration);
-                    }
-                    index += 2;
-                }
-                "-movflags" => {
-                    job.movflags = Some(value(command, index + 1, "movflags")?);
-                    index += 2;
-                }
-                "-crf" | "-global_quality" | "-qp_i" | "-qp_p" | "-quality" | "-rate_control"
-                | "-cq:v" | "-qmin" | "-qmax" | "-colorspace" | "-color_primaries"
-                | "-color_trc" | "-color_range" => {
-                    let key = token
-                        .trim_start_matches('-')
-                        .trim_end_matches(":v")
-                        .to_owned();
-                    job.video_options
-                        .push((key, value(command, index + 1, "video codec option")?));
-                    index += 2;
-                }
-                "-progress" | "-stats_period" => index += 2,
-                _ if index + 1 == command.args.len()
-                    && Path::new(OsStr::new(token.as_ref())) == output =>
-                {
-                    index += 1;
-                }
-                _ => {
-                    return Err(MediaError::InvalidInput(format!(
-                        "native renderer does not support generated option: {token}"
-                    )));
-                }
-            }
-        }
-        if !pending.is_configured() && job.inputs.is_empty() {
+    pub(super) fn into_context(self, output_path: &Path) -> MediaResult<FfmpegContext> {
+        if self.inputs.is_empty() {
             return Err(MediaError::InvalidInput(
                 "native render plan has no inputs".to_owned(),
             ));
         }
-        Ok(job)
-    }
-
-    pub(super) fn into_context(self, output_path: &Path) -> MediaResult<FfmpegContext> {
         let output_path = utf8_path(output_path)?;
         let mut output = Output::from(output_path);
         for map in self.maps {
@@ -184,9 +100,6 @@ impl NativeJob {
         for (key, value) in self.video_options {
             output = output.set_video_codec_opt(key, value);
         }
-        if let Some(bitrate) = self.video_bitrate {
-            output = output.set_video_bitrate(bitrate);
-        }
         if let Some(bitrate) = self.audio_bitrate {
             output = output.set_audio_bitrate(bitrate);
         }
@@ -199,11 +112,16 @@ impl NativeJob {
         if self.disable_audio {
             output = output.disable_audio();
         }
-        if let Some(flags) = self.movflags {
-            output = output.set_format_opt("movflags", flags.trim_start_matches('+'));
+        if self.faststart {
+            output = output.set_format_opt("movflags", "faststart");
         }
 
-        let mut builder = FfmpegContext::builder().inputs(self.inputs);
+        let inputs = self
+            .inputs
+            .into_iter()
+            .map(NativeInput::into_ffmpeg_input)
+            .collect::<Vec<_>>();
+        let mut builder = FfmpegContext::builder().inputs(inputs);
         if let Some(filter) = self.filter {
             builder = builder.filter_desc(filter);
         }
@@ -214,25 +132,7 @@ impl NativeJob {
     }
 }
 
-fn value(command: &CommandSpec, index: usize, name: &str) -> MediaResult<String> {
-    command
-        .args
-        .get(index)
-        .map(|value| value.to_string_lossy().into_owned())
-        .ok_or_else(|| MediaError::InvalidInput(format!("native render plan is missing {name}")))
-}
-
-fn parse_value<T>(command: &CommandSpec, index: usize, name: &str) -> MediaResult<T>
-where
-    T: std::str::FromStr,
-{
-    value(command, index, name)?
-        .parse()
-        .map_err(|_| MediaError::InvalidInput(format!("native render plan has invalid {name}")))
-}
-
-fn parse_seconds(command: &CommandSpec, index: usize, name: &str) -> MediaResult<i64> {
-    let seconds: f64 = parse_value(command, index, name)?;
+pub(crate) fn seconds_to_us(seconds: f64, name: &str) -> MediaResult<i64> {
     if !seconds.is_finite() || !(0.0..=86_400.0).contains(&seconds) {
         return Err(MediaError::InvalidInput(format!(
             "native render plan has invalid {name}"

@@ -151,7 +151,7 @@ impl Observer for Audit {
             let round = entity
                 .get_property("m_pGameRules.m_iRoundStartRoundNumber")
                 .ok()
-                .and_then(crate::entity_replay::unsigned);
+                .and_then(crate::entity_fields::unsigned);
             if self.round != round {
                 println!("rules {} round={round:?}", context.tick());
                 self.round = round;

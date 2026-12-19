@@ -9,7 +9,6 @@ license.workspace = true
 vibe-cs-domain = { path = "../domain" }
 async-trait.workspace = true
 bzip2.workspace = true
-chrono.workspace = true
 directories.workspace = true
 futures-util.workspace = true
 reqwest = { workspace = true, features = ["stream"] }

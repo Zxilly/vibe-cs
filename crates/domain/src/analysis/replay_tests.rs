@@ -74,7 +74,7 @@ fn current_replay_artifact() -> ReplayArtifact {
 }
 
 #[test]
-fn replay_player_looks_use_game_side_labels_and_require_every_nullable_field() {
+fn replay_player_looks_use_game_side_labels() {
     let current = serde_json::to_value(current_replay_artifact()).expect("current replay artifact");
     let player = &current["frames"]["samples"][0]["players"][0];
     assert_eq!(player["side"], json!("CT"));
@@ -86,76 +86,8 @@ fn replay_player_looks_use_game_side_labels_and_require_every_nullable_field() {
         current["frames"]["samples"][0]["projectiles"][0]["flames"],
         json!([[1.0, 2.0, 3.0]])
     );
-    for field in ["side", "character", "duck", "weapon_item", "weapon_paint"] {
-        let mut missing = current.clone();
-        missing["frames"]["samples"][0]["players"][0]
-            .as_object_mut()
-            .expect("player object")
-            .remove(field);
-        assert!(
-            serde_json::from_value::<ReplayArtifact>(missing).is_err(),
-            "{field} must be present"
-        );
-    }
     assert_eq!(ReplaySide::from_team_num(2), Some(ReplaySide::T));
     assert_eq!(ReplaySide::from_team_num(1), None);
-}
-
-#[test]
-fn replay_artifact_rejects_retired_fields_inside_typed_frames() {
-    let current = serde_json::to_value(current_replay_artifact()).expect("current replay artifact");
-
-    for path in [
-        &["frames", "samples", "0"][..],
-        &["frames", "samples", "0", "players", "0"][..],
-        &["frames", "samples", "0", "projectiles", "0"][..],
-        &["frames", "samples", "0", "bomb"][..],
-    ] {
-        let mut retired = current.clone();
-        let mut node = &mut retired;
-        for segment in path {
-            node = if let Ok(index) = segment.parse::<usize>() {
-                &mut node[index]
-            } else {
-                &mut node[*segment]
-            };
-        }
-        node["retired_field"] = json!(true);
-        assert!(
-            serde_json::from_value::<ReplayArtifact>(retired).is_err(),
-            "retired field at {path:?} must be rejected"
-        );
-    }
-}
-
-#[test]
-fn replay_artifact_requires_current_nullable_fields_to_be_explicit() {
-    let current = serde_json::to_value(current_replay_artifact()).expect("current replay artifact");
-
-    for path in [
-        &["frames", "samples", "0", "bomb"][..],
-        &["frames", "samples", "0", "players", "0", "input"][..],
-        &["frames", "samples", "0", "projectiles", "0", "radius"][..],
-        &["frames", "samples", "0", "bomb", "carrier_id"][..],
-    ] {
-        let mut missing = current.clone();
-        let (parent, field) = path.split_at(path.len() - 1);
-        let mut node = &mut missing;
-        for segment in parent {
-            node = if let Ok(index) = segment.parse::<usize>() {
-                &mut node[index]
-            } else {
-                &mut node[*segment]
-            };
-        }
-        node.as_object_mut()
-            .expect("typed replay object")
-            .remove(field[0]);
-        assert!(
-            serde_json::from_value::<ReplayArtifact>(missing).is_err(),
-            "missing nullable field at {path:?} must be rejected"
-        );
-    }
 }
 
 #[test]

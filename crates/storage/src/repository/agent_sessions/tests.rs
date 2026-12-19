@@ -1,5 +1,3 @@
-use chrono::Utc;
-use rusqlite::params;
 use uuid::Uuid;
 use vibe_cs_domain::{AgentSessionEntry, AgentTurnStatus, AgentTurnUpdate};
 
@@ -130,15 +128,6 @@ async fn deleted_session_is_not_recreated_by_a_late_terminal_write() {
         .begin_agent_turn(session.id, request, "hello".to_owned(), None)
         .await
         .unwrap();
-    let project_id = Uuid::new_v4();
-    storage
-        .run(move |connection| {
-            connection.execute("INSERT INTO projects(id,name,revision,document_json,created_at,updated_at) VALUES (?1,'test',1,'{}','2026-09-30T00:00:00Z','2026-09-30T00:00:00Z')",[project_id.to_string()])?;
-            connection.execute("INSERT INTO project_edit_leases(project_id,id,session_id,turn_id,base_revision,acquired_at,heartbeat_at) VALUES (?1,?2,?3,?4,1,?5,?5)",params![project_id.to_string(),Uuid::new_v4().to_string(),session.id.to_string(),request.to_string(),Utc::now().to_rfc3339()])?;
-            Ok(())
-        })
-        .await
-        .unwrap();
     storage.delete_agent_session(session.id).await.unwrap();
     assert!(
         storage
@@ -193,7 +182,7 @@ async fn reopening_storage_terminalizes_interrupted_host_turns() {
 }
 
 #[tokio::test]
-async fn terminal_failure_rolls_back_turn_and_lease_then_retry_commits_both() {
+async fn terminal_failure_rolls_back_turn_then_retry_commits() {
     let storage = Storage::open_in_memory().await.unwrap();
     let session = storage
         .create_agent_session("Session".to_owned())
@@ -204,11 +193,8 @@ async fn terminal_failure_rolls_back_turn_and_lease_then_retry_commits_both() {
         .begin_agent_turn(session.id, request, "hello".to_owned(), None)
         .await
         .unwrap();
-    let project_id = Uuid::new_v4();
     storage
         .run(move |connection| {
-            connection.execute("INSERT INTO projects(id,name,revision,document_json,created_at,updated_at) VALUES (?1,'test',1,'{}','2026-09-30T00:00:00Z','2026-09-30T00:00:00Z')",[project_id.to_string()])?;
-            connection.execute("INSERT INTO project_edit_leases(project_id,id,session_id,turn_id,base_revision,acquired_at,heartbeat_at) VALUES (?1,?2,?3,?4,1,?5,?5)",params![project_id.to_string(),Uuid::new_v4().to_string(),session.id.to_string(),request.to_string(),Utc::now().to_rfc3339()])?;
             connection.execute_batch("CREATE TEMP TRIGGER fail_agent_finish BEFORE UPDATE ON agent_session_entries BEGIN SELECT RAISE(ABORT,'test terminal failure'); END;")?;
             Ok(())
         })
@@ -224,13 +210,6 @@ async fn terminal_failure_rolls_back_turn_and_lease_then_retry_commits_both() {
             )
             .await
             .is_err()
-    );
-    assert!(
-        storage
-            .get_project_edit_lease(project_id)
-            .await
-            .unwrap()
-            .is_some()
     );
     assert!(matches!(
         &storage
@@ -260,13 +239,6 @@ async fn terminal_failure_rolls_back_turn_and_lease_then_retry_commits_both() {
         )
         .await
         .unwrap();
-    assert!(
-        storage
-            .get_project_edit_lease(project_id)
-            .await
-            .unwrap()
-            .is_none()
-    );
     assert!(matches!(
         &storage
             .get_agent_session(session.id)

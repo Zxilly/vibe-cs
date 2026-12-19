@@ -4,20 +4,12 @@ use serde_json::Value;
 use ts_rs::TS;
 use uuid::Uuid;
 
-use crate::{DomainError, HlaeCameraStyle};
+use crate::DomainError;
 
 pub const AGENT_SESSION_MAX_TITLE_CHARS: usize = 200;
 pub const AGENT_SESSION_MAX_CONTENT_CHARS: usize = 32_000;
 const AGENT_SESSION_MAX_QUERY_CHARS: usize = 200;
 pub const AGENT_SESSION_MAX_TOOL_CALLS: usize = 256;
-
-fn deserialize_required_nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Option::<T>::deserialize(deserializer)
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
 #[serde(deny_unknown_fields)]
@@ -64,17 +56,11 @@ pub enum AgentTurnStatus {
 pub struct AgentTurnMetadata {
     pub provider: String,
     pub model: String,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub input_tokens: Option<u64>,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub output_tokens: Option<u64>,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub total_tokens: Option<u64>,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub cached_input_tokens: Option<u64>,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub reasoning_tokens: Option<u64>,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub estimated_cost_usd: Option<f64>,
 }
 
@@ -99,15 +85,10 @@ pub enum AgentSessionEntry {
         at: DateTime<Utc>,
         content: String,
         tool_calls: Vec<AgentToolCall>,
-        #[serde(deserialize_with = "deserialize_required_nullable")]
         status: Option<AgentTurnStatus>,
-        #[serde(deserialize_with = "deserialize_required_nullable")]
         request_id: Option<Uuid>,
-        #[serde(deserialize_with = "deserialize_required_nullable")]
         retry_of: Option<Uuid>,
-        #[serde(deserialize_with = "deserialize_required_nullable")]
         error: Option<String>,
-        #[serde(deserialize_with = "deserialize_required_nullable")]
         metadata: Option<Box<AgentTurnMetadata>>,
     },
 }
@@ -277,92 +258,6 @@ impl AgentSessionQuery {
 pub struct AgentSessionPage {
     pub items: Vec<AgentSessionSummary>,
     pub total: u64,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
-#[serde(tag = "mode", rename_all = "snake_case")]
-#[ts(export)]
-pub enum AgentSessionRetention {
-    All,
-    RecentCount { count: u32 },
-    MaxAgeDays { days: u32 },
-    None,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
-#[serde(rename_all = "snake_case")]
-#[ts(export)]
-pub enum CommentaryTone {
-    Professional,
-    Broadcast,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
-#[serde(deny_unknown_fields)]
-#[ts(export)]
-pub struct AgentWorkspaceSettings {
-    pub session_retention: AgentSessionRetention,
-    pub show_evidence_reads: bool,
-    pub default_video_seconds: u32,
-    pub default_camera_style: HlaeCameraStyle,
-    pub commentary_tone: CommentaryTone,
-}
-
-impl Default for AgentWorkspaceSettings {
-    fn default() -> Self {
-        Self {
-            session_retention: AgentSessionRetention::RecentCount { count: 50 },
-            show_evidence_reads: true,
-            default_video_seconds: 180,
-            default_camera_style: HlaeCameraStyle::Pov,
-            commentary_tone: CommentaryTone::Professional,
-        }
-    }
-}
-
-impl AgentWorkspaceSettings {
-    /// Validates current Agent workspace settings.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DomainError::InvalidInput`] when retention or duration is out of range.
-    pub fn validate(&self) -> Result<(), DomainError> {
-        match self.session_retention {
-            AgentSessionRetention::RecentCount { count } if !(1..=10_000).contains(&count) => {
-                return Err(invalid("agent session retention count is out of range"));
-            }
-            AgentSessionRetention::MaxAgeDays { days } if !(1..=3_650).contains(&days) => {
-                return Err(invalid("agent session retention age is out of range"));
-            }
-            _ => {}
-        }
-        if !(5..=3_600).contains(&self.default_video_seconds) {
-            return Err(invalid("default video duration is out of range"));
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
-#[serde(deny_unknown_fields)]
-#[ts(export)]
-pub struct AgentSessionStorageStats {
-    pub session_count: u64,
-    pub entry_count: u64,
-    pub conversation_bytes: u64,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
-    pub oldest_session_at: Option<DateTime<Utc>>,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
-    pub newest_session_at: Option<DateTime<Utc>>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
-#[serde(deny_unknown_fields)]
-#[ts(export)]
-pub struct AgentSessionExport {
-    pub exported_at: DateTime<Utc>,
-    pub settings: AgentWorkspaceSettings,
-    pub sessions: Vec<AgentSession>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]

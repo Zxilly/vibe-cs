@@ -166,9 +166,6 @@ pub(super) const RECORDING_RETRYABILITY_SQL: &str = "
            CASE WHEN
                job.status IN ('failed', 'cancelled')
                AND NOT EXISTS (
-                   SELECT 1 FROM recording_jobs AS child WHERE child.retry_of = job.id
-               )
-               AND NOT EXISTS (
                    SELECT 1 FROM recording_jobs AS active
                     WHERE active.status NOT IN ('completed', 'failed', 'cancelled')
                )
@@ -225,7 +222,7 @@ impl ActivityBranch {
     }
 }
 
-pub(super) const ALL_ACTIVITY_KINDS: [ActivityKind; 4] = [
+const ALL_ACTIVITY_KINDS: [ActivityKind; 4] = [
     ActivityKind::Recording,
     ActivityKind::Export,
     ActivityKind::Download,

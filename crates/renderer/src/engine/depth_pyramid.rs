@@ -14,7 +14,6 @@ pub(super) struct DepthPyramidPass {
     mip0_pipeline: wgpu::ComputePipeline,
     downsample_pipeline: wgpu::ComputePipeline,
     _tex: wgpu::Texture,
-    full_view: wgpu::TextureView,
     mip_views: Vec<wgpu::TextureView>,
     mip_sizes: Vec<(u32, u32)>,
     mip0_bg: wgpu::BindGroup,
@@ -127,7 +126,6 @@ impl DepthPyramidPass {
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
-        let full_view = tex.create_view(&wgpu::TextureViewDescriptor::default());
 
         let mut mip_views = Vec::with_capacity(mip_count as usize);
         let mut mip_sizes = Vec::with_capacity(mip_count as usize);
@@ -181,7 +179,6 @@ impl DepthPyramidPass {
             mip0_pipeline,
             downsample_pipeline,
             _tex: tex,
-            full_view,
             mip_views,
             mip_sizes,
             mip0_bg,
@@ -208,16 +205,6 @@ impl DepthPyramidPass {
                 pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
             }
         }
-    }
-
-    #[allow(dead_code)]
-    pub(super) fn full_view(&self) -> &wgpu::TextureView {
-        &self.full_view
-    }
-
-    #[allow(dead_code)]
-    pub(super) fn mip_count(&self) -> u32 {
-        self.mip_views.len() as u32
     }
 
     #[cfg(test)]
@@ -286,7 +273,7 @@ mod tests {
                 gpu.pipeline_cache.as_ref(),
             );
             assert_eq!(pyramid.mip_size(0), (16, 12));
-            assert_eq!(pyramid.mip_count(), 5);
+            assert_eq!(pyramid.mip_views.len(), 5);
             let mut encoder =
                 device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
             {
@@ -306,7 +293,7 @@ mod tests {
             }
             pyramid.encode(&mut encoder);
             // Probe top mip (1x1) via storage copy to confirm 0.75 reduced across all mips.
-            let top_idx = (pyramid.mip_count() - 1) as usize;
+            let top_idx = pyramid.mip_views.len() - 1;
             let _ = pyramid.mip_view(top_idx);
             gpu.queue.submit(Some(encoder.finish()));
             let _ = device.poll(wgpu::PollType::wait_indefinitely());

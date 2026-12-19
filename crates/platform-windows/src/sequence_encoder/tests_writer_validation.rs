@@ -129,7 +129,7 @@ fn native_mp4_writer_preserves_an_existing_explicit_partial() {
     )
     .expect_err("an existing leased partial must not be truncated");
 
-    assert!(matches!(error, PlatformError::RecoveryPending));
+    assert!(matches!(error, PlatformError::InvalidInput(_)));
     assert_eq!(std::fs::read(&partial).unwrap(), b"crash evidence");
     assert!(!output.exists());
 }
@@ -203,7 +203,7 @@ fn native_mp4_writer_never_overwrites_an_existing_destination() {
     )
     .expect_err("existing output must be preserved");
 
-    assert!(matches!(error, PlatformError::RecoveryPending));
+    assert!(matches!(error, PlatformError::InvalidInput(_)));
     assert_eq!(std::fs::read(&output).unwrap(), b"keep me");
     assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
 }

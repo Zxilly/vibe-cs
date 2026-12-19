@@ -1,5 +1,4 @@
 mod directory;
-mod projection_integrity;
 mod scale_and_lifecycle;
 
 use chrono::{TimeZone as _, Utc};
@@ -10,8 +9,8 @@ use vibe_cs_domain::{
 };
 
 use super::{
-    PlayerAggregateStats, PlayerHeatmapKind, PlayerHeatmapQuery, PlayerMapQuery, PlayerMatchQuery,
-    ProjectedPlayerMap, ProjectedPlayerMatch,
+    PlayerAggregateStats, PlayerHeatmapKind, PlayerHeatmapQuery, PlayerMapItem, PlayerMapQuery,
+    PlayerMatch, PlayerMatchQuery,
 };
 use crate::Storage;
 
@@ -103,10 +102,6 @@ pub(super) async fn complete(
         .await
         .expect("parser started");
     storage
-        .mark_analysis_input_revalidation_started(run_id)
-        .await
-        .expect("input revalidation started");
-    storage
         .mark_analysis_projection_started(run_id)
         .await
         .expect("projection started");
@@ -152,7 +147,7 @@ async fn completed_analysis_publishes_nullable_match_truth_and_catalog_time() {
     assert!(page.coverage.projection_complete);
     assert_eq!(
         page.items,
-        vec![ProjectedPlayerMatch {
+        vec![PlayerMatch {
             demo_id: record.id,
             demo_name: "M1 Mirage".to_owned(),
             map_name: Some("de_mirage".to_owned()),
@@ -211,7 +206,7 @@ async fn completed_analyses_publish_exact_per_map_player_aggregates() {
     assert_eq!(
         page.items,
         vec![
-            ProjectedPlayerMap {
+            PlayerMapItem {
                 map_name: Some("de_mirage".to_owned()),
                 stats: PlayerAggregateStats {
                     matches: 2,
@@ -224,7 +219,7 @@ async fn completed_analyses_publish_exact_per_map_player_aggregates() {
                     average_kill_death_ratio: Some(f64::midpoint(9.0 / 14.0, 1.8)),
                 },
             },
-            ProjectedPlayerMap {
+            PlayerMapItem {
                 map_name: Some("de_anubis".to_owned()),
                 stats: PlayerAggregateStats {
                     matches: 1,

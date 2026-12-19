@@ -15,10 +15,6 @@ pub enum StorageError {
     PlayerProjection(String),
     #[error("local lineup projection is invalid: {0}")]
     LineupProjection(String),
-    #[error(
-        "database does not match the current unreleased product schema; start with a fresh data directory"
-    )]
-    CurrentSchemaRequired,
     #[error("database worker failed: {0}")]
     Worker(#[from] tokio::task::JoinError),
     #[error("database lock was poisoned")]
@@ -27,10 +23,6 @@ pub enum StorageError {
     ProjectAlreadyExists(Uuid),
     #[error("media asset {0} already exists")]
     MediaAssetAlreadyExists(Uuid),
-    #[error("recording retry for {0} was already claimed by another durable job")]
-    RecordingRetryAlreadyClaimed(Uuid),
-    #[error("recording job {0} retry lineage is immutable")]
-    RecordingRetryLineageImmutable(Uuid),
     #[error("integer {0} cannot be represented by SQLite")]
     IntegerOutOfRange(u64),
     #[error("LLM API key could not be protected for secure persistence")]
@@ -65,11 +57,8 @@ impl StorageError {
             | Self::ActivityProjection(_)
             | Self::PlayerProjection(_)
             | Self::LineupProjection(_)
-            | Self::CurrentSchemaRequired
             | Self::ProjectAlreadyExists(_)
             | Self::MediaAssetAlreadyExists(_)
-            | Self::RecordingRetryAlreadyClaimed(_)
-            | Self::RecordingRetryLineageImmutable(_)
             | Self::IntegerOutOfRange(_)
             | Self::SecretProtection
             | Self::SecretRecovery

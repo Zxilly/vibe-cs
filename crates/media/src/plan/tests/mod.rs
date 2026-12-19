@@ -10,8 +10,6 @@ use vibe_cs_domain::{
     TrackKind, Transform,
 };
 
-use crate::CommandSpec;
-
 use super::{
     audio::build_audio_filter,
     keyframes::keyframe_expression_from,
@@ -113,21 +111,26 @@ fn canonical_project_is_the_only_export_document() {
     .expect("Project render plan");
 
     assert!((plan.duration_seconds - 5.0).abs() < f64::EPSILON);
-    assert!(plan.command.args.contains(&source.into_os_string()));
-    let graph = filter_graph(&plan.command).unwrap();
+    assert!(
+        plan.job
+            .inputs
+            .iter()
+            .any(|input| input.source == source.to_string_lossy())
+    );
+    let graph = plan.job.filter.as_deref().unwrap();
     assert!(graph.contains("shortest=0:format=rgb:"));
     assert!(graph.contains("scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=range=limited:colorspace=bt709:color_primaries=bt709:color_trc=bt709[outv]"));
     for (key, value) in [
-        ("-colorspace", "bt709"),
-        ("-color_primaries", "bt709"),
-        ("-color_trc", "bt709"),
-        ("-color_range", "tv"),
+        ("colorspace", "bt709"),
+        ("color_primaries", "bt709"),
+        ("color_trc", "bt709"),
+        ("color_range", "tv"),
     ] {
         assert!(
-            plan.command
-                .args
-                .windows(2)
-                .any(|pair| pair[0] == key && pair[1] == value)
+            plan.job
+                .video_options
+                .iter()
+                .any(|(opt_key, opt_val)| opt_key == key && opt_val == value)
         );
     }
 }
@@ -254,12 +257,4 @@ fn keyframe_expression_uses_hold_bezier_and_ease_segments() {
     points[0].interpolation = EditorKeyframeInterpolation::EaseInOut;
     let eased = keyframe_expression_from(&points, EditorKeyframeProperty::X, "t", 0.0);
     assert!(eased.contains("pow(") && eased.contains("*0.000000000"));
-}
-
-fn filter_graph(command: &CommandSpec) -> Option<String> {
-    command
-        .args
-        .windows(2)
-        .find(|pair| pair[0] == "-filter_complex")
-        .map(|pair| pair[1].to_string_lossy().into_owned())
 }

@@ -9,8 +9,6 @@ use ts_rs::TS;
 pub struct AppConfig {
     pub locale: String,
     pub theme: String,
-    /// Optional administrator-controlled HTTPS manifest used for manual update checks.
-    pub update_manifest_url: String,
     pub data_dir: String,
     pub demo_watch_paths: Vec<String>,
     pub cs2_path: String,
@@ -26,7 +24,6 @@ impl fmt::Debug for AppConfig {
             .debug_struct("AppConfig")
             .field("locale", &self.locale)
             .field("theme", &self.theme)
-            .field("update_manifest_url", &self.update_manifest_url)
             .field("data_dir", &self.data_dir)
             .field("demo_watch_paths", &self.demo_watch_paths)
             .field("cs2_path", &self.cs2_path)
@@ -43,7 +40,6 @@ impl Default for AppConfig {
         Self {
             locale: "zh-CN".to_owned(),
             theme: "light".to_owned(),
-            update_manifest_url: String::new(),
             data_dir: String::new(),
             demo_watch_paths: Vec::new(),
             cs2_path: String::new(),
@@ -269,21 +265,6 @@ impl Default for RecordingDefaults {
             voice: crate::RecordingVoicePolicy::AllPlayers,
         }
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct DependencyStatus {
-    pub name: String,
-    pub available: bool,
-    pub version: Option<String>,
-    pub path: Option<String>,
-    pub message: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct SetupStatus {
-    pub ready: bool,
-    pub dependencies: Vec<DependencyStatus>,
 }
 
 /// Read-only product status for the managed HLAE integration.

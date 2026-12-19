@@ -48,9 +48,7 @@ pub use map_light_probes::{
 };
 pub use map_render::ambient::NativeTrail;
 use map_render::{BatchLight, MapRender, MapRenderBatch};
-pub use map_render::{
-    LightingFallback, LightingReport, MapRenderReport, ModelSkip, SkippedMaterial, SkippedModel,
-};
+pub use map_render::{LightingFallback, LightingReport, MapRenderReport};
 pub use map_scene::{
     DynamicPropKind, Encoding, MapSceneReport, NativeAlphaMode, NativeAmbient, NativeAnimation,
     NativeAtmosphere, NativeBackdrop, NativeBatch, NativeBatchSection, NativeBlend,

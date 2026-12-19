@@ -1,6 +1,5 @@
 use std::time::Duration;
 
-use async_trait::async_trait;
 use futures_util::StreamExt;
 use serde::Deserialize;
 use url::Url;
@@ -41,13 +40,6 @@ impl std::fmt::Debug for SteamAvatarImage {
             .field("mime_type", &self.mime_type)
             .finish()
     }
-}
-
-#[async_trait]
-pub trait SteamPlayerProfilePort: Send + Sync {
-    async fn summaries(&self, steam_ids: &[String]) -> IntegrationResult<Vec<SteamPlayerSummary>>;
-
-    async fn avatar(&self, url: &Url) -> IntegrationResult<SteamAvatarImage>;
 }
 
 #[derive(Debug, Clone)]
@@ -123,9 +115,17 @@ struct RawPlayerSummary {
     timecreated: Option<u64>,
 }
 
-#[async_trait]
-impl SteamPlayerProfilePort for SteamProfileClient {
-    async fn summaries(&self, steam_ids: &[String]) -> IntegrationResult<Vec<SteamPlayerSummary>> {
+impl SteamProfileClient {
+    /// Fetches bounded player summaries for 1..=100 canonical Steam64 IDs.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the API key is unconfigured, input IDs are invalid,
+    /// or the Steam Web API response fails validation.
+    pub async fn summaries(
+        &self,
+        steam_ids: &[String],
+    ) -> IntegrationResult<Vec<SteamPlayerSummary>> {
         validate_steam_ids(steam_ids)?;
         if self.api_key.is_empty() {
             return Err(IntegrationError::NotConfigured {
@@ -170,7 +170,13 @@ impl SteamPlayerProfilePort for SteamProfileClient {
         Ok(summaries)
     }
 
-    async fn avatar(&self, url: &Url) -> IntegrationResult<SteamAvatarImage> {
+    /// Downloads and validates a Steam avatar image from Valve's fixed HTTPS avatar CDN.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the URL is outside the CDN boundary, the HTTP request fails,
+    /// or the image bytes do not match a supported image format.
+    pub async fn avatar(&self, url: &Url) -> IntegrationResult<SteamAvatarImage> {
         validate_avatar_url(url)?;
         let response = self
             .http

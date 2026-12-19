@@ -1,19 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{AnalysisInputFingerprint, DomainError, EventKind, MatchAnalysis};
 
 pub const ROUND_REPLAY_WIRE_VERSION: u16 = 4;
-
-fn deserialize_required_nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Option::<T>::deserialize(deserializer)
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -198,7 +190,6 @@ pub struct RoundReplayMetadata {
     pub requested_tick_count: u32,
     pub accepted_tick_count: u32,
     pub event_tick_count: u32,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub freeze_end_tick: Option<u64>,
     pub players_per_frame: u32,
     pub fields: RoundReplayFields,
@@ -222,7 +213,6 @@ pub struct RoundReplayPlayer {
     pub current_equipment_value: u32,
     pub round_start_equipment_value: u32,
     pub has_helmet: bool,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub active_weapon_name: Option<String>,
     pub motion: crate::ReplayMotion,
 }
@@ -235,7 +225,6 @@ pub struct RoundReplayFrame {
     pub projectiles: Vec<crate::ReplayProjectile>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub weapon_fires: Vec<crate::ReplayWeaponFire>,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub bomb: Option<crate::ReplayBomb>,
 }
 

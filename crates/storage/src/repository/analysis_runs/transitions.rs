@@ -117,16 +117,8 @@ impl Storage {
                     completed_at.to_rfc3339(),
                 ],
             )?;
-            players::replace_player_match_projection(
-                &transaction,
-                &analysis,
-                &completed_at.to_rfc3339(),
-            )?;
-            lineups::replace_lineup_projection(
-                &transaction,
-                &analysis,
-                &completed_at.to_rfc3339(),
-            )?;
+            players::replace_player_match_projection(&transaction, &analysis)?;
+            lineups::replace_lineup_projection(&transaction, &analysis)?;
             put_demo_row(&transaction, &demo)?;
             transaction.commit()?;
             Ok(run)

@@ -32,27 +32,15 @@ impl Drop for RemoveOnDrop {
 }
 
 /// Creates a separate repair copy only when a complete file-info
-/// message is followed by one provably incomplete terminal message. The source
-/// is never opened for writing. Other malformed layouts remain rejected.
+/// message is followed by one provably incomplete terminal message, while
+/// cooperatively observing cancellation throughout header inspection, message
+/// scanning, and copying. The source is never opened for writing.
 ///
 /// # Errors
 ///
-/// Returns an error for invalid headers, unsafe destinations, I/O failures, or
-/// damage that is not the narrowly supported trailing-message case.
-pub fn create_terminal_tail_repair_copy(
-    source: impl AsRef<Path>,
-    destination: impl AsRef<Path>,
-) -> DemoResult<Option<TerminalTailRepairCopy>> {
-    create_terminal_tail_repair_copy_cancellable(source, destination, &ParseCancellation::default())
-}
-
-/// Creates the same bounded repair copy while cooperatively observing
-/// cancellation throughout header inspection, message scanning, and copying.
-///
-/// # Errors
-///
-/// Returns [`DemoError::Cancelled`] once cancellation is observed. A partial
-/// destination is removed before returning.
+/// Returns [`DemoError::Cancelled`] once cancellation is observed (removing any
+/// partial destination), or an error for invalid headers, unsafe destinations,
+/// I/O failures, or damage that is not the narrowly supported trailing-message case.
 pub fn create_terminal_tail_repair_copy_cancellable(
     source: impl AsRef<Path>,
     destination: impl AsRef<Path>,
@@ -264,9 +252,13 @@ mod tests {
         bytes.extend_from_slice(&[2, 2, 1, 9]);
         bytes.extend_from_slice(&[2, 3, 5, 7]);
         std::fs::write(&source, &bytes).unwrap();
-        let copy = create_terminal_tail_repair_copy(&source, &destination)
-            .unwrap()
-            .unwrap();
+        let copy = create_terminal_tail_repair_copy_cancellable(
+            &source,
+            &destination,
+            &ParseCancellation::default(),
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(copy.copied_bytes, 20);
         assert_eq!(std::fs::read(&destination).unwrap(), bytes[..20]);
         assert_eq!(std::fs::read(&source).unwrap(), bytes);
@@ -282,7 +274,12 @@ mod tests {
         bytes.extend_from_slice(&[1, 2, 9, 7]);
         std::fs::write(&source, bytes).unwrap();
         assert!(
-            create_terminal_tail_repair_copy(&source, temporary.path().join("repair.dem")).is_err()
+            create_terminal_tail_repair_copy_cancellable(
+                &source,
+                temporary.path().join("repair.dem"),
+                &ParseCancellation::default(),
+            )
+            .is_err()
         );
     }
 

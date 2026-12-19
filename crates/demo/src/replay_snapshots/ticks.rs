@@ -13,7 +13,7 @@ use vibe_cs_domain::{REPLAY_VIEW_TICKS, ReplayArtifact, ReplayFrame, ReplayReque
 use crate::{
     DemoError, DemoResult, ParseCancellation,
     demoparser_backend::parser_decode_error,
-    entity_replay::unsigned,
+    entity_fields::unsigned,
     worker_protocol::{RESPONSE_BYTES, WorkerResponse, write_message},
 };
 

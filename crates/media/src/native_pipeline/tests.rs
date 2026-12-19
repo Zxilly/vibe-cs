@@ -6,43 +6,8 @@ use std::{
     },
 };
 
-use super::job::NativeJob;
 use super::*;
 use crate::{build_audio_extraction_plan, native_probe_media};
-
-#[test]
-fn converts_generated_audio_extraction_to_a_native_job() {
-    let command = CommandSpec::default().args([
-        "-hide_banner",
-        "-nostdin",
-        "-y",
-        "-i",
-        "source.wav",
-        "-map",
-        "0:a:0",
-        "-vn",
-        "-c:a",
-        "aac",
-        "-b:a",
-        "192k",
-        "-progress",
-        "pipe:1",
-        "-stats_period",
-        "0.25",
-        "output.m4a",
-    ]);
-    let job = NativeJob::from_command(&command, Path::new("output.m4a")).unwrap();
-    assert_eq!(job.inputs.len(), 1);
-    assert_eq!(job.maps, ["0:a:0"]);
-    assert_eq!(job.audio_codec.as_deref(), Some("aac"));
-    assert!(job.disable_video);
-}
-
-#[test]
-fn rejects_options_outside_the_generated_native_contract() {
-    let command = CommandSpec::default().args(["-i", "source.mp4", "-shell", "bad", "out.mp4"]);
-    assert!(NativeJob::from_command(&command, Path::new("out.mp4")).is_err());
-}
 
 #[tokio::test]
 async fn extracts_audio_in_process_and_publishes_a_valid_m4a() {
@@ -69,15 +34,9 @@ async fn failed_primary_codec_retries_the_native_software_plan() {
     let output = directory.path().join("audio.m4a");
     write_test_wav(&source);
     let mut plan = build_audio_extraction_plan(&source, &output, 0.5).unwrap();
-    let fallback = plan.command.clone();
-    let codec = plan
-        .command
-        .args
-        .iter()
-        .position(|value| value == "aac")
-        .unwrap();
-    plan.command.args[codec] = "definitely_missing_encoder".into();
-    plan.fallback_command = Some(fallback);
+    let fallback = plan.job.clone();
+    plan.job.audio_codec = Some("definitely_missing_encoder".to_owned());
+    plan.fallback_job = Some(fallback);
 
     execute_native_filter_plan(&plan, &ProcessCancellation::default())
         .await

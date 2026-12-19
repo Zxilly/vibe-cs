@@ -1,14 +1,10 @@
-use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use tempfile::Builder;
 
-use crate::{
-    BackendError, BackendReport, CosmeticField, DemoRewriteBackend, LimitKind, RewriteError,
-    RewriteLimits, RewriteReport, RewriteRequest, Source2RewriteBackend,
-};
+use crate::{BackendError, LimitKind, RewriteError, RewriteLimits, RewriteReport, RewriteRequest};
 
 const DEMO_MAGIC: &[u8; 8] = b"PBDEMS2\0";
 
@@ -24,28 +20,6 @@ pub fn rewrite_demo(
     request: &RewriteRequest,
     limits: &RewriteLimits,
 ) -> Result<RewriteReport, RewriteError> {
-    rewrite_demo_with_backend(input, output, request, limits, &Source2RewriteBackend)
-}
-
-/// Safely rewrites a demo with an injected stream backend.
-///
-/// The facade owns validation, resource bounds, staging, synchronization, and
-/// same-directory atomic publication. The backend never receives a final path.
-///
-/// # Errors
-///
-/// Returns [`RewriteError`] when validation, the injected backend, bounded
-/// writing, synchronization, or atomic publication fails.
-pub fn rewrite_demo_with_backend<B>(
-    input: impl AsRef<Path>,
-    output: impl AsRef<Path>,
-    request: &RewriteRequest,
-    limits: &RewriteLimits,
-    backend: &B,
-) -> Result<RewriteReport, RewriteError>
-where
-    B: DemoRewriteBackend + ?Sized,
-{
     request.validate(limits)?;
     let paths = ResolvedPaths::new(input.as_ref(), output.as_ref())?;
     let mut input_file = File::open(&paths.input)
@@ -80,7 +54,8 @@ where
     let output_limit_exceeded;
     {
         let mut bounded = BoundedWriter::new(staging.as_file_mut(), limits.max_output_bytes);
-        backend_result = backend.rewrite(&mut input_file, &mut bounded, request, limits);
+        backend_result =
+            crate::source2_backend::rewrite(&mut input_file, &mut bounded, request, limits);
         output_limit_exceeded = bounded.limit_exceeded;
         if backend_result.is_ok() {
             bounded
@@ -102,7 +77,6 @@ where
         });
     }
     let rewrite = backend_result.map_err(map_backend_error)?;
-    validate_backend_report(&rewrite, request, limits)?;
     if !rewrite
         .patches
         .iter()
@@ -181,54 +155,6 @@ fn map_backend_error(error: BackendError) -> RewriteError {
         },
         other => RewriteError::Backend(other),
     }
-}
-
-fn validate_backend_report(
-    report: &BackendReport,
-    request: &RewriteRequest,
-    limits: &RewriteLimits,
-) -> Result<(), RewriteError> {
-    if report.entity_updates > limits.max_entity_updates {
-        return Err(RewriteError::LimitExceeded {
-            kind: LimitKind::EntityUpdates,
-            limit: limits.max_entity_updates,
-            observed: report.entity_updates,
-        });
-    }
-    if report.distinct_entities > limits.max_distinct_entities {
-        return Err(RewriteError::LimitExceeded {
-            kind: LimitKind::DistinctEntities,
-            limit: limits.max_distinct_entities,
-            observed: report.distinct_entities,
-        });
-    }
-    if report.patches.len() != request.patches.len() {
-        return Err(RewriteError::Backend(BackendError::Stream(
-            "backend returned the wrong number of patch reports".to_owned(),
-        )));
-    }
-    for (index, (patch_report, patch)) in report.patches.iter().zip(&request.patches).enumerate() {
-        if patch_report.patch_index != index {
-            return Err(RewriteError::Backend(BackendError::Stream(
-                "backend returned an out-of-order patch report".to_owned(),
-            )));
-        }
-        let expected = CosmeticField::ALL
-            .into_iter()
-            .filter(|field| patch.values.requested(*field))
-            .collect::<BTreeSet<_>>();
-        let actual = patch_report
-            .field_hits
-            .iter()
-            .map(|hit| hit.field)
-            .collect::<BTreeSet<_>>();
-        if expected != actual || actual.len() != patch_report.field_hits.len() {
-            return Err(RewriteError::Backend(BackendError::Stream(
-                "backend field-hit report does not match requested fields".to_owned(),
-            )));
-        }
-    }
-    Ok(())
 }
 
 fn validate_magic(file: &mut File, path: &Path) -> Result<(), RewriteError> {

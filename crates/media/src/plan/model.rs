@@ -6,14 +6,14 @@ use vibe_cs_domain::{
     TimelineClipMaterial, TrackKind, Transform,
 };
 
-use crate::CommandSpec;
+use crate::NativeJob;
 
 use super::encoder::{EncoderSelection, SOFTWARE_ENCODER};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct FilterPlan {
-    pub command: CommandSpec,
-    pub fallback_command: Option<CommandSpec>,
+    pub job: NativeJob,
+    pub fallback_job: Option<NativeJob>,
     pub temporary_output: PathBuf,
     pub final_output: PathBuf,
     pub duration_seconds: f64,
@@ -57,27 +57,12 @@ impl Default for EditorRenderOptions {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct TimedTextOverlay {
-    pub text: String,
-    pub start_seconds: f64,
-    pub end_seconds: f64,
-    pub x: f64,
-    pub y: f64,
-    pub font_size: f64,
-    pub color: String,
-    pub background: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
 pub struct SingleInputTranscodeOptions {
     pub duration_seconds: f64,
     pub width: u32,
     pub height: u32,
     pub fps: u32,
     pub has_audio: bool,
-    pub fade_in_seconds: f64,
-    pub fade_out_seconds: f64,
-    pub overlays: Vec<TimedTextOverlay>,
     pub encoder: EncoderSelection,
     pub quality: u8,
 }

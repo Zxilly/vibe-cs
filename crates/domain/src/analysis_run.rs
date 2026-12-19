@@ -6,14 +6,6 @@ use uuid::Uuid;
 pub const MAX_ANALYSIS_RUN_EVENTS: u32 = 32;
 pub const MAX_ANALYSIS_RUN_DETAIL_CHARS: usize = 2_000;
 
-fn deserialize_required_nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Option::<T>::deserialize(deserializer)
-}
-
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
@@ -43,7 +35,6 @@ pub enum AnalysisRunStage {
     ValidatingInput,
     ParserQueued,
     ParserRunning,
-    VerifyingInputAfterParse,
     Projecting,
     Completed,
     Failed,
@@ -56,9 +47,7 @@ impl AnalysisRunStage {
     pub const fn status(self) -> AnalysisRunStatus {
         match self {
             Self::ValidatingInput | Self::ParserQueued => AnalysisRunStatus::Queued,
-            Self::ParserRunning | Self::VerifyingInputAfterParse | Self::Projecting => {
-                AnalysisRunStatus::Running
-            }
+            Self::ParserRunning | Self::Projecting => AnalysisRunStatus::Running,
             Self::Completed => AnalysisRunStatus::Completed,
             Self::Failed => AnalysisRunStatus::Failed,
             Self::Interrupted => AnalysisRunStatus::Interrupted,
@@ -80,8 +69,7 @@ impl AnalysisRunStage {
             (self, next),
             (Self::ValidatingInput, Self::ParserQueued)
                 | (Self::ParserQueued, Self::ParserRunning)
-                | (Self::ParserRunning, Self::VerifyingInputAfterParse)
-                | (Self::VerifyingInputAfterParse, Self::Projecting)
+                | (Self::ParserRunning, Self::Projecting)
                 | (Self::Projecting, Self::Completed)
         ) || (!self.is_terminal()
             && matches!(next, Self::Failed | Self::Interrupted | Self::Cancelled))
@@ -94,17 +82,13 @@ impl AnalysisRunStage {
 pub struct AnalysisRun {
     pub id: Uuid,
     pub demo_id: Uuid,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub input_sha256: Option<String>,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub input_size: Option<u64>,
     pub status: AnalysisRunStatus,
     pub stage: AnalysisRunStage,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub error: Option<String>,
     /// The classified reason beside the free-text one — see
     /// [`crate::JobFailureCode`].
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub error_code: Option<crate::JobFailureCode>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -118,7 +102,6 @@ pub struct AnalysisRunEvent {
     pub sequence: u32,
     pub stage: AnalysisRunStage,
     pub message_code: AnalysisRunEventCode,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub detail: Option<String>,
     pub created_at: DateTime<Utc>,
 }
@@ -130,7 +113,6 @@ pub enum AnalysisRunEventCode {
     InputValidationStarted,
     InputVerified,
     ParserStarted,
-    InputRevalidationStarted,
     ProjectionStarted,
     Completed,
     Failed,
@@ -145,7 +127,6 @@ impl AnalysisRunEventCode {
             Self::InputValidationStarted => AnalysisRunStage::ValidatingInput,
             Self::InputVerified => AnalysisRunStage::ParserQueued,
             Self::ParserStarted => AnalysisRunStage::ParserRunning,
-            Self::InputRevalidationStarted => AnalysisRunStage::VerifyingInputAfterParse,
             Self::ProjectionStarted => AnalysisRunStage::Projecting,
             Self::Completed => AnalysisRunStage::Completed,
             Self::Failed => AnalysisRunStage::Failed,
@@ -173,46 +154,7 @@ pub struct AnalysisInputFingerprint {
 
 #[cfg(test)]
 mod tests {
-    use chrono::Utc;
-    use serde_json::json;
-    use uuid::Uuid;
-
     use super::*;
-
-    fn current_run() -> AnalysisRun {
-        let now = Utc::now();
-        AnalysisRun {
-            id: Uuid::new_v4(),
-            demo_id: Uuid::new_v4(),
-            input_sha256: None,
-            input_size: None,
-            status: AnalysisRunStatus::Queued,
-            stage: AnalysisRunStage::ValidatingInput,
-            error: None,
-            error_code: None,
-            created_at: now,
-            updated_at: now,
-        }
-    }
-
-    #[test]
-    fn analysis_run_requires_the_complete_current_shape() {
-        let current = serde_json::to_value(current_run()).expect("current analysis run");
-        serde_json::from_value::<AnalysisRun>(current.clone()).expect("current run shape");
-
-        for field in ["input_sha256", "input_size", "error"] {
-            let mut missing = current.clone();
-            missing.as_object_mut().unwrap().remove(field);
-            assert!(
-                serde_json::from_value::<AnalysisRun>(missing).is_err(),
-                "missing required nullable field {field} must be rejected"
-            );
-        }
-
-        let mut retired = current;
-        retired["progress_percent"] = json!(37);
-        assert!(serde_json::from_value::<AnalysisRun>(retired).is_err());
-    }
 
     #[test]
     fn analysis_run_stage_transitions_only_follow_proven_boundaries() {
@@ -220,14 +162,7 @@ mod tests {
             AnalysisRunStage::ValidatingInput.can_transition_to(AnalysisRunStage::ParserQueued)
         );
         assert!(AnalysisRunStage::ParserQueued.can_transition_to(AnalysisRunStage::ParserRunning));
-        assert!(
-            AnalysisRunStage::ParserRunning
-                .can_transition_to(AnalysisRunStage::VerifyingInputAfterParse)
-        );
-        assert!(
-            AnalysisRunStage::VerifyingInputAfterParse
-                .can_transition_to(AnalysisRunStage::Projecting)
-        );
+        assert!(AnalysisRunStage::ParserRunning.can_transition_to(AnalysisRunStage::Projecting));
         assert!(AnalysisRunStage::Projecting.can_transition_to(AnalysisRunStage::Completed));
         assert!(AnalysisRunStage::ParserQueued.can_transition_to(AnalysisRunStage::Failed));
         assert!(AnalysisRunStage::ParserRunning.can_transition_to(AnalysisRunStage::Interrupted));
@@ -241,7 +176,6 @@ mod tests {
             AnalysisRunStage::ValidatingInput,
             AnalysisRunStage::ParserQueued,
             AnalysisRunStage::ParserRunning,
-            AnalysisRunStage::VerifyingInputAfterParse,
             AnalysisRunStage::Projecting,
         ] {
             assert!(stage.can_transition_to(AnalysisRunStage::Cancelled));

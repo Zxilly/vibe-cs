@@ -59,8 +59,6 @@ use crate::{
 };
 
 use self::cosmetics::resolve_model_ref_parts;
-#[allow(unused_imports)]
-pub(crate) use self::types::ApertureRect;
 pub(crate) use self::types::compute_aperture_rect;
 pub use self::{
     session::ViewportSession,

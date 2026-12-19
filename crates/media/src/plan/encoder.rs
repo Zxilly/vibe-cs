@@ -1,5 +1,3 @@
-use std::ffi::OsString;
-
 use crate::{MediaError, MediaResult};
 
 pub(super) const SOFTWARE_ENCODER: &str = "libopenh264";
@@ -61,32 +59,26 @@ const fn quality_to_quantizer(quality: u8) -> u8 {
     35 - (quality / 4)
 }
 
-pub(super) fn encoder_quality_args(encoder: &str, quality: u8) -> Vec<OsString> {
+pub(super) fn encoder_quality_options(encoder: &str, quality: u8) -> Vec<(String, String)> {
     let value = quality_to_quantizer(quality).to_string();
     match encoder {
-        "h264_nvenc" | "hevc_nvenc" => vec![OsString::from("-cq:v"), OsString::from(value)],
-        "h264_qsv" => vec![OsString::from("-global_quality"), OsString::from(value)],
+        "h264_nvenc" | "hevc_nvenc" => vec![("cq".to_owned(), value)],
+        "h264_qsv" => vec![("global_quality".to_owned(), value)],
         "h264_amf" => vec![
-            OsString::from("-qp_i"),
-            OsString::from(&value),
-            OsString::from("-qp_p"),
-            OsString::from(value),
+            ("qp_i".to_owned(), value.clone()),
+            ("qp_p".to_owned(), value),
         ],
         "h264_mf" => vec![
-            OsString::from("-rate_control"),
-            OsString::from("quality"),
-            OsString::from("-quality"),
-            OsString::from(quality.min(100).to_string()),
+            ("rate_control".to_owned(), "quality".to_owned()),
+            ("quality".to_owned(), quality.min(100).to_string()),
         ],
         // OpenH264 has no CRF option. Bound its actual quantizer instead of
         // assigning the same bitrate to every resolution, FPS and scene.
         // Fixed QP deliberately lets high-detail exports use larger files.
         "libopenh264" => vec![
-            OsString::from("-qmin"),
-            OsString::from(&value),
-            OsString::from("-qmax"),
-            OsString::from(value),
+            ("qmin".to_owned(), value.clone()),
+            ("qmax".to_owned(), value),
         ],
-        _ => vec![OsString::from("-crf"), OsString::from(value)],
+        _ => vec![("crf".to_owned(), value)],
     }
 }

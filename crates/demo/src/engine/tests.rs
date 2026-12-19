@@ -1,21 +1,36 @@
 use std::collections::HashMap;
 
 use serde_json::{Value, json};
-use source2_demo::prelude::*;
-use source2_demo::proto::CMsgPlayerInfo;
 use vibe_cs_domain::EventKind;
 
 use super::{
-    ParsedEvent, build_rounds_and_players, build_teams,
-    identities::{canonical_player_id, register_player_info, resolved_spectator_slots},
-    observer::{
-        GameRulesRoundCapture, GameRulesRoundRecord, GameRulesRoundSnapshot,
-        map_name_from_demo_message, map_name_from_net_message, map_name_from_svc_message,
-    },
+    ParsedEvent, PlayerIdentities, PlayerIdentity, build_rounds_and_players, build_teams,
+    identities::{canonical_player_id, resolved_spectator_slots},
     spectator_slot_from_userid, timeline_event,
 };
 
 mod parsing;
+
+pub(super) fn insert_player(
+    identities: &mut PlayerIdentities,
+    user_id: i32,
+    steam_id: u64,
+    name: &str,
+    spectator_slot: Option<u8>,
+    spectator_slot_conflicted: bool,
+) {
+    let stable_id = steam_id.to_string();
+    let identity = PlayerIdentity {
+        stable_id: stable_id.clone(),
+        name: name.to_owned(),
+        spectator_slot,
+        spectator_slot_conflicted,
+    };
+    identities.insert(stable_id, identity.clone());
+    let low_user_id = user_id & 0xff;
+    identities.insert(low_user_id.to_string(), identity.clone());
+    identities.insert(format!("userid:{low_user_id}"), identity);
+}
 
 fn raw(tick: u64, name: &str, fields: &Value) -> ParsedEvent {
     ParsedEvent {
@@ -27,124 +42,6 @@ fn raw(tick: u64, name: &str, fields: &Value) -> ParsedEvent {
 }
 
 #[test]
-fn extracts_map_name_from_trusted_protocol_metadata() {
-    let header = source2_demo::proto::CDemoFileHeader {
-        demo_file_stamp: "PBDEMS2".to_owned(),
-        map_name: Some("de_mirage".to_owned()),
-        ..Default::default()
-    };
-    let signon = source2_demo::proto::CNetMsgSignonState {
-        map_name: Some("de_anubis".to_owned()),
-        ..Default::default()
-    };
-    let cleared = source2_demo::proto::CSvcMsgClearAllStringTables {
-        mapname: Some("de_inferno".to_owned()),
-        ..Default::default()
-    };
-
-    assert_eq!(
-        map_name_from_demo_message(EDemoCommands::DemFileHeader, &header.encode_to_vec())
-            .as_deref(),
-        Some("de_mirage")
-    );
-    assert_eq!(
-        map_name_from_net_message(NetMessages::NetSignonState, &signon.encode_to_vec()).as_deref(),
-        Some("de_anubis")
-    );
-    assert_eq!(
-        map_name_from_svc_message(
-            SvcMessages::SvcClearAllStringTables,
-            &cleared.encode_to_vec()
-        )
-        .as_deref(),
-        Some("de_inferno")
-    );
-    assert_eq!(map_name_from_net_message(NetMessages::NetTick, &[]), None);
-    assert_eq!(map_name_from_svc_message(SvcMessages::SvcPrint, &[]), None);
-    assert_eq!(
-        map_name_from_demo_message(EDemoCommands::DemStop, &[]),
-        None
-    );
-}
-
-#[test]
-fn game_rules_round_state_emits_once_per_completed_round() {
-    let mut capture = GameRulesRoundCapture::default();
-    capture.observe(
-        1,
-        GameRulesRoundSnapshot {
-            total_rounds_played: 0,
-            round_start_number: 0,
-            winner_team: 3,
-            end_reason: 12,
-            end_message: "#SFUI_Notice_Target_Saved".to_owned(),
-        },
-    );
-    capture.observe(
-        4_041,
-        GameRulesRoundSnapshot {
-            total_rounds_played: 1,
-            round_start_number: 0,
-            winner_team: 3,
-            end_reason: 8,
-            end_message: "#SFUI_Notice_CTs_Win".to_owned(),
-        },
-    );
-    capture.observe(
-        4_042,
-        GameRulesRoundSnapshot {
-            total_rounds_played: 1,
-            round_start_number: 0,
-            winner_team: 3,
-            end_reason: 8,
-            end_message: "#SFUI_Notice_CTs_Win".to_owned(),
-        },
-    );
-    capture.observe(
-        4_361,
-        GameRulesRoundSnapshot {
-            total_rounds_played: 1,
-            round_start_number: 1,
-            winner_team: 3,
-            end_reason: 8,
-            end_message: "#SFUI_Notice_CTs_Win".to_owned(),
-        },
-    );
-    capture.observe(
-        9_461,
-        GameRulesRoundSnapshot {
-            total_rounds_played: 2,
-            round_start_number: 1,
-            winner_team: 2,
-            end_reason: 1,
-            end_message: "#SFUI_Notice_Target_Bombed".to_owned(),
-        },
-    );
-
-    assert_eq!(
-        capture.into_records(),
-        vec![
-            GameRulesRoundRecord {
-                number: 1,
-                start_tick: 1,
-                end_tick: 4_041,
-                winner_team: 3,
-                end_reason: 8,
-                end_message: "#SFUI_Notice_CTs_Win".to_owned(),
-            },
-            GameRulesRoundRecord {
-                number: 2,
-                start_tick: 4_361,
-                end_tick: 9_461,
-                winner_team: 2,
-                end_reason: 1,
-                end_message: "#SFUI_Notice_Target_Bombed".to_owned(),
-            },
-        ]
-    );
-}
-
-#[test]
 fn maps_actual_round_events_and_player_stats() {
     let mut identities = HashMap::new();
     for (user_id, steam_id, name) in [
@@ -152,14 +49,13 @@ fn maps_actual_round_events_and_player_stats() {
         (8, 76_561_198_000_000_008, "Bob"),
         (9, 76_561_198_000_000_009, "Charlie"),
     ] {
-        register_player_info(
+        insert_player(
             &mut identities,
-            &CMsgPlayerInfo {
-                name: Some(name.to_owned()),
-                userid: Some(user_id),
-                steamid: Some(steam_id),
-                ..CMsgPlayerInfo::default()
-            },
+            user_id,
+            steam_id,
+            name,
+            spectator_slot_from_userid(user_id),
+            false,
         );
     }
     let events = vec![
@@ -228,15 +124,13 @@ fn maps_actual_round_events_and_player_stats() {
 #[test]
 fn userinfo_identity_maps_event_userid_to_steam64() {
     let mut identities = HashMap::new();
-    register_player_info(
+    insert_player(
         &mut identities,
-        &CMsgPlayerInfo {
-            name: Some("Player One".to_owned()),
-            xuid: Some(76_561_198_000_000_123),
-            userid: Some(42),
-            steamid: Some(76_561_198_000_000_123),
-            ..CMsgPlayerInfo::default()
-        },
+        42,
+        76_561_198_000_000_123,
+        "Player One",
+        spectator_slot_from_userid(42),
+        false,
     );
 
     assert_eq!(
@@ -251,15 +145,13 @@ fn userinfo_identity_maps_event_userid_to_steam64() {
 #[test]
 fn source2_userinfo_low_byte_becomes_one_based_spectator_slot() {
     let mut identities = HashMap::new();
-    register_player_info(
+    insert_player(
         &mut identities,
-        &CMsgPlayerInfo {
-            name: Some("Player One".to_owned()),
-            xuid: Some(76_561_198_000_000_123),
-            userid: Some(0x12_0007),
-            steamid: Some(76_561_198_000_000_123),
-            ..CMsgPlayerInfo::default()
-        },
+        0x12_0007,
+        76_561_198_000_000_123,
+        "Player One",
+        spectator_slot_from_userid(0x12_0007),
+        false,
     );
     let events = vec![
         raw(10, "round_start", &json!({})),
@@ -284,25 +176,21 @@ fn source2_userinfo_low_byte_becomes_one_based_spectator_slot() {
 #[test]
 fn conflicting_or_shared_source2_userinfo_slots_are_unavailable() {
     let mut identities = HashMap::new();
-    for (steam_id, user_id) in [(76_561_198_000_000_001, 7), (76_561_198_000_000_002, 7)] {
-        register_player_info(
-            &mut identities,
-            &CMsgPlayerInfo {
-                name: Some(steam_id.to_string()),
-                userid: Some(user_id),
-                steamid: Some(steam_id),
-                ..CMsgPlayerInfo::default()
-            },
-        );
-    }
-    register_player_info(
+    insert_player(
         &mut identities,
-        &CMsgPlayerInfo {
-            name: Some("conflict".to_owned()),
-            userid: Some(8),
-            steamid: Some(76_561_198_000_000_001),
-            ..CMsgPlayerInfo::default()
-        },
+        7,
+        76_561_198_000_000_001,
+        "conflict",
+        None,
+        true,
+    );
+    insert_player(
+        &mut identities,
+        7,
+        76_561_198_000_000_002,
+        "76561198000000002",
+        spectator_slot_from_userid(7),
+        false,
     );
     let slots = resolved_spectator_slots(&identities);
 
@@ -311,13 +199,13 @@ fn conflicting_or_shared_source2_userinfo_slots_are_unavailable() {
 
     let mut shared = HashMap::new();
     for steam_id in [76_561_198_000_000_001, 76_561_198_000_000_002] {
-        register_player_info(
+        insert_player(
             &mut shared,
-            &CMsgPlayerInfo {
-                userid: Some(7),
-                steamid: Some(steam_id),
-                ..CMsgPlayerInfo::default()
-            },
+            7,
+            steam_id,
+            &steam_id.to_string(),
+            spectator_slot_from_userid(7),
+            false,
         );
     }
     assert_eq!(resolved_spectator_slots(&shared).len(), 0);

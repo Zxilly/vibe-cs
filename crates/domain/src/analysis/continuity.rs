@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use ts_rs::TS;
 
 use super::{EventKind, MatchAnalysis, RoundSummary};
 
@@ -91,8 +90,7 @@ impl MatchAnalysis {
 ///
 /// It is a slot, not a side: `A` is whichever lineup the projection anchored
 /// on, not the terrorists. Nothing here maps to CT/T.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum TeamSlot {
     A,
     B,

@@ -8,30 +8,6 @@ use uuid::Uuid;
 
 use crate::{PlatformError, PlatformResult, io_error};
 
-pub(crate) fn write_new_synced(path: &Path, bytes: &[u8]) -> PlatformResult<()> {
-    ensure_file_parent(path)?;
-    let mut file = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(path)
-        .map_err(|error| io_error("creating file", path, error))?;
-    if let Err(error) = write_and_sync(&mut file, bytes) {
-        drop(file);
-        let _ = fs::remove_file(path);
-        return Err(io_error("writing file", path, error));
-    }
-    sync_parent(path)
-}
-
-/// Atomically replaces an absolute managed file with flushed bytes.
-///
-/// # Errors
-///
-/// Returns an error when the target is unsafe or the durable write cannot complete.
-pub fn atomic_write(path: &Path, bytes: &[u8]) -> PlatformResult<()> {
-    atomic_write_with_mode(path, bytes, PublishMode::Replace)
-}
-
 /// Atomically publishes a new absolute managed file without overwriting an existing target.
 ///
 /// # Errors
@@ -39,12 +15,11 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> PlatformResult<()> {
 /// Returns an error when the target exists, is unsafe, or the durable write cannot complete.
 pub fn atomic_write_new(path: &Path, bytes: &[u8]) -> PlatformResult<()> {
     if path.exists() {
-        return Err(PlatformError::RecoveryPending);
+        return Err(PlatformError::InvalidInput(format!(
+            "target path already exists: {}",
+            path.display()
+        )));
     }
-    atomic_write_with_mode(path, bytes, PublishMode::CreateNew)
-}
-
-fn atomic_write_with_mode(path: &Path, bytes: &[u8], mode: PublishMode) -> PlatformResult<()> {
     ensure_file_parent(path)?;
     let temporary = temporary_path(path)?;
     let result = (|| {
@@ -56,24 +31,13 @@ fn atomic_write_with_mode(path: &Path, bytes: &[u8], mode: PublishMode) -> Platf
         write_and_sync(&mut file, bytes)
             .map_err(|error| io_error("writing temporary file", &temporary, error))?;
         drop(file);
-        publish_file(&temporary, path, mode)?;
+        publish_file(&temporary, path)?;
         sync_parent(path)
     })();
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
     }
     result
-}
-
-#[derive(Debug, Clone, Copy)]
-enum PublishMode {
-    CreateNew,
-    Replace,
-}
-
-pub(crate) fn remove_file_synced(path: &Path) -> PlatformResult<()> {
-    fs::remove_file(path).map_err(|error| io_error("removing file", path, error))?;
-    sync_parent(path)
 }
 
 fn write_and_sync(file: &mut File, bytes: &[u8]) -> std::io::Result<()> {
@@ -108,13 +72,11 @@ fn temporary_path(path: &Path) -> PlatformResult<PathBuf> {
 }
 
 #[cfg(windows)]
-fn publish_file(source: &Path, destination: &Path, mode: PublishMode) -> PlatformResult<()> {
+fn publish_file(source: &Path, destination: &Path) -> PlatformResult<()> {
     use std::os::windows::ffi::OsStrExt;
 
     use windows::{
-        Win32::Storage::FileSystem::{
-            MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
-        },
+        Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW},
         core::PCWSTR,
     };
 
@@ -125,26 +87,26 @@ fn publish_file(source: &Path, destination: &Path, mode: PublishMode) -> Platfor
     let source = wide(source);
     let destination = wide(destination);
     // SAFETY: both buffers are NUL-terminated and remain alive for the call.
-    let flags = match mode {
-        PublishMode::CreateNew => MOVEFILE_WRITE_THROUGH,
-        PublishMode::Replace => MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-    };
-    unsafe { MoveFileExW(PCWSTR(source.as_ptr()), PCWSTR(destination.as_ptr()), flags) }
-        .map_err(|error| PlatformError::Windows(format!("atomically publishing file: {error}")))
+    unsafe {
+        MoveFileExW(
+            PCWSTR(source.as_ptr()),
+            PCWSTR(destination.as_ptr()),
+            MOVEFILE_WRITE_THROUGH,
+        )
+    }
+    .map_err(|error| PlatformError::Windows(format!("atomically publishing file: {error}")))
 }
 
 #[cfg(not(windows))]
-fn publish_file(source: &Path, destination: &Path, mode: PublishMode) -> PlatformResult<()> {
-    let publication = match mode {
-        PublishMode::Replace => fs::rename(source, destination),
-        PublishMode::CreateNew => fs::hard_link(source, destination).map(|()| {
+fn publish_file(source: &Path, destination: &Path) -> PlatformResult<()> {
+    fs::hard_link(source, destination)
+        .map(|()| {
             // Once the hard link exists, publication is committed. A failure to
             // remove the uniquely named temporary file may leave an orphan but
             // must not report that the durable destination was not published.
             let _ = fs::remove_file(source);
-        }),
-    };
-    publication.map_err(|error| io_error("atomically publishing file", destination, error))
+        })
+        .map_err(|error| io_error("atomically publishing file", destination, error))
 }
 
 #[cfg(windows)]

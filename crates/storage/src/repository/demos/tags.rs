@@ -2,8 +2,7 @@ use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use uuid::Uuid;
 use vibe_cs_domain::{
-    DemoMatchSource, DemoMetadata, DemoMetadataBatchUpdate, DemoMetadataUpdate, DemoRecord,
-    DemoTag, DemoTagCreate,
+    DemoMatchSource, DemoMetadata, DemoMetadataBatchUpdate, DemoMetadataUpdate, DemoRecord, DemoTag,
 };
 
 use super::put_demo_row;
@@ -11,89 +10,6 @@ use crate::repository::{Storage, get_document, parse_repository_datetime};
 use crate::{Result, StorageError};
 
 impl Storage {
-    pub async fn create_demo_tag(&self, input: DemoTagCreate) -> Result<DemoTag> {
-        let input = input.normalize()?;
-        self.run(move |connection| {
-            let now = Utc::now();
-            let tag = DemoTag {
-                id: Uuid::new_v4(),
-                name: input.name,
-                color: input.color,
-                created_at: now,
-                updated_at: now,
-            };
-            connection.execute(
-                "INSERT INTO review_tags(id, name, name_key, color, created_at, updated_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![
-                    tag.id.to_string(),
-                    tag.name,
-                    tag.name.to_lowercase(),
-                    tag.color,
-                    tag.created_at.to_rfc3339(),
-                    tag.updated_at.to_rfc3339(),
-                ],
-            )?;
-            Ok(tag)
-        })
-        .await
-    }
-
-    pub async fn list_demo_tags(&self) -> Result<Vec<DemoTag>> {
-        self.run(move |connection| {
-            let mut statement = connection.prepare(
-                "SELECT id, name, color, created_at, updated_at FROM review_tags \
-                 ORDER BY name_key ASC, name ASC, id ASC",
-            )?;
-            let rows = statement.query_map([], read_demo_tag)?;
-            rows.collect::<std::result::Result<Vec<_>, _>>()
-                .map_err(Into::into)
-        })
-        .await
-    }
-
-    pub async fn update_demo_tag(&self, id: Uuid, input: DemoTagCreate) -> Result<Option<DemoTag>> {
-        let input = input.normalize()?;
-        self.run(move |connection| {
-            let Some(created_at) = connection
-                .query_row(
-                    "SELECT created_at FROM review_tags WHERE id = ?1",
-                    [id.to_string()],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()?
-            else {
-                return Ok(None);
-            };
-            let updated_at = Utc::now();
-            connection.execute(
-                "UPDATE review_tags SET name = ?2, name_key = ?3, color = ?4, updated_at = ?5 WHERE id = ?1",
-                params![
-                    id.to_string(),
-                    input.name,
-                    input.name.to_lowercase(),
-                    input.color,
-                    updated_at.to_rfc3339(),
-                ],
-            )?;
-            Ok(Some(DemoTag {
-                id,
-                name: input.name,
-                color: input.color,
-                created_at: parse_repository_datetime(&created_at)?,
-                updated_at,
-            }))
-        })
-        .await
-    }
-
-    pub async fn delete_demo_tag(&self, id: Uuid) -> Result<bool> {
-        self.run(move |connection| {
-            Ok(connection.execute("DELETE FROM review_tags WHERE id = ?1", [id.to_string()])? > 0)
-        })
-        .await
-    }
-
     pub async fn get_demo_metadata(&self, id: Uuid) -> Result<Option<DemoMetadata>> {
         self.run(move |connection| read_demo_metadata(connection, id))
             .await

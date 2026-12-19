@@ -1,12 +1,12 @@
-use std::{collections::HashMap, ffi::OsString, fmt::Write as _, hash::BuildHasher, path::Path};
+use std::{collections::HashMap, fmt::Write as _, hash::BuildHasher, path::Path};
 
 use vibe_cs_domain::{EditorKeyframeProperty, EditorSpeedSegment, Project, TrackKind};
 
-use crate::{CommandSpec, MediaError, MediaResult};
+use crate::{MediaError, MediaResult, NativeInput, NativeJob, native_pipeline::job::seconds_to_us};
 
 use super::{
     audio::{build_audio_filter, source_has_audio},
-    encoder::{encoder_quality_args, validated_encoder},
+    encoder::{encoder_quality_options, validated_encoder},
     keyframes::keyframe_expression,
     model::{
         EditorMediaKind, EditorMediaSource, EditorRenderOptions, FilterPlan, PreparedEditorClip,
@@ -18,7 +18,7 @@ use super::{
     visual::build_visual_filter,
 };
 
-/// Builds a complete montage plan with probed duration/audio metadata and an
+/// Builds a complete project render plan with probed duration/audio metadata and an
 /// optional software fallback command.
 ///
 /// # Errors
@@ -50,36 +50,27 @@ pub fn build_project_plan_with_sources<S: BuildHasher>(
     let duration = range_end - range_start;
     let temporary = temporary_output_path(output)?;
     let primary_encoder = validated_encoder(&options.encoder.primary)?;
-    let command = build_editor_command(
+    let job = build_editor_job(
         &project,
         assets,
-        &temporary,
         options,
         range_start,
         range_end,
         primary_encoder,
     )?;
-    let fallback_command = options
+    let fallback_job = options
         .encoder
         .fallback
         .as_deref()
         .map(validated_encoder)
         .transpose()?
         .map(|fallback| {
-            build_editor_command(
-                &project,
-                assets,
-                &temporary,
-                options,
-                range_start,
-                range_end,
-                fallback,
-            )
+            build_editor_job(&project, assets, options, range_start, range_end, fallback)
         })
         .transpose()?;
     Ok(FilterPlan {
-        command,
-        fallback_command,
+        job,
+        fallback_job,
         temporary_output: temporary,
         final_output: output.to_path_buf(),
         duration_seconds: duration,
@@ -169,24 +160,21 @@ fn source_offset_at(segments: &[EditorSpeedSegment], time: f64) -> f64 {
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_editor_command<S: BuildHasher>(
+fn build_editor_job<S: BuildHasher>(
     project: &RenderProject,
     assets: &HashMap<String, EditorMediaSource, S>,
-    temporary: &Path,
     options: &EditorRenderOptions,
     range_start: f64,
     range_end: f64,
     encoder: &str,
-) -> MediaResult<CommandSpec> {
+) -> MediaResult<NativeJob> {
     let duration = range_end - range_start;
-    let mut command = CommandSpec::default().args(["-hide_banner", "-nostdin", "-y"]);
+    let mut inputs = Vec::new();
     let mut prepared = Vec::new();
     let any_solo = project
         .tracks
         .iter()
         .any(|track| !track.hidden && !track.muted && track.solo);
-    let mut next_input = 0_usize;
     let mut tracks = project
         .tracks
         .iter()
@@ -243,6 +231,7 @@ fn build_editor_command<S: BuildHasher>(
                 if audio_only_suppressed {
                     None
                 } else {
+                    let index = inputs.len();
                     if source.kind == EditorMediaKind::Image {
                         if !clip.speed_segments.is_empty() {
                             return Err(MediaError::InvalidInput(format!(
@@ -250,19 +239,14 @@ fn build_editor_command<S: BuildHasher>(
                                 clip.id
                             )));
                         }
-                        command = command.args([
-                            OsString::from("-loop"),
-                            OsString::from("1"),
-                            OsString::from("-framerate"),
-                            OsString::from(project.fps.to_string()),
-                            OsString::from("-t"),
-                            OsString::from(format!("{:.6}", rendered_duration * clip.speed)),
-                        ]);
+                        inputs.push(NativeInput::image(
+                            &source.path,
+                            project.fps,
+                            rendered_duration * clip.speed,
+                        )?);
+                    } else {
+                        inputs.push(NativeInput::file(&source.path)?);
                     }
-                    command = command
-                        .args([OsString::from("-i"), source.path.as_os_str().to_os_string()]);
-                    let index = next_input;
-                    next_input += 1;
                     Some(index)
                 }
             } else {
@@ -292,16 +276,12 @@ fn build_editor_command<S: BuildHasher>(
         ));
     }
 
-    command = command.args([
-        OsString::from("-f"),
-        OsString::from("lavfi"),
-        OsString::from("-i"),
-        OsString::from(format!(
-            "color=c=black:s={}x{}:r={}:d={duration:.6}",
-            project.width, project.height, project.fps
-        )),
-    ]);
-    let mut filters = vec![format!("[{next_input}:v]format=rgba[base]")];
+    let base_input = inputs.len();
+    inputs.push(NativeInput::lavfi(format!(
+        "color=c=black:s={}x{}:r={}:d={duration:.6}",
+        project.width, project.height, project.fps
+    )));
+    let mut filters = vec![format!("[{base_input}:v]format=rgba[base]")];
     let mut previous_video = "base".to_owned();
     let mut audio_labels = Vec::new();
     for (index, item) in prepared.iter().enumerate() {
@@ -379,39 +359,24 @@ fn build_editor_command<S: BuildHasher>(
             ));
         }
     }
-    command = command.args([
-        OsString::from("-filter_complex"),
-        OsString::from(filters.join(";")),
-        OsString::from("-map"),
-        OsString::from("[outv]"),
-        OsString::from("-map"),
-        OsString::from("[outa]"),
-        OsString::from("-c:v"),
-        OsString::from(encoder),
-        OsString::from("-colorspace"),
-        OsString::from("bt709"),
-        OsString::from("-color_primaries"),
-        OsString::from("bt709"),
-        OsString::from("-color_trc"),
-        OsString::from("bt709"),
-        OsString::from("-color_range"),
-        OsString::from("tv"),
-    ]);
-    command = command.args(encoder_quality_args(encoder, options.quality));
-    command = command.args([
-        OsString::from("-c:a"),
-        OsString::from("aac"),
-        OsString::from("-b:a"),
-        OsString::from("192k"),
-        OsString::from("-t"),
-        OsString::from(format!("{duration:.6}")),
-        OsString::from("-progress"),
-        OsString::from("pipe:1"),
-        OsString::from("-stats_period"),
-        OsString::from("0.25"),
-        OsString::from("-movflags"),
-        OsString::from("+faststart"),
-        temporary.as_os_str().to_os_string(),
-    ]);
-    Ok(command)
+    let mut video_options = vec![
+        ("colorspace".to_owned(), "bt709".to_owned()),
+        ("color_primaries".to_owned(), "bt709".to_owned()),
+        ("color_trc".to_owned(), "bt709".to_owned()),
+        ("color_range".to_owned(), "tv".to_owned()),
+    ];
+    video_options.extend(encoder_quality_options(encoder, options.quality));
+    Ok(NativeJob {
+        inputs,
+        filter: Some(filters.join(";")),
+        maps: vec!["[outv]".to_owned(), "[outa]".to_owned()],
+        video_codec: Some(encoder.to_owned()),
+        audio_codec: Some("aac".to_owned()),
+        video_options,
+        audio_bitrate: Some("192k".to_owned()),
+        duration_us: Some(seconds_to_us(duration, "duration")?),
+        disable_video: false,
+        disable_audio: false,
+        faststart: true,
+    })
 }

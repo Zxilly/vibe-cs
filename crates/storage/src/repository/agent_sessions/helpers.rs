@@ -1,24 +1,10 @@
 use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 use uuid::Uuid;
-use vibe_cs_domain::{AgentSession, AgentSessionEntry, AgentTurnStatus, AgentWorkspaceSettings};
+use vibe_cs_domain::{AgentSession, AgentSessionEntry, AgentTurnStatus};
 
 use crate::Result;
 use crate::repository::{decode, encode, parse_repository_datetime};
-
-pub(super) const AGENT_SETTINGS_KEY: &str = "agent";
-
-pub(super) fn release_turn_lease(
-    connection: &Connection,
-    session_id: Uuid,
-    request_id: Uuid,
-) -> Result<()> {
-    connection.execute(
-        "DELETE FROM project_edit_leases WHERE session_id = ?1 AND turn_id = ?2",
-        params![session_id.to_string(), request_id.to_string()],
-    )?;
-    Ok(())
-}
 
 pub(crate) fn recover_interrupted_turns(connection: &mut Connection) -> Result<()> {
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -51,7 +37,6 @@ pub(crate) fn recover_interrupted_turns(connection: &mut Connection) -> Result<(
             )?;
         }
     }
-    transaction.execute("DELETE FROM project_edit_leases", [])?;
     transaction.commit()?;
     Ok(())
 }
@@ -134,20 +119,6 @@ pub(super) fn read_session(connection: &Connection, id: Uuid) -> Result<Option<A
     }))
 }
 
-pub(super) fn read_agent_settings(connection: &Connection) -> Result<AgentWorkspaceSettings> {
-    let json = connection
-        .query_row(
-            "SELECT document_json FROM app_config WHERE key = ?1",
-            [AGENT_SETTINGS_KEY],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()?;
-    json.map_or_else(
-        || Ok(AgentWorkspaceSettings::default()),
-        |json| decode(&json),
-    )
-}
-
 pub(super) fn like_pattern(value: &str) -> String {
     format!(
         "%{}%",
@@ -167,8 +138,4 @@ pub(super) fn parse_uuid(value: &str) -> rusqlite::Result<Uuid> {
             Box::new(error),
         )
     })
-}
-
-pub(super) fn unsigned(value: i64) -> u64 {
-    u64::try_from(value).unwrap_or_default()
 }

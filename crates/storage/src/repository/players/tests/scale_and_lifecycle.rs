@@ -82,14 +82,14 @@ async fn projection_preserves_bounded_local_name_and_team_fallbacks() {
         .expect("complete");
 
     for steam_id in ["76561198000000001", "76561198000000002"] {
-        let profile = storage
-            .get_player(steam_id.to_owned())
+        let lookup = storage
+            .get_players([steam_id.to_owned(), steam_id.to_owned()])
             .await
-            .expect("profile read")
-            .expect("projected player");
-        assert_eq!(profile.player.name, steam_id);
-        assert_eq!(profile.player.aliases.len(), 0);
-        assert_eq!(profile.player.last_team, None);
+            .expect("profile read");
+        let player = lookup.players[0].as_ref().expect("projected player");
+        assert_eq!(player.name, steam_id);
+        assert_eq!(player.aliases.len(), 0);
+        assert_eq!(player.last_team, None);
         let matches = storage
             .list_player_matches(PlayerMatchQuery {
                 steam_id: steam_id.to_owned(),
@@ -259,24 +259,10 @@ async fn persistent_projection_queries_scale_without_reading_analysis_documents(
         "player payload plans must use persistent projection rows: {payload_plan:#?}"
     );
     assert!(
-        payload_plan
-            .iter()
-            .filter(|detail| detail.contains("SEARCH analysis"))
-            .all(|detail| detail.contains("sqlite_autoindex_analyses_1")),
-        "player payload validity checks must bind analyses by demo id: {payload_plan:#?}"
-    );
-    assert!(
         coverage_plan
             .iter()
             .any(|detail| detail.starts_with("SCAN analyses USING COVERING INDEX")),
         "coverage total must count analyses through a covering index: {coverage_plan:#?}"
-    );
-    assert!(
-        coverage_plan
-            .iter()
-            .filter(|detail| detail.contains("SEARCH analysis"))
-            .all(|detail| detail.contains("sqlite_autoindex_analyses_1")),
-        "coverage validity must bind each analysis by demo id: {coverage_plan:#?}"
     );
 }
 
@@ -326,9 +312,13 @@ async fn deleting_then_reanalyzing_cascades_and_replaces_player_rows() {
     assert_eq!(retained.coverage.total_analyses, 1);
     assert!(
         storage
-            .get_player("76561198000000001".to_owned())
+            .get_players([
+                "76561198000000001".to_owned(),
+                "76561198000000001".to_owned(),
+            ])
             .await
             .expect("removed player lookup")
+            .players[0]
             .is_none()
     );
 }

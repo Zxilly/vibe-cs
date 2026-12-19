@@ -36,9 +36,8 @@ pub struct ReviewMetadataUpdate {
     pub tag_ids: Vec<Uuid>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-#[ts(export)]
 pub struct PlayerReviewMetadata {
     pub steam_id: String,
     pub comment: String,

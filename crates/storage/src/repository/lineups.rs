@@ -1,21 +1,10 @@
 use chrono::{DateTime, Utc};
 use rusqlite::{Transaction, params};
 use serde::{Deserialize, Serialize};
-use ts_rs::TS;
 use vibe_cs_domain::MatchAnalysis;
 
 use super::Storage;
 use crate::{Result, StorageError};
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
-#[serde(deny_unknown_fields)]
-#[ts(export)]
-pub struct LineupProjectionCoverage {
-    pub evaluated_demos: u64,
-    pub verified_demos: u64,
-    pub total_analyses: u64,
-    pub projection_complete: bool,
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -25,9 +14,8 @@ pub struct LineupDirectoryQuery {
     pub page_size: u32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-#[ts(export)]
 pub struct LineupDirectoryItem {
     pub lineup_id: String,
     pub members: [String; 5],
@@ -39,20 +27,17 @@ pub struct LineupDirectoryItem {
     pub rounds_against: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-#[ts(export)]
 pub struct LineupDirectoryPage {
     pub items: Vec<LineupDirectoryItem>,
     pub total: u64,
     pub page: u32,
     pub page_size: u32,
-    pub coverage: LineupProjectionCoverage,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-#[ts(export)]
 pub struct LineupMapItem {
     pub demo_id: String,
     pub map_name: Option<String>,
@@ -64,9 +49,8 @@ pub struct LineupMapItem {
     pub rounds_against: u32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-#[ts(export)]
 pub struct LineupMapPage {
     pub lineup_id: String,
     pub members: [String; 5],
@@ -74,13 +58,11 @@ pub struct LineupMapPage {
     pub total: u64,
     pub page: u32,
     pub page_size: u32,
-    pub coverage: LineupProjectionCoverage,
 }
 
 pub(super) fn replace_lineup_projection(
     transaction: &Transaction<'_>,
     analysis: &MatchAnalysis,
-    analysis_updated_at: &str,
 ) -> Result<()> {
     transaction.execute(
         "DELETE FROM lineup_map_items WHERE demo_id = ?1",
@@ -101,19 +83,6 @@ pub(super) fn replace_lineup_projection(
                 )?;
             }
         }
-        transaction.execute(
-            "INSERT INTO lineup_projection_state(demo_id, analysis_updated_at, status, reason, projected_lineups, projected_members) \
-             VALUES (?1, ?2, 'verified', NULL, 2, 10) \
-             ON CONFLICT(demo_id) DO UPDATE SET analysis_updated_at=excluded.analysis_updated_at, status=excluded.status, reason=NULL, projected_lineups=2, projected_members=10",
-            params![analysis.demo_id.to_string(), analysis_updated_at],
-        )?;
-    } else {
-        transaction.execute(
-            "INSERT INTO lineup_projection_state(demo_id, analysis_updated_at, status, reason, projected_lineups, projected_members) \
-             VALUES (?1, ?2, 'unavailable', 'unverified_round_roster', 0, 0) \
-             ON CONFLICT(demo_id) DO UPDATE SET analysis_updated_at=excluded.analysis_updated_at, status=excluded.status, reason=excluded.reason, projected_lineups=0, projected_members=0",
-            params![analysis.demo_id.to_string(), analysis_updated_at],
-        )?;
     }
     Ok(())
 }
@@ -135,11 +104,8 @@ impl Storage {
         }
         self.run(move |connection| {
             let transaction = connection.transaction()?;
-            let coverage = coverage(&transaction)?;
             let total = transaction.query_row(
                 "SELECT COUNT(DISTINCT item.lineup_id) FROM lineup_map_items item \
-                 JOIN lineup_projection_state state ON state.demo_id=item.demo_id AND state.status='verified' AND state.projected_lineups=(SELECT COUNT(*) FROM lineup_map_items counted WHERE counted.demo_id=state.demo_id) AND state.projected_members=(SELECT COUNT(*) FROM lineup_map_members counted WHERE counted.demo_id=state.demo_id) \
-                 JOIN analyses a ON a.demo_id=item.demo_id AND a.updated_at=state.analysis_updated_at \
                  WHERE ?1='' OR instr(lower(item.lineup_id), ?1)>0 OR EXISTS (SELECT 1 FROM lineup_map_members m WHERE m.demo_id=item.demo_id AND m.lineup_id=item.lineup_id AND instr(m.steam_id, ?1)>0)",
                 params![search], |row| row.get::<_, i64>(0))?;
             let offset = i64::from(query.page.saturating_sub(1)) * i64::from(query.page_size);
@@ -150,8 +116,6 @@ impl Storage {
                     SUM(CASE WHEN item.rounds_for=item.rounds_against THEN 1 ELSE 0 END), \
                     SUM(item.rounds_for), SUM(item.rounds_against) \
                  FROM lineup_map_items item \
-                 JOIN lineup_projection_state state ON state.demo_id=item.demo_id AND state.status='verified' AND state.projected_lineups=(SELECT COUNT(*) FROM lineup_map_items counted WHERE counted.demo_id=state.demo_id) AND state.projected_members=(SELECT COUNT(*) FROM lineup_map_members counted WHERE counted.demo_id=state.demo_id) \
-                 JOIN analyses a ON a.demo_id=item.demo_id AND a.updated_at=state.analysis_updated_at \
                  WHERE ?1='' OR instr(lower(item.lineup_id), ?1)>0 OR EXISTS (SELECT 1 FROM lineup_map_members m WHERE m.demo_id=item.demo_id AND m.lineup_id=item.lineup_id AND instr(m.steam_id, ?1)>0) \
                  GROUP BY item.lineup_id ORDER BY COUNT(*) DESC, item.lineup_id ASC LIMIT ?2 OFFSET ?3")?;
             let rows = statement.query_map(params![search, i64::from(query.page_size), offset], |row| {
@@ -164,7 +128,7 @@ impl Storage {
             }
             drop(statement);
             transaction.commit()?;
-            Ok(LineupDirectoryPage { items, total: to_u64(total)?, page: query.page, page_size: query.page_size, coverage })
+            Ok(LineupDirectoryPage { items, total: to_u64(total)?, page: query.page, page_size: query.page_size })
         }).await
     }
 
@@ -187,41 +151,35 @@ impl Storage {
         }
         self.run(move |connection| {
             let transaction = connection.transaction()?;
-            let coverage = coverage(&transaction)?;
-            let total = transaction.query_row("SELECT COUNT(*) FROM lineup_map_items item JOIN lineup_projection_state state ON state.demo_id=item.demo_id AND state.status='verified' AND state.projected_lineups=(SELECT COUNT(*) FROM lineup_map_items counted WHERE counted.demo_id=state.demo_id) AND state.projected_members=(SELECT COUNT(*) FROM lineup_map_members counted WHERE counted.demo_id=state.demo_id) JOIN analyses a ON a.demo_id=item.demo_id AND a.updated_at=state.analysis_updated_at WHERE item.lineup_id=?1", [&lineup_id], |row| row.get::<_, i64>(0))?;
+            let total = transaction.query_row(
+                "SELECT COUNT(*) FROM lineup_map_items item WHERE item.lineup_id=?1",
+                [&lineup_id],
+                |row| row.get::<_, i64>(0),
+            )?;
             if total == 0 {
                 transaction.commit()?;
-                let error = if coverage.projection_complete {
-                    vibe_cs_domain::DomainError::NotFound("local lineup".to_owned())
-                } else {
-                    vibe_cs_domain::DomainError::DependencyUnavailable("local lineup projection is incomplete".to_owned())
-                };
-                return Err(StorageError::Domain(error));
+                return Err(StorageError::Domain(vibe_cs_domain::DomainError::NotFound(
+                    "local lineup".to_owned(),
+                )));
             }
             let lineup_members = members(&transaction, &lineup_id)?;
             let offset = i64::from(page.saturating_sub(1)) * i64::from(page_size);
-            let mut statement = transaction.prepare("SELECT item.demo_id, demo.map_name, demo.match_date, demo.created_at, item.opponent_lineup_id, item.team_slot, item.rounds_for, item.rounds_against FROM lineup_map_items item JOIN lineup_projection_state state ON state.demo_id=item.demo_id AND state.status='verified' AND state.projected_lineups=(SELECT COUNT(*) FROM lineup_map_items counted WHERE counted.demo_id=state.demo_id) AND state.projected_members=(SELECT COUNT(*) FROM lineup_map_members counted WHERE counted.demo_id=state.demo_id) JOIN analyses a ON a.demo_id=item.demo_id AND a.updated_at=state.analysis_updated_at JOIN demos demo ON demo.id=item.demo_id WHERE item.lineup_id=?1 ORDER BY (demo.match_date IS NULL), demo.match_date DESC, demo.created_at DESC, item.demo_id ASC LIMIT ?2 OFFSET ?3")?;
+            let mut statement = transaction.prepare(
+                "SELECT item.demo_id, demo.map_name, demo.match_date, demo.created_at, item.opponent_lineup_id, item.team_slot, item.rounds_for, item.rounds_against \
+                 FROM lineup_map_items item \
+                 JOIN demos demo ON demo.id=item.demo_id \
+                 WHERE item.lineup_id=?1 \
+                 ORDER BY (demo.match_date IS NULL), demo.match_date DESC, demo.created_at DESC, item.demo_id ASC LIMIT ?2 OFFSET ?3",
+            )?;
             let items = statement.query_map(params![lineup_id, i64::from(page_size), offset], |row| {
                 let match_date = row.get::<_, Option<String>>(2)?;
                 Ok(LineupMapItem { demo_id: row.get(0)?, map_name: row.get(1)?, match_date: parse_optional_datetime(match_date.as_deref())?, cataloged_at: parse_datetime(&row.get::<_, String>(3)?)?, opponent_lineup_id: row.get(4)?, team_slot: row.get::<_, String>(5)?.parse().map_err(|error: String| rusqlite::Error::FromSqlConversionFailure(5, rusqlite::types::Type::Text, Box::new(std::io::Error::new(std::io::ErrorKind::InvalidData, error))))?, rounds_for: u32::try_from(row.get::<_, i64>(6)?).map_err(|e| rusqlite::Error::FromSqlConversionFailure(6, rusqlite::types::Type::Integer, Box::new(e)))?, rounds_against: u32::try_from(row.get::<_, i64>(7)?).map_err(|e| rusqlite::Error::FromSqlConversionFailure(7, rusqlite::types::Type::Integer, Box::new(e)))? })
             })?.collect::<rusqlite::Result<Vec<_>>>()?;
             drop(statement);
             transaction.commit()?;
-            Ok(LineupMapPage { lineup_id, members: lineup_members, items, total: to_u64(total)?, page, page_size, coverage })
+            Ok(LineupMapPage { lineup_id, members: lineup_members, items, total: to_u64(total)?, page, page_size })
         }).await
     }
-}
-
-fn coverage(transaction: &Transaction<'_>) -> Result<LineupProjectionCoverage> {
-    let (evaluated, verified, total) = transaction.query_row(
-        "SELECT COUNT(state.demo_id), SUM(CASE WHEN state.status='verified' THEN 1 ELSE 0 END), (SELECT COUNT(*) FROM analyses) FROM lineup_projection_state state JOIN analyses a ON a.demo_id=state.demo_id AND a.updated_at=state.analysis_updated_at WHERE state.projected_lineups=(SELECT COUNT(*) FROM lineup_map_items counted WHERE counted.demo_id=state.demo_id) AND state.projected_members=(SELECT COUNT(*) FROM lineup_map_members counted WHERE counted.demo_id=state.demo_id)",
-        [], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?.unwrap_or(0), row.get::<_, i64>(2)?)))?;
-    Ok(LineupProjectionCoverage {
-        evaluated_demos: to_u64(evaluated)?,
-        verified_demos: to_u64(verified)?,
-        total_analyses: to_u64(total)?,
-        projection_complete: evaluated == total,
-    })
 }
 
 fn members(transaction: &Transaction<'_>, lineup_id: &str) -> Result<[String; 5]> {
@@ -310,10 +268,6 @@ mod tests {
             .await
             .expect("parser");
         storage
-            .mark_analysis_input_revalidation_started(run_id)
-            .await
-            .expect("verify");
-        storage
             .mark_analysis_projection_started(run_id)
             .await
             .expect("project");
@@ -331,9 +285,6 @@ mod tests {
             .await
             .expect("lineups");
         assert_eq!(page.total, 2);
-        assert_eq!(page.coverage.evaluated_demos, 1);
-        assert_eq!(page.coverage.verified_demos, 1);
-        assert!(page.coverage.projection_complete);
         let lineup = &page.items[0];
         assert_eq!(lineup.maps, 1);
         assert_eq!(lineup.maps, lineup.wins + lineup.losses + lineup.ties);

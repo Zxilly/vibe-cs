@@ -97,10 +97,6 @@ async fn complete(storage: &Storage, demo_id: Uuid) {
         .await
         .expect("parser started");
     storage
-        .mark_analysis_input_revalidation_started(run_id)
-        .await
-        .expect("revalidation started");
-    storage
         .mark_analysis_projection_started(run_id)
         .await
         .expect("projection started");

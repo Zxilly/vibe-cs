@@ -29,38 +29,9 @@ pub(super) fn validate_round_number(round: u32) -> Result<()> {
     .into())
 }
 
-pub(super) fn player_projection_complete(connection: &Connection) -> Result<bool> {
-    let (projected, analyses) = connection.query_row(
-        "SELECT \
-            (SELECT COUNT(*) FROM analyses AS analysis \
-              INNER JOIN player_match_projection_state AS state \
-                      ON state.demo_id = analysis.demo_id \
-                     AND state.analysis_updated_at = analysis.updated_at \
-                     AND state.projected_players = (\
-                         SELECT COUNT(*) FROM player_match_items AS counted \
-                          WHERE counted.demo_id = analysis.demo_id\
-                     )), \
-            (SELECT COUNT(*) FROM analyses)",
-        [],
-        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
-    )?;
-    Ok(projected == analyses)
-}
-
 pub(super) fn current_player_exists(connection: &Connection, steam_id: &str) -> Result<bool> {
     Ok(connection.query_row(
-        "SELECT EXISTS(\
-            SELECT 1 FROM player_match_items AS item \
-            INNER JOIN analyses AS analysis ON analysis.demo_id = item.demo_id \
-            INNER JOIN player_match_projection_state AS state \
-                    ON state.demo_id = analysis.demo_id \
-                   AND state.analysis_updated_at = analysis.updated_at \
-                   AND state.projected_players = (\
-                       SELECT COUNT(*) FROM player_match_items AS counted \
-                        WHERE counted.demo_id = analysis.demo_id\
-                   ) \
-            WHERE item.steam_id = ?1\
-        )",
+        "SELECT EXISTS(SELECT 1 FROM player_match_items WHERE steam_id = ?1)",
         [steam_id],
         |row| row.get(0),
     )?)
@@ -155,12 +126,6 @@ pub(super) fn read_player_metadata(
     steam_id: &str,
 ) -> Result<Option<PlayerReviewMetadata>> {
     if !current_player_exists(connection, steam_id)? {
-        if !player_projection_complete(connection)? {
-            return Err(DomainError::DependencyUnavailable(
-                "Player review metadata requires a complete current Player projection".to_owned(),
-            )
-            .into());
-        }
         return Ok(None);
     }
     let stored = connection
@@ -173,14 +138,6 @@ pub(super) fn read_player_metadata(
     let fallback = connection.query_row(
         "SELECT MAX(demo.created_at) \
          FROM player_match_items AS item \
-         INNER JOIN analyses AS analysis ON analysis.demo_id = item.demo_id \
-         INNER JOIN player_match_projection_state AS state \
-                 ON state.demo_id = analysis.demo_id \
-                AND state.analysis_updated_at = analysis.updated_at \
-                AND state.projected_players = (\
-                    SELECT COUNT(*) FROM player_match_items AS counted \
-                     WHERE counted.demo_id = analysis.demo_id\
-                ) \
          INNER JOIN demos AS demo ON demo.id = item.demo_id \
          WHERE item.steam_id = ?1",
         [steam_id],

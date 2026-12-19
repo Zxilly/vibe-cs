@@ -10,7 +10,7 @@ use vibe_cs_domain::{
 
 use super::{
     EditorMediaKind, EditorMediaSource, EditorRenderOptions, EncoderSelection,
-    build_project_plan_with_sources, filter_graph,
+    build_project_plan_with_sources,
 };
 
 #[test]
@@ -171,7 +171,7 @@ fn independent_audio_tracks_mix_with_gain_fades_and_mute_in_final_export() {
         &options,
     )
     .expect("mixed audio plan");
-    let filter = filter_graph(&plan.command).expect("filter graph");
+    let filter = plan.job.filter.as_deref().expect("filter graph");
 
     assert!(filter.contains("volume='") && filter.contains("eval=frame"));
     assert!(filter.contains("afade=t=in:st=0:d=1.500000"));
@@ -180,14 +180,16 @@ fn independent_audio_tracks_mix_with_gain_fades_and_mute_in_final_export() {
     assert!(filter.contains("adelay=delays=192000S:all=1"));
     assert!(filter.contains("amix=inputs=2"));
     assert!(
-        plan.command
-            .args
-            .contains(&first_source.clone().into_os_string())
+        plan.job
+            .inputs
+            .iter()
+            .any(|input| input.source == first_source.to_string_lossy())
     );
     assert!(
-        plan.command
-            .args
-            .contains(&second_source.clone().into_os_string())
+        plan.job
+            .inputs
+            .iter()
+            .any(|input| input.source == second_source.to_string_lossy())
     );
 
     project.document.tracks[2].muted = true;
@@ -198,12 +200,13 @@ fn independent_audio_tracks_mix_with_gain_fades_and_mute_in_final_export() {
         &options,
     )
     .expect("muted audio plan");
-    let muted_filter = filter_graph(&muted.command).expect("muted filter graph");
+    let muted_filter = muted.job.filter.as_deref().expect("muted filter graph");
     assert!(
         !muted
-            .command
-            .args
-            .contains(&second_source.clone().into_os_string())
+            .job
+            .inputs
+            .iter()
+            .any(|input| input.source == second_source.to_string_lossy())
     );
     assert!(!muted_filter.contains("amix="));
     assert!(muted_filter.contains("afade=t=in"));
@@ -251,9 +254,20 @@ fn independent_audio_tracks_mix_with_gain_fades_and_mute_in_final_export() {
         &options,
     )
     .expect("solo audio plan");
-    let solo_filter = filter_graph(&solo.command).expect("solo filter graph");
-    assert!(solo.command.args.contains(&first_source.into_os_string()));
-    assert!(!solo.command.args.contains(&second_source.into_os_string()));
+    let solo_filter = solo.job.filter.as_deref().expect("solo filter graph");
+    assert!(
+        solo.job
+            .inputs
+            .iter()
+            .any(|input| input.source == first_source.to_string_lossy())
+    );
+    assert!(
+        !solo
+            .job
+            .inputs
+            .iter()
+            .any(|input| input.source == second_source.to_string_lossy())
+    );
     assert!(!solo_filter.contains("amix="));
     assert!(solo_filter.matches("aeval=").count() >= 2);
     assert!(solo_filter.contains("volume='0.500000':eval=frame"));

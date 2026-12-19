@@ -1,21 +1,18 @@
-use std::{
-    collections::{BTreeSet, HashMap},
-    io::Write as _,
-};
+use std::{collections::HashMap, io::Write as _};
 
 use serde_json::json;
 use source2_demo::prelude::Parser;
-use source2_demo::proto::{CDemoFileInfo, CMsgPlayerInfo};
+use source2_demo::proto::CDemoFileInfo;
 use uuid::Uuid;
 use vibe_cs_domain::EventKind;
 
-use super::raw;
+use super::{insert_player, raw};
 use crate::{
     DemoError, ParseCancellation,
     demoparser_backend::analyze_fast,
     engine::{
-        DemoEngineConfig, DemoParserBackend, analyze_blocking, analyze_source2_blocking,
-        identities::{normalize_team_side, register_player_info, team_side},
+        DemoEngineConfig,
+        identities::{normalize_team_side, team_side},
         timeline_event, verified_replay_metadata,
     },
 };
@@ -84,15 +81,7 @@ fn blind_event_preserves_thrower_target_and_duration() {
         (7, 76_561_198_000_000_007, "Thrower"),
         (8, 76_561_198_000_000_008, "Target"),
     ] {
-        register_player_info(
-            &mut identities,
-            &CMsgPlayerInfo {
-                name: Some(name.to_owned()),
-                userid: Some(user_id),
-                steamid: Some(steam_id),
-                ..CMsgPlayerInfo::default()
-            },
-        );
+        insert_player(&mut identities, user_id, steam_id, name, None, false);
     }
     let event = timeline_event(
         &raw(
@@ -121,30 +110,6 @@ fn team_aliases_normalize_to_consistent_side_labels() {
 }
 
 #[test]
-fn parser_backend_uses_only_current_names_and_requires_an_explicit_cooperative_override() {
-    assert_eq!(
-        DemoEngineConfig::default().backend,
-        DemoParserBackend::Cooperative
-    );
-    assert_eq!(
-        DemoParserBackend::from_environment_value(None),
-        DemoParserBackend::Fast
-    );
-    assert_eq!(
-        DemoParserBackend::from_environment_value(Some("unknown")),
-        DemoParserBackend::Fast
-    );
-    assert_eq!(
-        DemoParserBackend::from_environment_value(Some(" COOPERATIVE ")),
-        DemoParserBackend::Cooperative
-    );
-    assert_eq!(
-        DemoParserBackend::from_environment_value(Some(" FAST ")),
-        DemoParserBackend::Fast
-    );
-}
-
-#[test]
 fn replay_metadata_keeps_header_ticks_instead_of_reconstructing_them_from_time() {
     let replay_info = CDemoFileInfo {
         playback_ticks: Some(7_681),
@@ -161,30 +126,17 @@ fn replay_metadata_keeps_header_ticks_instead_of_reconstructing_them_from_time()
 }
 
 #[test]
-fn fast_backend_returns_its_own_error_without_retrying_another_parser() {
+fn fast_backend_returns_its_own_error_on_incomplete_demo() {
     let mut demo = tempfile::Builder::new().suffix(".dem").tempfile().unwrap();
     demo.write_all(b"PBDEMS2\0abcdefgh").unwrap();
-    let config = DemoEngineConfig {
-        backend: DemoParserBackend::Fast,
-        ..DemoEngineConfig::default()
-    };
+    let config = DemoEngineConfig::default();
     let cancellation = ParseCancellation::default();
     let fast_error = analyze_fast(demo.path(), Uuid::nil(), config, &cancellation)
-        .expect_err("incomplete demo must fail in the selected fast parser");
+        .expect_err("incomplete demo must fail in the parser");
     assert!(matches!(
         fast_error,
         DemoError::Parse(_) | DemoError::MetadataUnavailable(_)
     ));
-
-    let selected_error = analyze_blocking(
-        demo.path(),
-        Uuid::nil(),
-        config,
-        &ParseCancellation::default(),
-    )
-    .expect_err("selected fast parser must report its own failure");
-
-    assert_eq!(selected_error.to_string(), fast_error.to_string());
 }
 
 #[test]
@@ -202,58 +154,5 @@ fn real_major_replay_headers_report_authoritative_total_ticks() {
         let parser = Parser::new(&bytes).expect("read authoritative replay header");
         let playback_ticks = parser.replay_info().playback_ticks();
         assert_eq!(playback_ticks, expected_total_ticks, "{file}");
-    }
-}
-
-#[test]
-#[ignore = "requires VIBE_CS_REAL_DEMO_DIR pointing at the local Major final demos"]
-fn cooperative_parser_persists_authoritative_total_ticks_for_the_real_major_final() {
-    let directory = std::path::PathBuf::from(
-        std::env::var("VIBE_CS_REAL_DEMO_DIR").expect("VIBE_CS_REAL_DEMO_DIR"),
-    );
-    for (file, expected_total_ticks) in [
-        ("furia-vs-falcons-m1-mirage.dem", 189_316),
-        ("furia-vs-falcons-m2-anubis.dem", 211_707),
-        ("furia-vs-falcons-m3-inferno.dem", 216_279),
-    ] {
-        let analysis = analyze_source2_blocking(
-            &directory.join(file),
-            Uuid::nil(),
-            DemoEngineConfig::default(),
-            &ParseCancellation::default(),
-        )
-        .unwrap_or_else(|error| panic!("cooperative parser should parse {file}: {error}"));
-        let verified_total_ticks = analysis
-            .verified_total_ticks
-            .unwrap_or_else(|| panic!("{file} must persist replay_info.playback_ticks"));
-        let spectator_slots = analysis
-            .players
-            .iter()
-            .map(|player| {
-                player.spectator_slot.unwrap_or_else(|| {
-                    panic!(
-                        "{file}: {} has no parser-observed spectator slot",
-                        player.steam_id
-                    )
-                })
-            })
-            .collect::<BTreeSet<_>>();
-
-        assert_eq!(verified_total_ticks, expected_total_ticks, "{file}");
-        assert_eq!(analysis.players.len(), 10, "{file}");
-        assert_eq!(spectator_slots.len(), 10, "{file}");
-        assert!(
-            spectator_slots.iter().all(|slot| (1..=64).contains(slot)),
-            "{file}"
-        );
-        assert!(
-            u64::from(verified_total_ticks)
-                >= analysis
-                    .rounds
-                    .last()
-                    .expect("last competitive round")
-                    .end_tick,
-            "{file}"
-        );
     }
 }

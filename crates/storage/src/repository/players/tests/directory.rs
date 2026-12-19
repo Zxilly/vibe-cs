@@ -17,24 +17,18 @@ async fn profile_reads_one_exact_projected_steam_identity_with_coverage() {
         .await
         .expect("complete");
 
-    let profile = storage
-        .get_player(PLAYER_ID.to_owned())
+    let lookup = storage
+        .get_players([PLAYER_ID.to_owned(), "76561198000000001".to_owned()])
         .await
-        .expect("get player")
-        .expect("projected player");
+        .expect("get players");
+    let player = lookup.players[0].as_ref().expect("projected player");
 
-    assert_eq!(profile.player.steam_id, PLAYER_ID);
-    assert_eq!(profile.player.name, "FalleN");
-    assert_eq!(profile.coverage.projected_demos, 1);
-    assert_eq!(profile.coverage.total_analyses, 1);
-    assert!(profile.coverage.projection_complete);
-    assert!(
-        storage
-            .get_player("76561198000000001".to_owned())
-            .await
-            .expect("unknown lookup")
-            .is_none()
-    );
+    assert_eq!(player.steam_id, PLAYER_ID);
+    assert_eq!(player.name, "FalleN");
+    assert_eq!(lookup.coverage.projected_demos, 1);
+    assert_eq!(lookup.coverage.total_analyses, 1);
+    assert!(lookup.coverage.projection_complete);
+    assert!(lookup.players[1].is_none());
 }
 
 #[tokio::test]
@@ -420,11 +414,11 @@ async fn player_responses_bound_recent_aliases_without_narrowing_alias_search() 
         })
         .await
         .expect("oldest alias search");
-    let profile = storage
-        .get_player(PLAYER_ID.to_owned())
+    let lookup = storage
+        .get_players([PLAYER_ID.to_owned(), PLAYER_ID.to_owned()])
         .await
-        .expect("profile")
-        .expect("player");
+        .expect("profile");
+    let profile_player = lookup.players[0].as_ref().expect("player");
 
     assert_eq!(oldest_alias_search.total, 1);
     let directory_player = &oldest_alias_search.items[0];
@@ -433,6 +427,6 @@ async fn player_responses_bound_recent_aliases_without_narrowing_alias_search() 
     assert_eq!(directory_player.aliases_total, 39);
     assert_eq!(directory_player.aliases.first().unwrap(), "Alias 38");
     assert_eq!(directory_player.aliases.last().unwrap(), "Alias 07");
-    assert_eq!(profile.player.aliases, directory_player.aliases);
-    assert_eq!(profile.player.aliases_total, directory_player.aliases_total);
+    assert_eq!(profile_player.aliases, directory_player.aliases);
+    assert_eq!(profile_player.aliases_total, directory_player.aliases_total);
 }

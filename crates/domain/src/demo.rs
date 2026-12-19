@@ -45,9 +45,8 @@ pub struct DemoMetadata {
     pub updated_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-#[ts(export)]
 pub struct DemoMetadataUpdate {
     pub match_source: Option<DemoMatchSource>,
     pub comment: String,
@@ -151,14 +150,6 @@ impl DemoMetadataBatchUpdate {
     }
 }
 
-fn deserialize_required_nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Option::<T>::deserialize(deserializer)
-}
-
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
@@ -203,25 +194,16 @@ pub struct DemoRecord {
     pub display_name: String,
     pub source: String,
     pub status: DemoStatus,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub map_name: Option<String>,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub match_date: Option<DateTime<Utc>>,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub duration_seconds: Option<f64>,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub total_rounds: Option<u32>,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub team_a_name: Option<String>,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub team_b_name: Option<String>,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub team_a_score: Option<u32>,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub team_b_score: Option<u32>,
     pub player_names: Vec<String>,
     pub remark: String,
-    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub content_sha256: Option<String>,
     pub file_size: u64,
     pub created_at: DateTime<Utc>,
@@ -260,9 +242,8 @@ pub struct DemoPatch {
     pub remark: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-#[ts(export)]
 pub struct ScanRequest {
     pub paths: Vec<String>,
     pub recursive: bool,
@@ -278,7 +259,8 @@ pub struct ScanResult {
     pub errors: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+#[serde(deny_unknown_fields)]
 #[ts(export)]
 pub struct PlayerStats {
     pub steam_id: String,
@@ -298,62 +280,6 @@ pub struct PlayerStats {
     pub score: i32,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PlayerStatsInput {
-    steam_id: String,
-    spectator_slot: RequiredNullable<u8>,
-    name: String,
-    team: String,
-    kills: u32,
-    deaths: u32,
-    assists: u32,
-    headshots: u32,
-    damage: u32,
-    adr: f64,
-    kill_death_ratio: f64,
-    score: i32,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum RequiredNullable<T> {
-    Value(T),
-    Null(()),
-}
-
-impl<T> RequiredNullable<T> {
-    fn into_option(self) -> Option<T> {
-        match self {
-            Self::Value(value) => Some(value),
-            Self::Null(()) => None,
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for PlayerStats {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let input = PlayerStatsInput::deserialize(deserializer)?;
-        Ok(Self {
-            steam_id: input.steam_id,
-            spectator_slot: input.spectator_slot.into_option(),
-            name: input.name,
-            team: input.team,
-            kills: input.kills,
-            deaths: input.deaths,
-            assists: input.assists,
-            headshots: input.headshots,
-            damage: input.damage,
-            adr: input.adr,
-            kill_death_ratio: input.kill_death_ratio,
-            score: input.score,
-        })
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
 #[serde(deny_unknown_fields)]
 #[ts(export)]
@@ -367,60 +293,6 @@ pub struct TeamSummary {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn current_demo_record() -> DemoRecord {
-        let now = Utc::now();
-        DemoRecord {
-            id: Uuid::new_v4(),
-            path: "C:/demos/match.dem".to_owned(),
-            file_name: "match.dem".to_owned(),
-            display_name: "Match".to_owned(),
-            source: "local".to_owned(),
-            status: DemoStatus::Ready,
-            map_name: None,
-            match_date: None,
-            duration_seconds: None,
-            total_rounds: None,
-            team_a_name: None,
-            team_b_name: None,
-            team_a_score: None,
-            team_b_score: None,
-            player_names: Vec::new(),
-            remark: String::new(),
-            content_sha256: None,
-            file_size: 0,
-            created_at: now,
-            updated_at: now,
-        }
-    }
-
-    #[test]
-    fn demo_record_requires_every_current_nullable_field() {
-        let current = serde_json::to_value(current_demo_record()).expect("current demo record");
-        serde_json::from_value::<DemoRecord>(current.clone()).expect("current demo record shape");
-
-        for field in [
-            "map_name",
-            "match_date",
-            "duration_seconds",
-            "total_rounds",
-            "team_a_name",
-            "team_b_name",
-            "team_a_score",
-            "team_b_score",
-            "content_sha256",
-        ] {
-            let mut missing = current.clone();
-            missing
-                .as_object_mut()
-                .expect("demo record object")
-                .remove(field);
-            assert!(
-                serde_json::from_value::<DemoRecord>(missing).is_err(),
-                "missing current field {field} must be rejected"
-            );
-        }
-    }
 
     #[test]
     fn demo_metadata_rejects_ambiguous_or_unbounded_user_input() {

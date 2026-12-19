@@ -5,6 +5,15 @@ use super::{
     HLAE_TAKE_MAX_ESTIMATED_BYTES, HLAE_TAKE_MAX_FRAMES,
 };
 
+// TGA streams are emitted as 32-bit BGRA with an 18-byte header.  The depth
+// stream is OpenEXR and has a considerably larger header plus scanline
+// bookkeeping.  Reserve a conservative 16 bytes per pixel for it so the
+// staging preflight cannot under-account a multi-layer capture merely because
+// all layers happened to use the same pixel dimensions.
+const TGA_FRAME_OVERHEAD_BYTES: u64 = 18;
+const EXR_FRAME_BYTES_PER_PIXEL: u64 = 16;
+const EXR_FRAME_HEADER_BYTES: u64 = 64 * 1024;
+
 /// Bounded frame-count evidence derived from the ticks HLAE actually observed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HlaeFrameCountBounds {
@@ -141,17 +150,33 @@ pub fn estimate_hlae_capture_span_resources(
     let pixels = u64::from(capture.width)
         .checked_mul(u64::from(capture.height))
         .ok_or_else(|| HlaeError::InvalidPlan("capture pixel count overflow".to_owned()))?;
-    let bytes_per_frame_and_layer = pixels
+    let frame_count = u64::try_from(maximum_frame_count)
+        .map_err(|_| HlaeError::InvalidPlan("capture frame count is unsupported".to_owned()))?;
+    let tga_frame_bytes = pixels
         .checked_mul(4)
-        .and_then(|bytes| bytes.checked_add(18_u64))
+        .and_then(|bytes| bytes.checked_add(TGA_FRAME_OVERHEAD_BYTES))
         .ok_or_else(|| HlaeError::InvalidPlan("capture frame bytes overflow".to_owned()))?;
-    let video_bytes =
-        bytes_per_frame_and_layer
-            .checked_mul(u64::try_from(maximum_frame_count).map_err(|_| {
-                HlaeError::InvalidPlan("capture frame count is unsupported".to_owned())
-            })?)
-            .and_then(|bytes| bytes.checked_mul(u64::from(layer_count)))
-            .ok_or_else(|| HlaeError::InvalidPlan("capture video bytes overflow".to_owned()))?;
+    let exr_frame_bytes = pixels
+        .checked_mul(EXR_FRAME_BYTES_PER_PIXEL)
+        .and_then(|bytes| bytes.checked_add(EXR_FRAME_HEADER_BYTES))
+        .ok_or_else(|| HlaeError::InvalidPlan("capture depth frame bytes overflow".to_owned()))?;
+    let tga_layers = u64::from(u8::from(capture.layers.screen))
+        .checked_add(u64::from(u8::from(capture.layers.world)))
+        .ok_or_else(|| HlaeError::InvalidPlan("capture layer count overflow".to_owned()))?;
+    let tga_bytes = tga_frame_bytes
+        .checked_mul(frame_count)
+        .and_then(|bytes| bytes.checked_mul(tga_layers))
+        .ok_or_else(|| HlaeError::InvalidPlan("capture video bytes overflow".to_owned()))?;
+    let depth_bytes = if capture.layers.depth {
+        exr_frame_bytes
+            .checked_mul(frame_count)
+            .ok_or_else(|| HlaeError::InvalidPlan("capture depth bytes overflow".to_owned()))?
+    } else {
+        0
+    };
+    let video_bytes = tga_bytes
+        .checked_add(depth_bytes)
+        .ok_or_else(|| HlaeError::InvalidPlan("capture video bytes overflow".to_owned()))?;
     let audio_bytes = if capture.record_wav {
         // PCM16 stereo at 48 kHz is the conservative managed WAV budget.
         u64::try_from(maximum_frame_count)

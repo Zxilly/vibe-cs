@@ -1,6 +1,6 @@
 use std::{fs, path::Path};
 
-use crate::HlaeError;
+use crate::{CaptureLayers, CaptureSettings, HlaeError};
 
 use super::*;
 
@@ -47,6 +47,36 @@ fn rejects_invalid_or_unbounded_observed_capture_spans() {
     ] {
         assert!(matches!(result, Err(HlaeError::InvalidPlan(_))));
     }
+}
+
+#[test]
+fn reserves_the_larger_openexr_depth_staging_budget() {
+    let mut screen = CaptureSettings {
+        fps: 60,
+        width: 320,
+        height: 240,
+        record_wav: false,
+        layers: CaptureLayers {
+            screen: true,
+            world: false,
+            depth: false,
+        },
+    };
+    let screen_estimate = estimate_hlae_capture_span_resources(0, 64, 64.0, &screen).unwrap();
+
+    screen.layers.depth = true;
+    let with_depth = estimate_hlae_capture_span_resources(0, 64, 64.0, &screen).unwrap();
+
+    assert_eq!(screen_estimate.layer_count, 1);
+    assert_eq!(with_depth.layer_count, 2);
+    assert!(with_depth.video_bytes > screen_estimate.video_bytes);
+    // One EXR frame includes a bounded header and reserves 16 bytes per pixel.
+    let expected_depth_frame = 320_u64 * 240 * 16 + 64 * 1024;
+    let frames = with_depth.maximum_frame_count as u64;
+    assert_eq!(
+        with_depth.video_bytes - screen_estimate.video_bytes,
+        expected_depth_frame * frames
+    );
 }
 
 fn write_tga(path: &Path, width: u16, height: u16, pixels_bgr: &[u8]) {

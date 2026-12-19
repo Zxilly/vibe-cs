@@ -208,6 +208,39 @@ fn accepts_openexr_depth_frames_in_the_named_depth_stream() {
 }
 
 #[test]
+fn rejects_openexr_data_window_that_overflows_capture_dimensions() {
+    let temporary = tempfile::tempdir().unwrap();
+    let managed = temporary.path().join("captures");
+    let take = managed.join("job-1").join("take0000");
+    fs::create_dir_all(take.join("screen")).unwrap();
+    fs::create_dir_all(take.join("vibeDepth")).unwrap();
+    write_tga(&take.join("screen/00000.tga"), 1, 1, &[1, 2, 3]);
+    let mut exr = vec![0x76, 0x2f, 0x31, 0x01, 0, 0, 0, 0];
+    exr.extend_from_slice(b"dataWindow\0box2i\0");
+    exr.extend_from_slice(&16_u32.to_le_bytes());
+    exr.extend_from_slice(&i32::MIN.to_le_bytes());
+    exr.extend_from_slice(&0_i32.to_le_bytes());
+    exr.extend_from_slice(&i32::MAX.to_le_bytes());
+    exr.extend_from_slice(&0_i32.to_le_bytes());
+    exr.push(0);
+    fs::write(take.join("vibeDepth/00000.exr"), exr).unwrap();
+
+    let error = inspect_hlae_take(
+        &managed,
+        &take,
+        HlaeTakeExpectation {
+            width: 1,
+            height: 1,
+            require_audio: false,
+            maximum_frames: 60,
+        },
+    )
+    .unwrap_err();
+
+    assert!(error.to_string().contains("dataWindow width is invalid"));
+}
+
+#[test]
 fn rejects_a_take_with_a_missing_frame_instead_of_encoding_partial_video() {
     let temporary = tempfile::tempdir().unwrap();
     let managed = temporary.path().join("captures");

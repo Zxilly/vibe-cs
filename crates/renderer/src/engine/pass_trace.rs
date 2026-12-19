@@ -176,10 +176,7 @@ mod tests {
 
     #[test]
     fn opening_a_trace_starts_a_fresh_document() {
-        let root = std::env::temp_dir().join(format!(
-            "vibe-cs-pass-trace-{}",
-            std::process::id(),
-        ));
+        let root = std::env::temp_dir().join(format!("vibe-cs-pass-trace-{}", std::process::id(),));
         let path = root.join("nested/trace.jsonl");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, b"{\"stale\":true}\n").unwrap();

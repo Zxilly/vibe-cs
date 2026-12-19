@@ -244,7 +244,8 @@ def encoded_only_result(reference: Path, candidate: Path) -> dict[str, Any]:
     """Return a deterministic result when pixel decoding is unavailable."""
     reference_hash = sha256(reference)
     candidate_hash = sha256(candidate)
-    dimensions = exr_dimensions(reference) or exr_dimensions(candidate)
+    reference_dimensions = exr_dimensions(reference)
+    candidate_dimensions = exr_dimensions(candidate)
     if reference_hash == candidate_hash:
         result: dict[str, Any] = {
             "status": "ok",
@@ -259,9 +260,13 @@ def encoded_only_result(reference: Path, candidate: Path) -> dict[str, Any]:
             "rmseRgb": 0.0,
             "edgeMeanAbsoluteError": 0.0,
         }
-        if dimensions:
-            result["dimensions"] = dimensions
-            result["pixels"] = dimensions[0] * dimensions[1]
+        if reference_dimensions:
+            result["dimensions"] = reference_dimensions
+            result["pixels"] = reference_dimensions[0] * reference_dimensions[1]
+        if reference_dimensions:
+            result["referenceDimensions"] = reference_dimensions
+        if candidate_dimensions:
+            result["candidateDimensions"] = candidate_dimensions
         return result
     result = {
         "status": "unsupported-format",
@@ -271,8 +276,12 @@ def encoded_only_result(reference: Path, candidate: Path) -> dict[str, Any]:
         "referenceSha256": reference_hash,
         "candidateSha256": candidate_hash,
     }
-    if dimensions:
-        result["dimensions"] = dimensions
+    if reference_dimensions:
+        result["referenceDimensions"] = reference_dimensions
+    if candidate_dimensions:
+        result["candidateDimensions"] = candidate_dimensions
+    if reference_dimensions and candidate_dimensions:
+        result["dimensionsMatch"] = reference_dimensions == candidate_dimensions
     return result
 
 

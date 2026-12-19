@@ -12,7 +12,7 @@ MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)
 
 
-def synthetic_exr(payload: bytes = b"pixels") -> bytes:
+def synthetic_exr(payload: bytes = b"pixels", bounds: tuple[int, int, int, int] = (0, 0, 3, 1)) -> bytes:
     zero = bytes([0])
     header = (
         bytes.fromhex("762f3101")
@@ -22,7 +22,7 @@ def synthetic_exr(payload: bytes = b"pixels") -> bytes:
         + b"box2i"
         + zero
         + struct.pack("<I", 16)
-        + struct.pack("<4i", 0, 0, 3, 1)
+        + struct.pack("<4i", *bounds)
         + zero
     )
     return header + payload
@@ -42,19 +42,23 @@ class ExrFallbackTests(unittest.TestCase):
         self.assertEqual(result["comparisonMode"], "encoded-bytes")
         self.assertTrue(result["exactEncodedBytes"])
         self.assertEqual(result["dimensions"], [4, 2])
+        self.assertEqual(result["referenceDimensions"], [4, 2])
+        self.assertEqual(result["candidateDimensions"], [4, 2])
 
     def test_different_exr_reports_hashes_and_unsupported_pixels(self):
         with tempfile.TemporaryDirectory() as directory:
             reference = Path(directory) / "reference.exr"
             candidate = Path(directory) / "candidate.exr"
             reference.write_bytes(synthetic_exr(b"reference"))
-            candidate.write_bytes(synthetic_exr(b"candidate"))
+            candidate.write_bytes(synthetic_exr(b"candidate", bounds=(0, 0, 1, 1)))
 
             result = MODULE.compare_images(reference, candidate, None, "linear")
 
         self.assertEqual(result["status"], "unsupported-format")
         self.assertFalse(result["exactEncodedBytes"])
-        self.assertEqual(result["dimensions"], [4, 2])
+        self.assertEqual(result["referenceDimensions"], [4, 2])
+        self.assertEqual(result["candidateDimensions"], [2, 2])
+        self.assertFalse(result["dimensionsMatch"])
         self.assertNotEqual(result["referenceSha256"], result["candidateSha256"])
 
 

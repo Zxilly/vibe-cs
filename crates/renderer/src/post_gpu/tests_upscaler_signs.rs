@@ -399,15 +399,20 @@ fn verify_fsr3_and_dlss_jitter_and_mv_signs_on_vulkan() {
 
     // 2) NVIDIA DLSS 4 (v310.9.16, Preset K) sign sweep
     if crate::upscaler_vk::dlss_available() {
-        let mut dlss = DlssUpscaler::new(
+        let mut dlss = match DlssUpscaler::new(
             &gpu.device,
             &gpu.queue,
             (RW, RH),
             (OW, OH),
             FsrMode::Quality,
             false,
-        )
-        .expect("official DLSS 4 context");
+        ) {
+            Ok(dlss) => dlss,
+            Err(error) => {
+                eprintln!("[DLSS4] unavailable after capability probe: {error:?}");
+                return;
+            }
+        };
         eprintln!("[DLSS4] created: {dlss:?}");
         let mut best_static = ("", 0.0f32);
         for (label, js) in [

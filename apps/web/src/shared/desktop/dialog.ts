@@ -71,15 +71,6 @@ export async function chooseLocalDirectories(options: {
   return typeof selected === 'string' ? [selected] : [];
 }
 
-/** WebView2's native drop event provides paths without reading file bytes. */
-export async function subscribeLocalFileDrop(onDrop: (paths: string[]) => void): Promise<() => void> {
-  if (!isDesktopShell()) return () => {};
-  const { getCurrentWebview } = await import('@tauri-apps/api/webview');
-  return getCurrentWebview().onDragDropEvent((event) => {
-    if (event.payload.type === 'drop') onDrop(event.payload.paths);
-  });
-}
-
 export type LocalFileDragDropEvent =
   | { readonly type: 'enter'; readonly paths: readonly string[]; readonly position: { readonly x: number; readonly y: number } }
   | { readonly type: 'over'; readonly position: { readonly x: number; readonly y: number } }
@@ -140,14 +131,6 @@ export async function readLocalBytes(path: string): Promise<Uint8Array> {
 
 /** Reveals a local item using the desktop shell without exposing a command surface. */
 export async function revealLocalPath(path: string): Promise<boolean> {
-  if (!isDesktopShell() || !path.trim()) return false;
-  const { revealItemInDir } = await import('@tauri-apps/plugin-opener');
-  await revealItemInDir(path);
-  return true;
-}
-
-/** Opens a service-owned directory only inside the desktop shell. */
-export async function openLocalDirectory(path: string): Promise<boolean> {
   if (!isDesktopShell() || !path.trim()) return false;
   const { revealItemInDir } = await import('@tauri-apps/plugin-opener');
   await revealItemInDir(path);

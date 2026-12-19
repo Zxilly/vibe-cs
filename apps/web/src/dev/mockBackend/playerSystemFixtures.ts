@@ -1,8 +1,6 @@
 import type {
   AgentSessionPage,
-  AgentSessionStorageStats,
   AgentStatus,
-  AgentWorkspaceSettings,
   AppConfig,
   DemoRecord,
   HlaeStatus,
@@ -176,25 +174,8 @@ export const AGENT_SESSIONS: AgentSessionPage = {
   total: 2,
 };
 
-export const AGENT_SETTINGS: AgentWorkspaceSettings = {
-  session_retention: { mode: 'recent_count', count: 50 },
-  show_evidence_reads: false,
-  default_video_seconds: 180,
-  default_camera_style: 'pov',
-  commentary_tone: 'professional',
-};
-
-export const AGENT_STORAGE: AgentSessionStorageStats = {
-  session_count: 2,
-  entry_count: 19,
-  conversation_bytes: 184_320,
-  oldest_session_at: '2026-08-13T16:40:00Z',
-  newest_session_at: '2026-08-14T20:02:00Z',
-};
-
 export const CONFIG: AppConfig = {
   theme: 'system',
-  update_manifest_url: '',
   demo_watch_paths: ['D:\\CS2\\demos'],
   locale: 'zh-CN',
   data_dir: DATA_DIR,

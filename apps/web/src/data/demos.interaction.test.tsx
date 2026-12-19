@@ -13,18 +13,16 @@
 
 import { useQuery } from '@tanstack/react-query';
 import { act, waitFor } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 import { DesktopError } from '../shared/desktop/client';
 import type { Paginated, ScanResult } from '../shared/desktop/dto';
 import type { DemoSummary } from '../shared/desktop/viewModels';
 import {
-  invalidateDemo,
   invalidateDemos,
   useDeleteDemos,
   useDemo,
   useDemoList,
-  useEnsureDemoAnalysis,
   useImportDemoPaths,
   useLaunchDemoPlayback,
   useReviewTags,
@@ -134,24 +132,6 @@ describe('useDemoList', () => {
       expect(result.current.data?.items).toHaveLength(2);
     });
     expect(queryClient.getQueryData(qk.demos.list({}))).toEqual(result.current.data);
-  });
-
-  it('is not re-run by an invalidation aimed at one demo', async () => {
-    const list = countingStub(page([DEMO]));
-    const { result, queryClient } = renderDataHook(() => useDemoList({}), {
-      client: { listDemos: list.call },
-    });
-
-    await waitFor(() => {
-      expect(result.current.isSuccess).toBe(true);
-    });
-
-    await act(async () => {
-      await invalidateDemo(queryClient, 'demo-a');
-    });
-
-    // `['demos','detail','demo-a']` is not a prefix of `['demos','list',{}]`.
-    expect(list.calls()).toBe(1);
   });
 });
 
@@ -402,27 +382,6 @@ describe('useStartDemoAnalysis', () => {
       // … and the run appears in the activity feed
       expect(feed.calls()).toBe(2);
     });
-  });
-});
-
-describe('useEnsureDemoAnalysis', () => {
-  it('starts an unanalysed Demo once and waits for the authoritative ready state', async () => {
-    let reads = 0;
-    const getDemo = vi.fn(async () => {
-      reads += 1;
-      return { ...DEMO, lifecycle_status: reads === 1 ? 'discovered' as const : 'ready' as const };
-    });
-    const startAnalysisRun = vi.fn(async () => ({ id: 'run-1' }));
-    const { result } = renderDataHook(() => useEnsureDemoAnalysis(), {
-      client: { getDemo, startAnalysisRun } as never,
-    });
-
-    await act(async () => {
-      await result.current.mutateAsync(DEMO.id);
-    });
-
-    expect(startAnalysisRun).toHaveBeenCalledTimes(1);
-    expect(getDemo).toHaveBeenCalledTimes(2);
   });
 });
 

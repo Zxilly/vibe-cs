@@ -22,7 +22,7 @@ export interface AgentChatSend {
   readonly sessionId?: string | undefined;
   /** Failed/cancelled assistant entry this new turn retries. */
   readonly retryOf?: string | null | undefined;
-  readonly projectId: string;
+  readonly projectId: string | null;
   readonly workspaceContext?: Partial<AgentChatInput['workspaceContext']>;
 }
 
@@ -50,6 +50,8 @@ export interface AgentToolActivity {
 export interface AgentChatStreamOptions {
   /** The durable session to continue. `null` disables `send`. */
   readonly sessionId: string | null;
+  readonly onToolCallStarted?: ((call: AgentToolCallStarted) => void) | undefined;
+  readonly onToolCallFinished?: ((call: AgentToolCall) => void) | undefined;
 }
 
 /** One live projection of a Desktop-owned Agent turn. */
@@ -89,6 +91,13 @@ export function useAgentChatStream(options: AgentChatStreamOptions): AgentChatSt
   }, [client]);
 
   const sessionId = options.sessionId;
+  const onToolCallStartedRef = useRef(options.onToolCallStarted);
+  const onToolCallFinishedRef = useRef(options.onToolCallFinished);
+  useEffect(() => {
+    onToolCallStartedRef.current = options.onToolCallStarted;
+    onToolCallFinishedRef.current = options.onToolCallFinished;
+  }, [options.onToolCallFinished, options.onToolCallStarted]);
+
   const send = useCallback(async (input: AgentChatSend) => {
     const targetSessionId = input.sessionId ?? sessionId;
     if (targetSessionId === null || requestIdRef.current !== null) return;
@@ -99,6 +108,7 @@ export function useAgentChatStream(options: AgentChatStreamOptions): AgentChatSt
     setError(null);
     setActivity([]);
     let text = '';
+    const touchedDomains = new Set<string>();
     try {
       const result = await client.streamAgentChat(buildChatInput(requestId, targetSessionId, input), (event: AgentEvent) => {
         if (requestIdRef.current !== requestId) return;
@@ -112,11 +122,14 @@ export function useAgentChatStream(options: AgentChatStreamOptions): AgentChatSt
             break;
           case 'toolCallStarted':
             if (mountedRef.current) setActivity((current) => upsertToolActivity(current, runningToolActivity(event.toolCall)));
+            onToolCallStartedRef.current?.(event.toolCall);
             break;
           case 'toolCallFinished':
             if (mountedRef.current) setActivity((current) => upsertToolActivity(current, event.toolCall));
-            if (event.toolCall.status === 'completed' && projectMutatingTool(event.toolCall.name)) {
-              void invalidateAgentProject(queryClient, input.projectId);
+            onToolCallFinishedRef.current?.(event.toolCall);
+            if (event.toolCall.status === 'completed') {
+              touchedDomains.add(event.toolCall.name);
+              void invalidateForCompletedTool(queryClient, event.toolCall, input.projectId);
             }
             break;
           case 'complete':
@@ -146,6 +159,9 @@ export function useAgentChatStream(options: AgentChatStreamOptions): AgentChatSt
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: qk.sessions.all }),
         invalidateAgentProject(queryClient, input.projectId),
+        ...(touchedDomains.size > 0
+          ? [queryClient.invalidateQueries({ queryKey: qk.projects.all })]
+          : []),
       ]);
     }
   }, [client, queryClient, sessionId]);
@@ -168,15 +184,59 @@ function upsertToolActivity(
   return next;
 }
 
-function projectMutatingTool(name: string): boolean {
-  return name === 'apply_project_patch' || name === 'replace_story_timeline';
+function invalidateForCompletedTool(
+  queryClient: QueryClient,
+  call: AgentToolCall,
+  activeProjectId: string | null,
+): Promise<void> {
+  const inputObj = call.input !== null && typeof call.input === 'object' && !Array.isArray(call.input)
+    ? call.input
+    : null;
+  const outputObj = call.output !== null && typeof call.output === 'object' && !Array.isArray(call.output)
+    ? call.output
+    : null;
+  const targetProjectId = typeof inputObj?.projectId === 'string'
+    ? inputObj.projectId
+    : typeof outputObj?.id === 'string' && call.name === 'manage_projects'
+      ? outputObj.id
+      : activeProjectId;
+
+  switch (call.name) {
+    case 'edit_project':
+    case 'replace_story_timeline':
+    case 'manage_projects':
+      return Promise.all([
+        queryClient.invalidateQueries({ queryKey: qk.projects.all }),
+        invalidateAgentProject(queryClient, targetProjectId),
+        queryClient.invalidateQueries({ queryKey: qk.tasks.all }),
+        queryClient.invalidateQueries({ queryKey: qk.outputs.all }),
+      ]).then(() => undefined);
+    case 'manage_demos':
+      return Promise.all([
+        queryClient.invalidateQueries({ queryKey: qk.demos.all }),
+        queryClient.invalidateQueries({ queryKey: qk.history.all }),
+        queryClient.invalidateQueries({ queryKey: qk.match.all }),
+        queryClient.invalidateQueries({ queryKey: qk.tasks.all }),
+      ]).then(() => undefined);
+    case 'manage_players_and_reviews':
+      return Promise.all([
+        queryClient.invalidateQueries({ queryKey: qk.demos.all }),
+        queryClient.invalidateQueries({ queryKey: qk.match.all }),
+        queryClient.invalidateQueries({ queryKey: qk.players.all }),
+      ]).then(() => undefined);
+    case 'manage_media':
+      return queryClient.invalidateQueries({ queryKey: qk.media.assetsAll });
+    default:
+      return Promise.resolve();
+  }
 }
 
-function invalidateAgentProject(queryClient: QueryClient, projectId: string): Promise<void> {
+function invalidateAgentProject(queryClient: QueryClient, projectId: string | null): Promise<void> {
+  if (projectId === null) return Promise.resolve();
   return Promise.all([
     queryClient.invalidateQueries({ queryKey: qk.projects.detail(projectId) }),
     queryClient.invalidateQueries({ queryKey: qk.projects.changeGroups(projectId) }),
-    queryClient.invalidateQueries({ queryKey: qk.projects.editLease(projectId) }),
+    queryClient.invalidateQueries({ queryKey: qk.projects.deliveryGate(projectId) }),
   ]).then(() => undefined);
 }
 
@@ -207,7 +267,7 @@ function buildChatInput(
     projectId: input.projectId,
     retryOf: input.retryOf ?? null,
     workspaceContext: {
-      projectId: context.projectId ?? input.projectId,
+      projectId: context.projectId !== undefined ? context.projectId : input.projectId,
       lens: context.lens ?? 'quick',
       selectedClipId: context.selectedClipId ?? null,
       selectedClipIds: context.selectedClipIds ?? [],
@@ -216,6 +276,9 @@ function buildChatInput(
       playheadSeconds: context.playheadSeconds ?? null,
       rangeInSeconds: context.rangeInSeconds ?? null,
       rangeOutSeconds: context.rangeOutSeconds ?? null,
+      ...(context.currentRoute === undefined ? {} : { currentRoute: context.currentRoute }),
+      ...(context.activeDemoId === undefined ? {} : { activeDemoId: context.activeDemoId }),
+      ...(context.activePlayerId === undefined ? {} : { activePlayerId: context.activePlayerId }),
     },
     message: input.message,
   };

@@ -77,7 +77,6 @@ const DEMO_PAGE: Paginated<DemoSummary> = { items: [], total: 0, page: 1, page_s
    of the seam (`data/test/renderDataHook.tsx`). */
 const RECORDING_JOB: RecordingJob = {
   id: 'job-1',
-  retry_of: null,
   status: 'cancelled',
   items: [],
   current_index: 0,

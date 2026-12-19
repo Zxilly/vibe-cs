@@ -31,15 +31,23 @@ import {
 
 import type {
   AnalysisRun,
+  CosmeticPatch,
   DemoMetadataBatchUpdate,
-  DemoMetadataUpdate,
+  DemoPlaybackOptions,
   DemoQuery,
   DemoUpdate,
+  Paginated,
   ReviewTagCreate,
 } from '../shared/desktop/dto';
+import type { DemoSummary } from '../shared/desktop/viewModels';
 import { useDesktopClient } from './desktopClient';
 import { qk } from './keys';
 import { resolveQueryTuning, type DataQueryTuning } from './queryTuning';
+
+export interface DemoListQueryTuning extends DataQueryTuning {
+  /** Poll interval active only while the current page includes `analyzing` or `indexing` demos. */
+  readonly pollWhilePendingMs?: number | undefined;
+}
 
 /**
  * One page of the library table / card grid.
@@ -50,12 +58,23 @@ import { resolveQueryTuning, type DataQueryTuning } from './queryTuning';
  * All of those change row *content*, not just membership, so they invalidate
  * `qk.demos.all` rather than a single detail key.
  */
-export function useDemoList(query: DemoQuery, tuning: DataQueryTuning = {}) {
+export function useDemoList(query: DemoQuery, tuning: DemoListQueryTuning = {}) {
   const client = useDesktopClient();
+  const { pollWhilePendingMs, ...rest } = tuning;
   return useQuery({
     queryKey: qk.demos.list(query),
     queryFn: ({ signal }) => client.listDemos(query, signal),
-    ...resolveQueryTuning(tuning),
+    ...resolveQueryTuning(rest),
+    ...(pollWhilePendingMs === undefined
+      ? {}
+      : {
+          refetchInterval: (self: { state: { data: Paginated<DemoSummary> | undefined } }) =>
+            self.state.data?.items.some(
+              (item) => item.lifecycle_status === 'analyzing' || item.lifecycle_status === 'indexing',
+            ) === true
+              ? pollWhilePendingMs
+              : false,
+        }),
   });
 }
 
@@ -159,20 +178,6 @@ export function useImportDemoPaths() {
 }
 
 /**
- * A one-off scan of a directory tree that is *not* being watched.
- * `commands.scanDemos` hard-codes `recursive: true`.
- */
-export function useScanDemoPaths() {
-  const client = useDesktopClient();
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: (paths: readonly string[]) => client.scanDemos([...paths]),
-    onSuccess: () => invalidateDemos(queryClient),
-  });
-}
-
-/**
  * 「重新扫描」 in the watch-directory drawer. The response *is* the new
  * `DemoWatchStatus`, but it is not written into the cache directly: the same
  * rescan also changes the rows, and a page that saw a fresh status beside a
@@ -202,26 +207,6 @@ export function useUpdateDemo() {
   return useMutation({
     mutationFn: ({ demoId, update }: { demoId: string; update: DemoUpdate }) =>
       client.updateDemo(demoId, update),
-    onSuccess: () => invalidateDemos(queryClient),
-  });
-}
-
-/**
- * Review metadata for one demo: the tag set, the comment and the match source.
- *
- * Invalidates `qk.demos.all`, not `qk.demos.metadata(id)`. The narrower key
- * would be correct only if no list column showed a tag — and the artboard's
- * table has a 标签 column, so as soon as the wire carries tags on `DemoSummary`
- * this write changes rows too. Choosing the namespace now means that day
- * changes nothing here.
- */
-export function useUpdateDemoMetadata() {
-  const client = useDesktopClient();
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: ({ demoId, update }: { demoId: string; update: DemoMetadataUpdate }) =>
-      client.updateDemoMetadata(demoId, update),
     onSuccess: () => invalidateDemos(queryClient),
   });
 }
@@ -291,27 +276,6 @@ export function useCreateReviewTag() {
   });
 }
 
-export function useRenameReviewTag() {
-  const client = useDesktopClient();
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: ({ tagId, input }: { tagId: string; input: ReviewTagCreate }) =>
-      client.updateReviewTag(tagId, input),
-    onSuccess: () => invalidateDemos(queryClient),
-  });
-}
-
-export function useDeleteReviewTag() {
-  const client = useDesktopClient();
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: (tagId: string) => client.deleteReviewTag(tagId),
-    onSuccess: () => invalidateDemos(queryClient),
-  });
-}
-
 /* ── writes: what the library starts elsewhere ───────────────────────────── */
 
 /**
@@ -352,47 +316,6 @@ export function useStartDemoAnalysis() {
   });
 }
 
-const AGENT_ANALYSIS_POLL_MS = 500;
-const AGENT_ANALYSIS_MAX_POLLS = 1_200;
-
-/**
- * Makes analysis an internal stage of the one-sentence Agent workflow.
- * Already-complete analysis is returned immediately; a discovered or failed
- * Demo starts one run, and an in-flight run is joined rather than duplicated.
- */
-export function useEnsureDemoAnalysis() {
-  const client = useDesktopClient();
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: async (demoId: string) => {
-      let started = false;
-      for (let poll = 0; poll < AGENT_ANALYSIS_MAX_POLLS; poll += 1) {
-        const demo = await client.getDemo(demoId);
-        queryClient.setQueryData(qk.demos.detail(demoId), demo);
-        if (demo.lifecycle_status === 'ready') return demo;
-        if (demo.lifecycle_status === 'missing') {
-          throw new Error('Demo file is missing; analysis cannot start.');
-        }
-        if (!started && (demo.lifecycle_status === 'discovered' || demo.lifecycle_status === 'failed')) {
-          await client.startAnalysisRun(demoId);
-          started = true;
-        }
-        await new Promise<void>((resolve) => setTimeout(resolve, AGENT_ANALYSIS_POLL_MS));
-      }
-      throw new Error('Demo analysis did not finish within ten minutes.');
-    },
-    onSettled: async (_data, _error, demoId) => {
-      await Promise.all([
-        invalidateDemos(queryClient),
-        queryClient.invalidateQueries({ queryKey: qk.tasks.all }),
-        queryClient.invalidateQueries({ queryKey: qk.match.workspace(demoId) }),
-        queryClient.invalidateQueries({ queryKey: qk.players.all }),
-      ]);
-    },
-  });
-}
-
 /**
  * 「游戏内回放」 — launches CS2 on this demo.
  *
@@ -405,8 +328,41 @@ export function useLaunchDemoPlayback() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (demoId: string) => client.playDemo(demoId),
+    mutationFn: (input: string | { readonly demoId: string; readonly options?: DemoPlaybackOptions }) =>
+      typeof input === 'string'
+        ? client.playDemo(input)
+        : client.playDemo(input.demoId, input.options),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: qk.config.runtime() }),
+  });
+}
+
+export function useStopDemoPlayback() {
+  const client = useDesktopClient();
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: () => client.stopPlayback(),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: qk.config.runtime() }),
+  });
+}
+
+export function useRewriteDemoCosmeticsFromPlan() {
+  const client = useDesktopClient();
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: async ({ demoId, planId }: { readonly demoId: string; readonly planId?: string | undefined }) => {
+      const plans = await client.listCosmeticPlans(demoId);
+      const selected = planId !== undefined
+        ? plans.find((plan) => plan.id === planId)
+        : plans[0];
+      if (selected === undefined) {
+        throw new Error('未找到对应的皮肤覆写计划。');
+      }
+      const patches = Array.isArray(selected.patches) ? (selected.patches as CosmeticPatch[]) : [];
+      return client.rewriteCosmetics(demoId, { confirm_new_file: true, patches });
+    },
+    onSuccess: () => invalidateDemos(queryClient),
   });
 }
 
@@ -472,13 +428,4 @@ export function useDemoPreviewThumbnailFetcher(): DemoPreviewThumbnailFetcher | 
 /** Everything demo-shaped: lists, details, metadata, tags, watch status. */
 export function invalidateDemos(client: QueryClient): Promise<void> {
   return client.invalidateQueries({ queryKey: qk.demos.all });
-}
-
-/**
- * One demo and its sub-resources, leaving the lists alone. Correct only when
- * the write cannot change what a list row displays — in practice that is rare,
- * so prefer `invalidateDemos` unless you have checked the columns.
- */
-export function invalidateDemo(client: QueryClient, demoId: string): Promise<void> {
-  return client.invalidateQueries({ queryKey: qk.demos.detail(demoId) });
 }

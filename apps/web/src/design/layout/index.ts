@@ -14,7 +14,6 @@ export {
 } from '../Blueprint';
 export {
   COLLAPSE_BREAKPOINT_PX,
-  COLLAPSE_MEDIA_QUERY,
   CONTEXT_BAR_BREAKPOINT_PX,
   collapseMediaQuery,
   useBelowWidth,

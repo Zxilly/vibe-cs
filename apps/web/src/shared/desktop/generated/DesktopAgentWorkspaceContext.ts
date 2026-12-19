@@ -2,7 +2,7 @@
 import type { DesktopAgentEditingLens } from "./DesktopAgentEditingLens";
 
 export type DesktopAgentWorkspaceContext = {
-  projectId: string;
+  projectId: string | null;
   lens: DesktopAgentEditingLens;
   selectedClipId: string | null;
   selectedClipIds: Array<string>;
@@ -11,4 +11,7 @@ export type DesktopAgentWorkspaceContext = {
   playheadSeconds: number | null;
   rangeInSeconds: number | null;
   rangeOutSeconds: number | null;
+  currentRoute?: string;
+  activeDemoId?: string;
+  activePlayerId?: string;
 };

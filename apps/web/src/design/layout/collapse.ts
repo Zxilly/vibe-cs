@@ -23,8 +23,6 @@ import { useSyncExternalStore } from 'react';
 /** Spec §8: the shell breakpoint. */
 export const COLLAPSE_BREAKPOINT_PX = 1100;
 
-export const COLLAPSE_MEDIA_QUERY = `(max-width: ${COLLAPSE_BREAKPOINT_PX}px)`;
-
 /**
  * The second breakpoint, and the reason there has to be one.
  *

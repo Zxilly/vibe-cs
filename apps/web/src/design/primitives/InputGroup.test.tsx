@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { renderMarkup } from '../../test/render';
-import { InputGroup, InputGroupAddon, InputGroupInput, InputGroupText } from './InputGroup';
+import { InputGroup, InputGroupAddon, InputGroupInput } from './InputGroup';
 
 function search(): string {
   return renderMarkup(
@@ -41,7 +41,7 @@ describe('InputGroup markup', () => {
       <InputGroup>
         <InputGroupInput aria-label="前留白" />
         <InputGroupAddon align="inline-end">
-          <InputGroupText>秒</InputGroupText>
+          <span>秒</span>
         </InputGroupAddon>
       </InputGroup>,
     );

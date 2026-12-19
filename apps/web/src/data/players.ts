@@ -26,7 +26,7 @@
  * 「编造没有数据的区域」 the product forbids.
  */
 
-import { skipToken, useQuery, type QueryClient } from '@tanstack/react-query';
+import { skipToken, useQuery } from '@tanstack/react-query';
 
 import type { PlayerHeatmap } from '../shared/desktop/dto';
 import { useDesktopClient } from './desktopClient';
@@ -156,16 +156,4 @@ export function heatmapTruncation(heatmap: PlayerHeatmap): HeatmapTruncation {
     total: heatmap.total,
     limit: heatmap.maximum_points,
   };
-}
-
-/* ── invalidation ────────────────────────────────────────────────────────── */
-
-/** Directory and every profile. Use after an analysis run completes. */
-export function invalidatePlayers(client: QueryClient): Promise<void> {
-  return client.invalidateQueries({ queryKey: qk.players.all });
-}
-
-/** One profile, its matches, its maps and its heatmaps; the directory stays. */
-export function invalidatePlayer(client: QueryClient, steamId: string): Promise<void> {
-  return client.invalidateQueries({ queryKey: qk.players.detail(steamId) });
 }

@@ -53,8 +53,6 @@ const ALLOWED_RAW_BUTTONS: Readonly<Record<string, number>> = {
   'domain/match/HighlightRow.tsx': 1,
   'domain/match/MatchContextBar.tsx': 2,
   'domain/match/RoundTimeline.tsx': 1,
-  'domain/media/ClipStrip.tsx': 1,
-  'domain/media/FilmStrip.tsx': 1,
   'pages/analysis/match/views/duelsTables.tsx': 1,
   'pages/analysis/match/views/EquipmentChart.tsx': 1,
   'pages/shared/library/LibraryCards.tsx': 1,

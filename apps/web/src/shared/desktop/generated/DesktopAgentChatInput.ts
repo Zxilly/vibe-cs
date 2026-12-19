@@ -4,7 +4,7 @@ import type { DesktopAgentWorkspaceContext } from "./DesktopAgentWorkspaceContex
 export type DesktopAgentChatInput = {
   requestId: string;
   sessionId: string;
-  projectId: string;
+  projectId: string | null;
   retryOf: string | null;
   workspaceContext: DesktopAgentWorkspaceContext;
   message: string;

@@ -68,17 +68,6 @@ export function useProjectChangeGroups(projectId: string | null, tuning: DataQue
   });
 }
 
-export function useProjectEditLease(projectId: string | null, tuning: DataQueryTuning = {}) {
-  const client = useDesktopClient();
-  return useQuery({
-    queryKey: qk.projects.editLease(projectId ?? ''),
-    queryFn: projectId === null
-      ? skipToken
-      : ({ signal }: { signal: AbortSignal }) => client.getProjectEditLease(projectId, signal),
-    ...resolveQueryTuning({ ...tuning, pollMs: tuning.pollMs ?? 1_000 }, { enabled: projectId !== null }),
-  });
-}
-
 export function useCreateProject() {
   const client = useDesktopClient();
   const queryClient = useQueryClient();
@@ -134,7 +123,7 @@ export function useStartProjectRecording() {
   const client = useDesktopClient();
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async ({ projectId, expectedRevision, clipIds = [], autoExport }: {
+    mutationFn: ({ projectId, expectedRevision, clipIds = [], autoExport }: {
       readonly projectId: string;
       readonly expectedRevision: number;
       readonly clipIds?: string[];
@@ -144,13 +133,12 @@ export function useStartProjectRecording() {
         readonly rangeStartSeconds?: number;
         readonly rangeEndSeconds?: number;
       };
-    }) => {
-      const plan = await client.createProjectRecordingPlan(projectId, expectedRevision, clipIds);
-      return client.executeRecordingPlan(
-        projectId,
-        plan.plan_id,
-        autoExport === undefined
-          ? undefined
+    }) =>
+      client.startProjectRecording(projectId, {
+        expected_revision: expectedRevision,
+        clip_ids: clipIds,
+        ...(autoExport === undefined
+          ? {}
           : {
               auto_export: {
                 expected_revision: expectedRevision,
@@ -159,9 +147,8 @@ export function useStartProjectRecording() {
                 ...(autoExport.rangeStartSeconds === undefined ? {} : { range_start_seconds: autoExport.rangeStartSeconds }),
                 ...(autoExport.rangeEndSeconds === undefined ? {} : { range_end_seconds: autoExport.rangeEndSeconds }),
               },
-            },
-      );
-    },
+            }),
+      }),
     onSuccess: (_job, input) => Promise.all([
       queryClient.invalidateQueries({ queryKey: qk.projects.detail(input.projectId) }),
       queryClient.invalidateQueries({ queryKey: qk.tasks.all }),

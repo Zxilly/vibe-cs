@@ -34,7 +34,6 @@ import { countingStub, renderDataHook } from './test/renderDataHook';
 const CONFIG: AppConfig = {
   locale: 'zh-CN',
   theme: 'light',
-  update_manifest_url: '',
   data_dir: 'C:/vibe-cs',
   demo_watch_paths: ['C:/demos'],
   cs2_path: 'C:/Steam/steamapps/common/cs2',

@@ -4,15 +4,8 @@
  * The result of stopping playback, including stopping one already stopped.
  */
 export type DemoPlaybackStop = {
-  /**
-   * Always `true`: after this call nothing managed is playing, whether or
-   * not this call is what ended it.
-   */
   stopped: boolean;
   process_id: number | null;
   already_stopped: boolean;
-  /**
-   * The process ignored the graceful stop and was terminated.
-   */
   forced_process_stop: boolean;
 };

@@ -1,7 +1,6 @@
 /*
  * Unified Vibe CS visual interface — Figma N05FPVtPTwWV3ONlE48Fwv.
  * Shared by editing and analysis. Foundations approved 2026-09-06.
- * Semantic bindings and type roles are recorded in tokens.data.ts.
  * Media surfaces stay dark; UI surfaces follow the user's theme.
  */
 @import 'tailwindcss';
@@ -56,8 +55,6 @@
   --color-neutral-400: #7c899b;
   --color-accent-300: #b9d1ff;
   --color-neutral-800: #303b4d;
-  --color-media-badge: #1b2637;
-  --color-media-badge-border: #465265;
   --color-media: #111827;
   --color-on-media: #f8fafc;
   --color-on-media-muted: #a5b4c7;
@@ -119,8 +116,6 @@
   --h-ctl-hero: 44px;
   --h-titlebar: 48px;
   --h-timeline-toolbar: 36px;
-  --h-workspace-status: 32px;
-  --w-agent-drawer: 360px;
   --h-topbar: 56px;
   --h-bar: 44px;
   --h-panel-head: 36px;
@@ -130,7 +125,6 @@
   --h-row-evidence: 56px;
   --h-row-task: 64px;
   --h-composer: 80px;
-  --h-actionbar: 92px;
   --w-nav: 216px;
   --w-nav-collapsed: 56px;
   --w-agent-rail: 46px;
@@ -186,8 +180,6 @@
     --color-neutral-400: #8191a6;
     --color-accent-300: #3c608a;
     --color-neutral-800: #d8e2ef;
-    --color-media-badge: #111827;
-    --color-media-badge-border: #3b4d66;
     --color-media: #111827;
     --color-on-media: #f8fafc;
     --color-on-media-muted: #a5b4c7;
@@ -247,8 +239,6 @@
   --color-neutral-400: #8191a6;
   --color-accent-300: #3c608a;
   --color-neutral-800: #d8e2ef;
-  --color-media-badge: #111827;
-  --color-media-badge-border: #3b4d66;
   --color-media: #111827;
   --color-on-media: #f8fafc;
   --color-on-media-muted: #a5b4c7;

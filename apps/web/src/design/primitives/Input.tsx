@@ -49,14 +49,6 @@ export type InputType = 'text' | 'search' | 'email' | 'password' | 'url' | 'tel'
 export type InputVariant = 'default' | 'plain';
 export type InputSize = CompactControlSize;
 
-export const INPUT_BASE_CLASS =
-  'w-full min-w-0 rounded-md border caret-accent transition-colors ' +
-  'placeholder:text-neutral-600 ' +
-  'px-3 ' +
-  'hover:not-disabled:not-focus:border-neutral-600 ' +
-  'focus:border-accent ' +
-  'disabled:opacity-45';
-
 export const inputVariants = cva(
   'w-full min-w-0 caret-accent transition-colors placeholder:text-neutral-600 disabled:opacity-45',
   {

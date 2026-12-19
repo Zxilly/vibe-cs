@@ -2,11 +2,6 @@
 
 export type MediaProxyStatus =
   | { "status": "not_requested" }
-  | {
-    "status": "generating";
-    started_at: string;
-    lease_id: string;
-    expires_at: string;
-  }
+  | { "status": "generating"; started_at: string }
   | { "status": "ready"; generated_at: string }
   | { "status": "failed"; message: string; failed_at: string };

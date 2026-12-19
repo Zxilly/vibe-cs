@@ -125,10 +125,3 @@ export function InputGroupInput({ className, ref, ...rest }: InputGroupInputProp
     />
   );
 }
-
-export type InputGroupTextProps = ComponentPropsWithoutRef<'span'>;
-
-/** A unit or a label inside the box — 「秒」, 「%」. */
-export function InputGroupText({ className, ...rest }: InputGroupTextProps) {
-  return <span {...rest} className={cn('flex-none text-neutral-600', className)} />;
-}

@@ -32,7 +32,6 @@ export {
   nextSortState,
   pageCount,
   pageRange,
-  pageSlice,
   toggleAllSelection,
   toggleColumn,
   toggleSelection,

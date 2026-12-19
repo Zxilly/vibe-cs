@@ -1,9 +1,11 @@
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
+import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 
 import { dataErrorMessage } from '../../data/errors';
+import { qk } from '../../data/keys';
 import { useClearActivities, useTaskFeed } from '../../data/tasks';
 import { Drawer, toast } from '../../design/feedback';
 import { Button } from '../../design/primitives';
@@ -24,6 +26,7 @@ export interface ActivityDrawerProps {
 }
 
 export function ActivityDrawer({ open, onClose, onUnreadChange }: ActivityDrawerProps) {
+  const queryClient = useQueryClient();
   const feed = useTaskFeed({ page: 1, page_size: 50 }, { pollWhileActiveMs: TASK_POLL_FEED_MS });
   const clearActivities = useClearActivities();
   const bind = useTaskActions();
@@ -40,10 +43,21 @@ export function ActivityDrawer({ open, onClose, onUnreadChange }: ActivityDrawer
 
   useEffect(() => {
     if (feed.data === undefined) return;
+    const hadSnapshot = previous.current !== null;
     const changes = activityStatusChanges(previous.current, feed.data.items);
     previous.current = activityStatusSnapshot(feed.data.items);
     setUnread((current) => (open ? 0 : current + changes));
-  }, [feed.data, open]);
+    if (hadSnapshot && changes > 0) {
+      void Promise.all([
+        queryClient.invalidateQueries({ queryKey: qk.demos.all }),
+        queryClient.invalidateQueries({ queryKey: qk.match.all }),
+        queryClient.invalidateQueries({ queryKey: qk.players.all }),
+        queryClient.invalidateQueries({ queryKey: qk.outputs.all }),
+        queryClient.invalidateQueries({ queryKey: qk.projects.all }),
+        queryClient.invalidateQueries({ queryKey: qk.history.all }),
+      ]);
+    }
+  }, [feed.data, open, queryClient]);
 
   useEffect(() => {
     onUnreadChange(unread);

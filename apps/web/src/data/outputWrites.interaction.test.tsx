@@ -12,8 +12,6 @@ import {
   useCleanupMissingOutputs,
   useDeleteOutput,
   useOutputList,
-  useRecordedClips,
-  useRevealOutput,
 } from './outputs';
 import type { DesktopClientStub } from './desktopClient';
 import { useTaskFeed } from './tasks';
@@ -85,30 +83,6 @@ describe('useDeleteOutput', () => {
     });
   });
 
-  it('reaches the recorded clips too — one file, two views of it', async () => {
-    const clips = countingStub({ items: [], total: 0, page: 1, page_size: 20 });
-    const remove = countingStub(DELETED);
-    const client: DesktopClientStub = { listRecordedClips: clips.call, deleteOutput: remove.call };
-
-    const { result } = renderDataHook(
-      () => ({ clips: useRecordedClips(), remove: useDeleteOutput() }),
-      { client },
-    );
-
-    await waitFor(() => {
-      expect(result.current.clips.isSuccess).toBe(true);
-    });
-    const before = clips.calls();
-
-    await act(async () => {
-      await result.current.remove.mutateAsync({ kind: 'recording', id: 'out-1' });
-    });
-
-    await waitFor(() => {
-      expect(clips.calls()).toBeGreaterThan(before);
-    });
-  });
-
   it('re-runs the task feed — an export record is its export job, and the shell drawer lists it', async () => {
     const feed = countingStub(EMPTY_FEED);
     const remove = countingStub({ ...DELETED, output_kind: 'export' as const });
@@ -165,19 +139,6 @@ describe('useCleanupMissingOutputs', () => {
 
     await act(async () => {
       await expect(result.current.mutateAsync(undefined)).rejects.toThrow(/cleanupMissingOutputs/u);
-    });
-  });
-});
-
-describe('useRevealOutput', () => {
-  it('reports honestly that a browser cannot open a file manager', async () => {
-    const { result } = renderDataHook(() => useRevealOutput(), { client: {} });
-
-    await act(async () => {
-      // jsdom is not the desktop shell, so `revealLocalPath` resolves false
-      // without importing the Tauri plugin — the page turns that into a
-      // sentence instead of pretending the action happened.
-      await expect(result.current.mutateAsync(OUTPUT.path)).resolves.toBe(false);
     });
   });
 });

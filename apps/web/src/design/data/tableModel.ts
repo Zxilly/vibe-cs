@@ -178,14 +178,6 @@ export function clampPage(page: number, total: number, pageSize: number): number
   return Math.min(Math.max(Math.trunc(page), 1), last);
 }
 
-/** The rows of one page. `page` is 1-based, matching what the bar shows. */
-export function pageSlice<T>(rows: readonly T[], page: number, pageSize: number): readonly T[] {
-  if (pageSize <= 0) return rows;
-  const safe = clampPage(page, rows.length, pageSize);
-  const start = (safe - 1) * pageSize;
-  return rows.slice(start, start + pageSize);
-}
-
 export interface PageRange {
   /** 1-based index of the first row on the page; 0 when there are no rows. */
   readonly from: number;

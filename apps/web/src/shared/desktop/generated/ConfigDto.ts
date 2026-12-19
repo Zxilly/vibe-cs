@@ -5,7 +5,6 @@ import type { SteamConfig } from "./SteamConfig";
 
 export type ConfigDto = {
   theme: string;
-  update_manifest_url: string;
   demo_watch_paths: Array<string>;
   locale: string;
   data_dir: string;

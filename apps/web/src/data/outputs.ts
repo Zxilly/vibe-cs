@@ -14,7 +14,6 @@
 
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 
-import { revealLocalPath } from '../shared/desktop/dialog';
 import type { DeleteOutputResult, OutputKind, OutputQuery } from '../shared/desktop/dto';
 import { useDesktopClient } from './desktopClient';
 import { qk } from './keys';
@@ -42,32 +41,6 @@ export function useOutputList(query: OutputQuery, tuning: DataQueryTuning = {}) 
   });
 }
 
-/**
- * Recorded clips — the raw takes the montage and editor pages pick from. They
- * are outputs of the recording pipeline rather than a separate domain, so they
- * share the namespace and the invalidation of one finished recording reaches
- * both this and the output list.
- */
-export function useRecordedClips(tuning: DataQueryTuning = {}) {
-  const client = useDesktopClient();
-  return useQuery({
-    queryKey: qk.outputs.recordedClips(),
-    queryFn: ({ signal }) => client.listRecordedClips(signal),
-    ...resolveQueryTuning(tuning),
-  });
-}
-
-/**
- * 恢复中心's read before its two cleanups: how many staged files (and bytes)
- * 「清理暂存成片」 would delete and how many records 「清理失效记录」 would
- * drop. The service runs the same scans the cleanups run, so the number the
- * card prints is the number the button acts on — and a card that finds
- * nothing can say so and keep its button closed instead of asking the user
- * to press it to find out.
- *
- * Keyed under `qk.outputs`, so it is refreshed by every cleanup and by any
- * finished job along with the list (see `useOutputList`).
- */
 export function useRecoveryScan(tuning: DataQueryTuning = {}) {
   const client = useDesktopClient();
   return useQuery({
@@ -94,9 +67,7 @@ export interface DeleteOutputInput {
 /**
  * 「移除记录」/「删除」 one output.
  *
- * Invalidates `qk.outputs.all` — the list and the recorded-clip list both, since
- * a recording output and a recorded clip are two views of one file (see
- * `useRecordedClips`) — and `qk.tasks.all`: an export output *is* its export
+ * Invalidates `qk.outputs.all` and `qk.tasks.all`: an export output *is* its export
  * job's row (`crates/application/src/routes/outputs.rs` deletes the job with
  * the record), so the shell's task drawer would otherwise keep listing a task
  * the task center can no longer find.
@@ -156,25 +127,6 @@ export function useCleanupStagedOutputs() {
   return useMutation({
     mutationFn: () => client.cleanupStagedOutputs(),
     onSuccess: () => invalidateOutputs(queryClient),
-  });
-}
-
-/**
- * 「定位文件」 — reveal the file in the desktop file manager.
- *
- * Not a server write, so it invalidates nothing and lives outside the
- * `DesktopClient` seam: `shared/desktop/dialog`'s `revealLocalPath` talks to the
- * Tauri opener plugin, not to the service. It is still exposed as a hook here
- * rather than imported by the page, because §2.1 rule 6 keeps `pages/**` out of
- * `shared/desktop/**` entirely and one exception would be one too many.
- *
- * Resolves `false` outside the desktop shell (a browser dev server, a test) —
- * the page reports that as 「只有桌面端能定位文件」 rather than pretending it
- * worked.
- */
-export function useRevealOutput() {
-  return useMutation({
-    mutationFn: (path: string): Promise<boolean> => revealLocalPath(path),
   });
 }
 

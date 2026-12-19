@@ -6,14 +6,10 @@ import {
   SCENE3D_QUALITY_STORAGE_KEY,
   detectScene3DQualityPreset,
   fsrRenderScale,
-  fsrUpscaleRatio,
   getScene3DQuality,
   isFsr3TemporalActive,
-  isScene3DFsrMode,
-  isScene3DUpscalerMethod,
   resetScene3DQuality,
   setScene3DQuality,
-  subscribeScene3DQuality,
   toNativeRenderQuality,
   type Scene3DFsrMode,
   type Scene3DUpscalerMethod,
@@ -85,22 +81,12 @@ describe('scene3dQuality', () => {
   });
 
   it('maps FSR/DLSS modes, upscaler methods, and auto-disables MSAA for temporal upscalers', () => {
-    expect(fsrUpscaleRatio('off')).toBe(1.0);
-    expect(fsrUpscaleRatio('native-aa')).toBe(1.0);
-    expect(fsrUpscaleRatio('ultra-quality')).toBe(1.3);
-    expect(fsrUpscaleRatio('quality')).toBe(1.5);
-    expect(fsrUpscaleRatio('balanced')).toBe(1.7);
-    expect(fsrUpscaleRatio('performance')).toBe(2.0);
+    expect(fsrRenderScale('off')).toBe(1.0);
     expect(fsrRenderScale('native-aa')).toBe(1.0);
+    expect(fsrRenderScale('ultra-quality')).toBeCloseTo(1 / 1.3);
+    expect(fsrRenderScale('quality')).toBeCloseTo(1 / 1.5);
+    expect(fsrRenderScale('balanced')).toBeCloseTo(1 / 1.7);
     expect(fsrRenderScale('performance')).toBe(0.5);
-
-    expect(isScene3DFsrMode('native-aa')).toBe(true);
-    expect(isScene3DFsrMode('ultra-quality')).toBe(true);
-    expect(isScene3DFsrMode('invalid')).toBe(false);
-    expect(isScene3DUpscalerMethod('dlss')).toBe(true);
-    expect(isScene3DUpscalerMethod('temporal')).toBe(true);
-    expect(isScene3DUpscalerMethod('spatial')).toBe(true);
-    expect(isScene3DUpscalerMethod('xess')).toBe(false);
 
     setScene3DQuality(SCENE3D_QUALITY_PRESETS.balanced);
     expect(isFsr3TemporalActive(getScene3DQuality())).toBe(true);
@@ -181,19 +167,5 @@ describe('scene3dQuality', () => {
       fsr: 'ultra-quality',
       upscalerMethod: 'spatial',
     });
-  });
-
-  it('notifies subscribers on updates and ignores no-op writes', () => {
-    const listener = vi.fn();
-    const unsub = subscribeScene3DQuality(listener);
-    try {
-      setScene3DQuality(SCENE3D_QUALITY_PRESETS.performance);
-      expect(listener).toHaveBeenCalledTimes(1);
-      setScene3DQuality(SCENE3D_QUALITY_PRESETS.performance);
-      expect(listener).toHaveBeenCalledTimes(1);
-      expect(getScene3DQuality()).toEqual(SCENE3D_QUALITY_PRESETS.performance);
-    } finally {
-      unsub();
-    }
   });
 });

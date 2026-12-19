@@ -93,6 +93,27 @@ describe('DataTable keyboard navigation', () => {
     expect(onRowActivate).toHaveBeenCalledTimes(2);
   });
 
+  it('does not hijack Enter or Space from a focused link or checkbox inside a row', () => {
+    const onRowActivate = vi.fn();
+    const { getAllByRole } = renderInteractive(
+      <DataTable<Match>
+        caption="Demo 资料库"
+        columns={COLUMNS}
+        rows={ROWS}
+        rowId={(row) => row.id}
+        selectable
+        onSelectedChange={() => {}}
+        onRowActivate={onRowActivate}
+      />,
+    );
+
+    const link = getAllByRole('link')[0] as HTMLElement;
+    const checkbox = getAllByRole('checkbox')[0] as HTMLElement;
+    expect(fireEvent.keyDown(link, { key: 'Enter' })).toBe(true);
+    expect(fireEvent.keyDown(checkbox, { key: ' ' })).toBe(true);
+    expect(onRowActivate).not.toHaveBeenCalled();
+  });
+
   it('does not make rows focusable when there is nothing to activate', () => {
     const { container } = renderInteractive(
       <DataTable<Match> caption="Demo 资料库" columns={COLUMNS} rows={ROWS} rowId={(row) => row.id} />,

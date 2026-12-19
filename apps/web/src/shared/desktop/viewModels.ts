@@ -13,11 +13,6 @@
  */
 
 import type {
-  ActivityAction,
-  ActivityFeed as WireActivityFeed,
-  ActivityItem as WireActivityItem,
-  ActivityKind,
-  ActivityStatus,
   AnalysisHighlightRecord,
   AnalysisInsightsRecord,
   DemoLifecycleStatus,
@@ -25,6 +20,8 @@ import type {
   TeamSummary,
   TimelineEvent,
 } from './dto';
+
+export type { ActivityFeed, ActivityItem } from './dto';
 
 /**
  * A scoreboard row.
@@ -130,38 +127,3 @@ export type DemoSummary = {
   remark: string;
   updated_at: string;
 };
-
-/** The reduced clip row the montage and studio pickers read. */
-export type RecordedClip = {
-  id: EntityId;
-  title: string;
-  player_name: string;
-  map_name: string;
-  duration_seconds: number;
-  created_at: string;
-  stream_url: string;
-};
-
-/**
- * A checked activity row.
- *
- * `crates/application/src/routes/activity.rs` writes `kind`, `status`, `unit`
- * and `available_actions` as `&'static str` from `match` arms, so the wire type
- * — `ActivityItem` in `./dto` — types all four as `string`, correctly.
- * `parseActivityItem` in `./activityContract` checks every one of them against
- * the closed set this application knows about and throws otherwise, so
- * everything downstream of that parse may rely on the narrowing. This type is
- * that guarantee written down; it is not something the server promises.
- */
-export type ActivityItem = Omit<
-  WireActivityItem,
-  'kind' | 'status' | 'unit' | 'available_actions'
-> & {
-  kind: ActivityKind;
-  status: ActivityStatus;
-  unit: 'bytes' | 'stages' | null;
-  available_actions: ActivityAction[];
-};
-
-/** A page of checked activity rows. See `ActivityItem`. */
-export type ActivityFeed = Omit<WireActivityFeed, 'items'> & { items: ActivityItem[] };

@@ -51,14 +51,6 @@ describe('desktop analysis, replay and playback client commands', () => {
         run_id: 'run-1', sequence: 0, stage: 'validating_input',
         message_code: 'input_validation_started', detail: null,
         created_at: '2026-08-13T01:00:00Z',
-      }, {
-        run_id: 'run-1', sequence: 1, stage: 'parser_queued',
-        message_code: 'input_verified', detail: null,
-        created_at: '2026-08-13T01:00:30Z',
-      }, {
-        run_id: 'run-1', sequence: 2, stage: 'parser_running',
-        message_code: 'parser_started', detail: null,
-        created_at: '2026-08-13T01:01:00Z',
       }],
       result_available: false,
     };
@@ -75,40 +67,14 @@ describe('desktop analysis, replay and playback client commands', () => {
     }]);
   });
 
-  it('rejects an exact analysis detail returned for a different run identity', async () => {
-    invokeMock.mockResolvedValue({
-      run: {
-        id: 'other-run', demo_id: 'demo-1', input_sha256: null, input_size: null,
-        status: 'queued', stage: 'validating_input', error: null, error_code: null,
-        created_at: '2026-08-13T01:00:00Z', updated_at: '2026-08-13T01:00:00Z',
-      },
-      events: [{
-        run_id: 'other-run', sequence: 0, stage: 'validating_input',
-        message_code: 'input_validation_started', detail: null,
-        created_at: '2026-08-13T01:00:00Z',
-      }],
-      result_available: false,
-    });
-
-    await expect(commands.getAnalysisRun('requested-run')).rejects.toThrow('exact run');
-  });
-
-  it('cancels one exact analysis run and returns only its durable terminal detail', async () => {
+  it('cancels one exact analysis run and returns its durable terminal detail', async () => {
     const detail = {
       run: {
         id: 'run/cancel', demo_id: 'demo-1', input_sha256: 'a'.repeat(64), input_size: 42,
         status: 'cancelled', stage: 'cancelled', error: null, error_code: null,
         created_at: '2026-08-13T01:00:00Z', updated_at: '2026-08-13T01:01:00Z',
       },
-      events: [{
-        run_id: 'run/cancel', sequence: 0, stage: 'validating_input',
-        message_code: 'input_validation_started', detail: null,
-        created_at: '2026-08-13T01:00:00Z',
-      }, {
-        run_id: 'run/cancel', sequence: 1, stage: 'cancelled',
-        message_code: 'cancelled', detail: 'analysis_cancelled_by_user',
-        created_at: '2026-08-13T01:01:00Z',
-      }],
+      events: [],
       result_available: false,
     };
     invokeMock.mockResolvedValue(detail);
@@ -152,7 +118,7 @@ describe('desktop analysis, replay and playback client commands', () => {
     });
   });
 
-  it('sends the canonical server-side Library window without retired sort aliases', async () => {
+  it('sends the canonical server-side Library window', async () => {
     invokeMock.mockResolvedValue({ items: [], total: 137, page: 3, page_size: 20 });
 
     await commands.listDemos({
@@ -172,44 +138,12 @@ describe('desktop analysis, replay and playback client commands', () => {
     });
   });
 
-  it('normalizes a stored analysis read through the same contract as a fresh analysis', async () => {
+  it('normalizes a stored analysis read', async () => {
     invokeMock.mockResolvedValue(matchAnalysisRecord());
 
     await expect(commands.getAnalysis('demo-1')).resolves.toMatchObject({
       demo_id: 'demo-1',
       players: [{ id: '7656119', team: 'B', kill_death_ratio: 1.5 }],
-    });
-    const normalized = await commands.getAnalysis('demo-1');
-    expect(normalized.players[0]).not.toHaveProperty('rating');
-  });
-
-  it('reads a completed analysis through its exact producer run identity', async () => {
-    invokeMock.mockResolvedValue(matchAnalysisRecord());
-
-    await expect(commands.getAnalysisRunResult('run/1')).resolves.toMatchObject({
-      demo_id: 'demo-1',
-      players: [{ id: '7656119' }],
-    });
-    expect(invokeMock).toHaveBeenCalledWith('desktop_call', {
-      call: { method: 'get', path: '/analysis-runs/run%2F1/result' },
-    });
-  });
-
-  it('rejects an analysis wire without verified total ticks', async () => {
-    const { verified_total_ticks: _verifiedTotalTicks, ...incomplete } = matchAnalysisRecord();
-    invokeMock.mockResolvedValue(incomplete);
-
-    await expect(commands.getAnalysis('demo-1')).rejects.toMatchObject({
-      code: 'INVALID_ANALYSIS_CONTRACT',
-    });
-  });
-
-  it('rejects an analysis wire without derived insights', async () => {
-    const { insights: _insights, ...incomplete } = matchAnalysisRecord();
-    invokeMock.mockResolvedValue(incomplete);
-
-    await expect(commands.getAnalysis('demo-1')).rejects.toMatchObject({
-      code: 'INVALID_ANALYSIS_CONTRACT',
     });
   });
 
@@ -264,44 +198,19 @@ describe('desktop analysis, replay and playback client commands', () => {
   it('encodes bounded playback commands and explicit stop', async () => {
     invokeMock.mockResolvedValue({});
 
-    await commands.preflightDemo('demo/id', { start_tick: 4_096, player: 'Player One', timescale: 0.5 });
+    await commands.playDemo('demo/id', { start_tick: 4_096, player: 'Player One', timescale: 0.5 });
     await commands.stopPlayback();
 
     expect(invokeMock.mock.calls[0]).toEqual(['desktop_call', {
       call: {
         method: 'post',
-        path: '/demos/demo%2Fid/playback/preflight',
+        path: '/demos/demo%2Fid/play',
         body: { start_tick: 4_096, player: 'Player One', timescale: 0.5 },
       },
     }]);
     expect(invokeMock.mock.calls[1]).toEqual(['desktop_call', {
       call: { method: 'post', path: '/playback/stop', body: {} },
     }]);
-  });
-
-  it('normalizes missing evidence_ids on reviewDemo responses to an empty array', async () => {
-    invokeMock.mockResolvedValue({
-      demo_id: 'demo-1',
-      scope: 'match',
-      player_id: null,
-      tone: 'analytical',
-      commentary: '复盘结论',
-      evidence_sha256: 'a'.repeat(64),
-      provider: 'openai',
-      model: 'gpt-test',
-      generated_at: '2026-08-15T10:00:00Z',
-      cached: false,
-    });
-
-    const result = await commands.reviewDemo('demo-1', {
-      scope: 'match',
-      player_id: null,
-      highlight_ids: [],
-      tone: 'analytical',
-    });
-
-    expect(result.evidence_ids).toEqual([]);
-    expect(result.highlight_ids).toEqual([]);
   });
 });
 
@@ -367,41 +276,9 @@ describe('wire normalization', () => {
       updated_at: '2026-08-09T12:11:00Z',
     };
 
-    const normalized = normalizeDemo(record) as unknown as Record<string, unknown>;
+    const normalized = normalizeDemo(record);
     expect(normalized.match_date).toBeNull();
     expect(normalized.cataloged_at).toBe(record.created_at);
-    expect(normalized).not.toHaveProperty('played_at');
-  });
-
-  it('rejects a demo wire that uses the retired player_names field', () => {
-    const current: DemoRecord = {
-      id: '0c34a82a-a176-4c88-9514-940245912866',
-      path: 'D:\\Demos\\match.dem',
-      file_name: 'match.dem',
-      display_name: 'Match',
-      source: 'local',
-      status: 'ready',
-      map_name: null,
-      match_date: null,
-      duration_seconds: null,
-      total_rounds: null,
-      team_a_name: null,
-      team_b_name: null,
-      team_a_score: null,
-      team_b_score: null,
-      players: [],
-      remark: '',
-      content_sha256: null,
-      file_size: 42,
-      created_at: '2026-08-09T12:10:00Z',
-      updated_at: '2026-08-09T12:11:00Z',
-    };
-    const { players: _players, ...withoutPlayers } = current;
-    const retired = { ...withoutPlayers, player_names: ['legacy-player'] };
-
-    expect(() => normalizeDemo(retired as unknown as DemoRecord)).toThrowError(
-      expect.objectContaining({ code: 'INVALID_DEMO_CONTRACT' }),
-    );
   });
 
   it.each([

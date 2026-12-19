@@ -54,8 +54,13 @@ export function AddToProjectDialog({
   useEffect(() => {
     if (!open || selected !== null || projects.isPending) return;
     // oxlint-disable-next-line react/set-state-in-effect -- preselects the preferred or first Project once the list has loaded
-    setSelected(rows.some((project) => project.id === preferredProjectId)
-      ? preferredProjectId ?? NEW_PROJECT : rows[0]?.id ?? NEW_PROJECT);
+    setSelected(
+      preferredProjectId === NEW_PROJECT
+        ? NEW_PROJECT
+        : rows.some((project) => project.id === preferredProjectId)
+          ? preferredProjectId ?? NEW_PROJECT
+          : rows[0]?.id ?? NEW_PROJECT,
+    );
   }, [open, selected, preferredProjectId, projects.isPending, rows]);
 
   const busy = create.isPending || apply.isPending;

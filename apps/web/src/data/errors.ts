@@ -19,13 +19,8 @@ import { stripVerbatimPaths } from '../shared/desktop/pathDisplay';
 
 const RUNTIME_FAULTS = [TypeError, ReferenceError, RangeError, SyntaxError] as const;
 
-const CONTRACT_MISMATCH_PATTERN =
-  /^.+ does not match the (?:current contract|requested exact .+)\.$/u;
-const CONTRACT_MISMATCH_MESSAGE = '服务返回的数据格式异常，请刷新重试。';
-
 function sanitizeErrorMessage(raw: string): string | null {
   if (raw === '') return null;
-  if (CONTRACT_MISMATCH_PATTERN.test(raw)) return CONTRACT_MISMATCH_MESSAGE;
   return stripVerbatimPaths(raw);
 }
 

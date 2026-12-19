@@ -59,7 +59,6 @@ import {
   chooseLocalSavePath,
   isDesktopShell,
   openExternalHttpsUrl,
-  openLocalDirectory,
   revealLocalPath,
   saveLocalBytes,
   readLocalBytes,
@@ -177,7 +176,7 @@ export const desktopNativeShell: NativeShell = {
   writeBytes: (path, bytes) => writeLocalBytes(path, bytes),
   readBytes: (path) => readLocalBytes(path),
   reveal: (path) => revealLocalPath(path),
-  openDirectory: (path) => openLocalDirectory(path),
+  openDirectory: (path) => revealLocalPath(path),
   openExternalUrl: (url) => openExternalHttpsUrl(url),
   mediaSrc: (path) => {
     if (!isDesktopShell()) return null;

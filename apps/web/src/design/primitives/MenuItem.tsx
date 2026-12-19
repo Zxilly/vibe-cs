@@ -15,7 +15,6 @@ import { cn } from '../cn';
 
 export type MenuItemTone = 'default' | 'destructive';
 export type MenuItemSize = 'default' | 'compact';
-export type MenuSurfaceWidth = 'auto' | 'subnav';
 
 /** Shared popover / dropdown / context-menu container surface. */
 export const menuSurfaceVariants = cva(

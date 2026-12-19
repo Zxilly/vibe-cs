@@ -9,9 +9,6 @@ export type ControlSize = 'sm' | 'md' | 'lg' | 'hero';
  */
 export type CompactControlSize = 'xs' | ControlSize;
 
-export const CONTROL_SIZES: readonly ControlSize[] = ['sm', 'md', 'lg', 'hero'];
-
-
 export const CONTROL_HEIGHT_CLASS: Readonly<Record<ControlSize, string>> = {
   sm: 'h-[var(--h-ctl-sm)]',
   md: 'h-[var(--h-ctl-md)]',

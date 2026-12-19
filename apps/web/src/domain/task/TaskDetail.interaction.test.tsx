@@ -2,8 +2,7 @@ import { fireEvent } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { renderInteractive } from '../../test/render';
-import { TaskDetail } from './TaskDetail';
-import { recordingTaskStages } from './StageTimeline';
+import { TaskDetail, recordingTaskStages } from './TaskDetailBody';
 import type { TaskSummary } from './types';
 
 const RUNNING: TaskSummary = {

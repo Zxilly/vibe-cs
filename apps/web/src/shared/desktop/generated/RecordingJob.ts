@@ -6,7 +6,6 @@ import type { RecordingRequest } from "./RecordingRequest";
 
 export type RecordingJob = {
   id: string;
-  retry_of: string | null;
   status: JobStatus;
   items: Array<RecordingRequest>;
   current_index: number;

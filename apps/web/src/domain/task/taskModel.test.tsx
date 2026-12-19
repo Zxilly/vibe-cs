@@ -1,16 +1,8 @@
-/*
- * `markup` project — the wire record turned into the display model.
- *
- * These are the four decisions the module header states, asserted rather than
- * described: the montage inference, the progress denominator rule, the honest
- * failure reason, and the stage translation.
- */
-
 import { describe, expect, it } from 'vitest';
 
 import type { ActivityItem } from '../../shared/desktop/viewModels';
 import {
-  taskKindOfActivity,
+  formatTaskProgress,
   taskProgressOfActivity,
   taskStagePositionOf,
   taskStatusOfActivity,
@@ -44,18 +36,8 @@ const ITEM: ActivityItem = {
   available_actions: ['cancel', 'open_outputs'],
 };
 
-describe('kind', () => {
-  it('reads 合辑 off the export subtype, the only place it exists', () => {
-    expect(taskKindOfActivity(ITEM)).toBe('recording');
-    expect(taskKindOfActivity({ ...ITEM, kind: 'export', subtype: 'montage' })).toBe('montage');
-    expect(taskKindOfActivity({ ...ITEM, kind: 'export', subtype: 'editor' })).toBe('export');
-    // An unrecognised subtype stays 导出 rather than becoming a sixth kind.
-    expect(taskKindOfActivity({ ...ITEM, kind: 'export', subtype: 'something-new' })).toBe('export');
-  });
-});
-
 describe('status', () => {
-  it('folds the pipeline s own middles into 运行中', () => {
+  it('folds pipeline sub-states into running/queued/succeeded', () => {
     expect(taskStatusOfActivity('downloading')).toBe('running');
     expect(taskStatusOfActivity('decompressing')).toBe('running');
     expect(taskStatusOfActivity('importing')).toBe('running');
@@ -71,80 +53,52 @@ describe('progress', () => {
     expect(taskProgressOfActivity(bytes)).toEqual({ completed: 64, total: 187, unit: 'bytes' });
   });
 
-  it('falls back to a percentage only when the service computed one', () => {
-    const item = { ...ITEM, completed_units: null, total_units: null, unit: null, progress_percent: 62 };
-    expect(taskProgressOfActivity(item)).toEqual({ completed: 62, total: 100, unit: 'percent' });
-  });
+  it('falls back to a percentage only when the service computed one, and omits without denominator', () => {
+    const percent = { ...ITEM, completed_units: null, total_units: null, unit: null, progress_percent: 62 };
+    expect(taskProgressOfActivity(percent)).toEqual({ completed: 62, total: 100, unit: 'percent' });
 
-  it('draws no bar at all without a real denominator — null is not zero', () => {
-    const item = { ...ITEM, completed_units: null, total_units: null, unit: null, progress_percent: null };
-    expect(taskProgressOfActivity(item)).toBeUndefined();
+    const none = { ...ITEM, completed_units: null, total_units: null, unit: null, progress_percent: null };
+    expect(taskProgressOfActivity(none)).toBeUndefined();
 
     const empty = { ...ITEM, completed_units: 0, total_units: 0, progress_percent: null };
     expect(taskProgressOfActivity(empty)).toBeUndefined();
   });
+
+  it('formats percentage, count, and decimal byte readouts', () => {
+    expect(formatTaskProgress({ completed: 62, total: 100, unit: 'percent' })).toBe('62%');
+    expect(formatTaskProgress({ completed: 2, total: 6, unit: 'clips' })).toBe('2/6');
+    expect(formatTaskProgress({ completed: 63_963_136, total: 187_301_888, unit: 'bytes' })).toBe('64 MB / 187 MB');
+  });
 });
 
 describe('stage', () => {
-  it('translates the service s recording message into the drawn stage id', () => {
+  it('translates recording and analysis stage positions', () => {
     expect(taskStagePositionOf(ITEM)?.id).toBe('capture');
-  });
-
-  it('says nothing for a stage this build does not recognise', () => {
     expect(taskStagePositionOf({ ...ITEM, stage: 'recording.stage.teleporting' })).toBeUndefined();
     expect(taskStagePositionOf({ ...ITEM, stage: null })).toBeUndefined();
-  });
-
-  it('numbers an analysis stage 「阶段 3/5」', () => {
     const analysis = { ...ITEM, kind: 'analysis' as const, stage: 'parser_running' };
-    expect(taskStagePositionOf(analysis)).toMatchObject({ id: 'parser_running', index: 3, count: 5 });
+    expect(taskStagePositionOf(analysis)).toMatchObject({ id: 'parser_running', index: 3, count: 4 });
   });
 });
 
 describe('toTaskSummary', () => {
-  it('measures a finished task between its own two stamps', () => {
-    const done = { ...ITEM, status: 'completed' as const };
-    expect(toTaskSummary(done).durationMs).toBe(401_000);
-  });
-
-  it('measures a running task against now, not against updated_at', () => {
-    const summary = toTaskSummary(ITEM, { now: new Date('2026-08-15T09:07:00.000Z') });
-    expect(summary.durationMs).toBe(120_000);
-  });
-
-  it('omits the duration rather than inventing a clock', () => {
+  it('measures finished tasks between stamps, running tasks against now, and omits without now', () => {
+    expect(toTaskSummary({ ...ITEM, status: 'completed' }).durationMs).toBe(401_000);
+    expect(toTaskSummary(ITEM, { now: new Date('2026-08-15T09:07:00.000Z') }).durationMs).toBe(120_000);
     expect(toTaskSummary(ITEM).durationMs).toBeUndefined();
+    expect(toTaskSummary({ ...ITEM, kind: 'export', subtype: 'editor' }).kind).toBe('export');
   });
 
-  it('carries the service s sentence and refuses to guess the reason from it', () => {
-    const failed = { ...ITEM, status: 'failed' as const, error: '磁盘空间不足' };
-    const summary = toTaskSummary(failed);
-
-    expect(summary.status).toBe('failed');
-    /* The sentence says 磁盘空间不足 and there is no code beside it, so the
-       reason stays `unknown` — reading it off the prose is the thing this
-       module will not do. */
-    expect(summary.failure?.reason).toBe('unknown');
-    expect(summary.failure?.detail).toBe('磁盘空间不足');
-  });
-
-  it('names the reason from the service s code, and only from a code it has a name for', () => {
+  it('maps structured failure codes and strips verbatim Windows prefixes', () => {
     const failed = { ...ITEM, status: 'failed' as const, error: '写入失败' };
+    expect(toTaskSummary({ ...ITEM, status: 'failed', error: '磁盘空间不足' }).failure?.reason).toBe('unknown');
+    expect(toTaskSummary({ ...failed, failure: { code: 'disk_full', retryable: false } }).failure?.reason).toBe('disk-space');
+    expect(toTaskSummary({ ...failed, failure: { code: 'input_missing', retryable: false } }).failure?.reason).toBe('source-missing');
+    expect(toTaskSummary({ ...failed, failure: { code: 'timeout', retryable: true } }).failure?.reason).toBe('timeout');
+    expect(toTaskSummary({ ...failed, failure: { code: 'dependency_missing', retryable: false } }).failure?.reason).toBe('game-unavailable');
+    expect(toTaskSummary({ ...failed, kind: 'analysis', failure: { code: 'dependency_failed', retryable: true } }).failure?.reason).toBe('dependency-failed');
+    expect(toTaskSummary({ ...failed, failure: { code: 'permission_denied', retryable: false } }).failure?.reason).toBe('unknown');
 
-    expect(toTaskSummary({ ...failed, failure: { code: 'disk_full', retryable: false } })
-      .failure?.reason).toBe('disk-space');
-    expect(toTaskSummary({ ...failed, failure: { code: 'input_missing', retryable: false } })
-      .failure?.reason).toBe('source-missing');
-    expect(toTaskSummary({ ...failed, failure: { code: 'timeout', retryable: true } })
-      .failure?.reason).toBe('timeout');
-    /* Recording dependency failures map to game-unavailable; analysis/other kinds map to dependency-failed. */
-    expect(toTaskSummary({ ...failed, failure: { code: 'dependency_missing', retryable: false } })
-      .failure?.reason).toBe('game-unavailable');
-    expect(toTaskSummary({ ...failed, failure: { code: 'dependency_failed', retryable: true } })
-      .failure?.reason).toBe('game-unavailable');
-    expect(toTaskSummary({ ...failed, kind: 'analysis', failure: { code: 'dependency_failed', retryable: true } })
-      .failure?.reason).toBe('dependency-failed');
-    /* Verbatim Windows prefixes are stripped from user-facing error details and subjects. */
     const verbatim = toTaskSummary({
       ...failed,
       subject: '\\\\?\\C:\\Demos\\match.dem',
@@ -152,20 +106,5 @@ describe('toTaskSummary', () => {
     });
     expect(verbatim.subject).toBe('C:\\Demos\\match.dem');
     expect(verbatim.failure?.detail).toBe('无法读取 D:\\CS2\\demos\\match.dem');
-    /* No member of the five describes a denied write; naming the nearest one
-       would send the user to free disk space they already have. */
-    expect(toTaskSummary({ ...failed, failure: { code: 'permission_denied', retryable: false } })
-      .failure?.reason).toBe('unknown');
-    /* And the sentence survives whichever branch was taken. */
-    expect(toTaskSummary({ ...failed, failure: { code: 'disk_full', retryable: false } })
-      .failure?.detail).toBe('写入失败');
-  });
-
-  it('uses the recovery action supplied by the caller', () => {
-    const failed = { ...ITEM, status: 'failed' as const };
-    const withRecovery = toTaskSummary(failed, {
-      recovery: { label: '重试', onAction: () => {} },
-    });
-    expect(withRecovery.failure?.recovery.disabled).toBeUndefined();
   });
 });

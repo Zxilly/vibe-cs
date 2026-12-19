@@ -13,26 +13,9 @@ describe('desktop command client', () => {
     vi.unstubAllGlobals();
   });
 
-  it('does not expose retired OBS control commands', () => {
-    for (const command of [
-      'testObs',
-      'getObsStatus',
-      'startObs',
-      'diagnoseObs',
-      'getObsVideoTuningPlan',
-      'applyObsVideoTuningPlan',
-      'listObsVideoBackups',
-      'restoreObsVideoBackup',
-      'deleteObsVideoBackup',
-    ]) {
-      expect(commands).not.toHaveProperty(command);
-    }
-    expect(commands).not.toHaveProperty('checkHlaeStatus');
-  });
-
   it('sends the exact managed-HLAE settings contract', async () => {
     const config: AppConfig = {
-      locale: 'zh-CN', theme: 'dark', update_manifest_url: '', data_dir: '', demo_watch_paths: [],
+      locale: 'zh-CN', theme: 'dark', data_dir: '', demo_watch_paths: [],
       cs2_path: 'C:/CS2/cs2.exe', steam_path: 'C:/Steam/steam.exe',
       steam: { steam_id: '', web_api_key: '', authentication_code: '', known_share_code: '', maximum_results: 20 },
       steam_has_web_api_key: false, steam_has_authentication_code: false, steam_has_share_code: false,
@@ -56,19 +39,6 @@ describe('desktop command client', () => {
     expect(body).toEqual(config);
   });
 
-  it('sends the exact current audio analysis options when the caller uses product defaults', async () => {
-    invokeMock.mockResolvedValue({ beats: [] });
-
-    await commands.analyzeAudioAsset('audio/1');
-
-    expect(invokeMock).toHaveBeenCalledWith('desktop_call', {
-      call: {
-        method: 'get',
-        path: '/media/assets/audio%2F1/audio-analysis?sample_rate=11025&maximum_duration_seconds=1800&maximum_beats=4096&maximum_onsets=4096&energy_points=512&maximum_sections=24',
-      },
-    });
-  });
-
   it('uses Tauri invoke instead of an HTTP origin', async () => {
     invokeMock.mockResolvedValue({
       status: 'ok',
@@ -90,71 +60,12 @@ describe('desktop command client', () => {
     });
   });
 
-  it('binds Demo metadata reads and writes to the exact requested Demo', async () => {
-    const id = '22222222-2222-4222-8222-222222222222';
-    const metadata = {
-      demo_id: id,
-      match_source: 'faceit',
-      comment: 'Review R12',
-      tags: [],
-      updated_at: '2026-08-14T01:01:00Z',
-    };
-    invokeMock.mockResolvedValue(metadata);
-
-    await commands.updateDemoMetadata(id, {
-      match_source: 'faceit',
-      comment: 'Review R12',
-      tag_ids: [],
-    });
-
-    expect(invokeMock).toHaveBeenCalledWith('desktop_call', {
-      call: {
-        method: 'put',
-        path: `/demos/${id}/metadata`,
-        body: { match_source: 'faceit', comment: 'Review R12', tag_ids: [] },
-      },
-    });
-
-    invokeMock.mockResolvedValue({ ...metadata, demo_id: '33333333-3333-4333-8333-333333333333' });
-    await expect(commands.getDemoMetadata(id)).rejects.toThrow(/current contract/i);
-  });
-
-  it('updates and deletes one exact shared review tag', async () => {
-    const id = '44444444-4444-4444-8444-444444444444';
-    const tag = {
-      id,
-      name: 'Needs review',
-      color: '#dc2626',
-      created_at: '2026-08-14T01:00:00Z',
-      updated_at: '2026-08-14T02:00:00Z',
-    };
-    invokeMock.mockResolvedValue(tag);
-
-    await expect(commands.updateReviewTag(id, {
-      name: 'Needs review',
-      color: '#dc2626',
-    })).resolves.toEqual(tag);
-    expect(invokeMock).toHaveBeenLastCalledWith('desktop_call', {
-      call: {
-        method: 'patch',
-        path: `/review-tags/${id}`,
-        body: { name: 'Needs review', color: '#dc2626' },
-      },
-    });
-
-    invokeMock.mockResolvedValue(undefined);
-    await commands.deleteReviewTag(id);
-    expect(invokeMock).toHaveBeenLastCalledWith('desktop_call', {
-      call: { method: 'delete', path: `/review-tags/${id}` },
-    });
-  });
-
-  it('binds Player and Round review metadata to their exact public identities', async () => {
-    const steamId = '76561198000000001';
+  it('reads Demo metadata and updates Round review metadata', async () => {
     const demoId = '22222222-2222-4222-8222-222222222222';
-    const player = {
-      steam_id: steamId,
-      comment: 'Anchor on B executes',
+    const metadata = {
+      demo_id: demoId,
+      match_source: 'faceit',
+      comment: 'Review R12',
       tags: [],
       updated_at: '2026-08-14T01:01:00Z',
     };
@@ -166,16 +77,16 @@ describe('desktop command client', () => {
       tags: [],
       updated_at: '2026-08-14T01:02:00Z',
     };
-    invokeMock.mockResolvedValueOnce(player).mockResolvedValueOnce(round);
+    invokeMock.mockResolvedValueOnce(metadata).mockResolvedValueOnce(round);
 
-    await expect(commands.getPlayerReviewMetadata(steamId)).resolves.toEqual(player);
+    await expect(commands.getDemoMetadata(demoId)).resolves.toEqual(metadata);
     await expect(commands.updateRoundReviewMetadata(demoId, 13, {
       comment: round.comment,
       tag_ids: [],
     })).resolves.toEqual(round);
 
     expect(invokeMock).toHaveBeenNthCalledWith(1, 'desktop_call', {
-      call: { method: 'get', path: `/players/${steamId}/metadata` },
+      call: { method: 'get', path: `/demos/${demoId}/metadata` },
     });
     expect(invokeMock).toHaveBeenNthCalledWith(2, 'desktop_call', {
       call: {
@@ -184,9 +95,6 @@ describe('desktop command client', () => {
         body: { comment: round.comment, tag_ids: [] },
       },
     });
-
-    invokeMock.mockResolvedValue({ ...round, round: 14 });
-    await expect(commands.getRoundReviewMetadata(demoId, 13)).rejects.toThrow(/current contract/i);
   });
 
   it('posts one explicit all-or-nothing Demo metadata batch', async () => {
@@ -228,16 +136,16 @@ describe('desktop command client', () => {
     });
   });
 
-  it('executes the opaque server-side recording plan instead of resending queue items', async () => {
+  it('starts project recording directly through the stateless record endpoint', async () => {
     invokeMock.mockResolvedValue({ job_id: 'job-1', status: 'queued' });
 
-    await commands.executeRecordingPlan('project/unsafe id', 'plan/unsafe id');
+    await commands.startProjectRecording('project/unsafe id', { expected_revision: 3 });
 
     expect(invokeMock).toHaveBeenCalledWith('desktop_call', {
       call: {
         method: 'post',
-        path: '/projects/project%2Funsafe%20id/recording-plans/plan%2Funsafe%20id/execute',
-        body: { offline_insecure_acknowledged: true },
+        path: '/projects/project%2Funsafe%20id/record',
+        body: { expected_revision: 3, offline_insecure_acknowledged: true },
       },
     });
   });
@@ -303,58 +211,18 @@ describe('desktop command client', () => {
     });
   });
 
-  it('rejects a self-consistent activity returned for a different exact locator', async () => {
-    const requestedId = '11111111-1111-4111-8111-111111111111';
-    const otherId = '33333333-3333-4333-8333-333333333333';
-    invokeMock.mockResolvedValue({
-      id: `export:${otherId}`,
-      kind: 'export',
-      subtype: 'editor',
-      job_id: otherId,
-      context_id: '22222222-2222-4222-8222-222222222222',
-      project_id: null,
-      subject: 'C:/exports/other.mp4',
-      status: 'completed',
-      stage: null,
-      progress_percent: 100,
-      completed_units: null,
-      total_units: null,
-      unit: null,
-      error: null,
-      failure: null,
-      created_at: '2026-08-13T01:00:00Z',
-      updated_at: '2026-08-13T01:01:00Z',
-      available_actions: ['open_outputs'],
-    });
-
-    await expect(commands.getActivity('export', requestedId)).rejects.toThrow('exact locator');
-  });
-
-  it('rejects an activity feed that widens the current wire shape', async () => {
-    invokeMock.mockResolvedValue({
-      items: [], total: 0, page: 1, page_size: 50,
-      summary: { total: 0, active: 0, failed: 0, completed: 0, cancelled: 0 },
-      legacy_cursor: null,
-    });
-
-    await expect(commands.listActivities()).rejects.toThrow('current contract');
-  });
-
   it('keeps long-running state mutations attached to their native owner', async () => {
     vi.useFakeTimers();
     invokeMock.mockReturnValue(new Promise(() => undefined));
-    let planSettled = false;
-    let executeSettled = false;
+    let recordSettled = false;
     let analysisCancelSettled = false;
 
-    void commands.createProjectRecordingPlan('project-1', 1).finally(() => { planSettled = true; });
-    void commands.executeRecordingPlan('project-1', 'plan-1').finally(() => { executeSettled = true; });
+    void commands.startProjectRecording('project-1', { expected_revision: 1 }).finally(() => { recordSettled = true; });
     void commands.cancelAnalysisRun('run-1').finally(() => { analysisCancelSettled = true; });
 
     await vi.advanceTimersByTimeAsync(15 * 60_000 + 1);
 
-    expect(planSettled).toBe(false);
-    expect(executeSettled).toBe(false);
+    expect(recordSettled).toBe(false);
     expect(analysisCancelSettled).toBe(false);
     vi.clearAllTimers();
     vi.useRealTimers();
@@ -394,10 +262,10 @@ describe('desktop command client', () => {
   });
 
   it('routes media only through the managed desktop protocol', () => {
-    expect(desktopMediaUrl('/api/recorded-clips/clip-id/stream')).toMatch(
-      /^(?:vibe-cs-media:\/\/localhost|http:\/\/vibe-cs-media\.localhost)\/recorded-clips\/clip-id\/stream$/,
+    expect(desktopMediaUrl('/api/media/assets/asset-1/stream')).toMatch(
+      /^(?:vibe-cs-media:\/\/localhost|http:\/\/vibe-cs-media\.localhost)\/media\/assets\/asset-1\/stream$/,
     );
-    expect(() => desktopMediaUrl('/recorded-clips/clip-id/stream')).toThrow(DesktopError);
+    expect(() => desktopMediaUrl('/media/assets/asset-1/stream')).toThrow(DesktopError);
     expect(() => desktopMediaUrl('https://evil.example/video.mp4')).toThrow(DesktopError);
   });
 

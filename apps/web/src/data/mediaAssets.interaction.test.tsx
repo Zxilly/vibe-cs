@@ -1,14 +1,3 @@
-/*
- * `interaction` project — media assets, and the one rule this module exists
- * for: **a write must not drag a minute of DSP behind it.**
- *
- * A waveform decodes the file; an audio analysis runs beat, onset and energy
- * detection over it. Both answer the bytes behind an asset id, so importing a
- * second asset or generating a proxy cannot change them — and the assertions
- * below are the ones that fail if someone later "tidies" the keys so that
- * everything hangs under the asset detail.
- */
-
 import { act, waitFor } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
@@ -18,9 +7,7 @@ import {
   DEFAULT_WAVEFORM_BUCKETS,
   mediaAssetProxyStreamPath,
   mediaAssetStreamPath,
-  recordedClipStreamPath,
   useAssetWaveform,
-  useAudioAnalysis,
   useDeleteMediaAsset,
   useGenerateMediaProxy,
   useImportMediaAsset,
@@ -51,48 +38,22 @@ function asset(overrides: Partial<MediaAsset> = {}): MediaAsset {
   };
 }
 
-const ANALYSIS = {
-  duration_seconds: 184,
-  analysis_sample_rate: 11_025,
-  bpm: 128,
-  tempo_confidence: 0.92,
-  beats: [],
-  onsets: [],
-  energy: [],
-  sections: [],
-  spectral_map: { floor_db: -80, bands: [], points: [] },
-  rhythm_diagnostics: {
-    onset_rate_per_second: 0,
-    strong_onset_rate_per_second: 0,
-    dynamic_range_db: 0,
-    silence_ratio: 0,
-    silence_regions: [],
-    recommended_cut_points: [],
-  },
-  limitations: [],
-};
-
-/* ── the rule ────────────────────────────────────────────────────────────── */
-
 describe('an asset write never re-runs a computation over another asset', () => {
-  it('leaves the waveform and the analysis alone when a second asset is imported', async () => {
+  it('leaves the waveform alone when a second asset is imported', async () => {
     const list = countingStub({ items: [asset()] });
     const waveform = countingStub({ waveform: [0.1, 0.9], cached: false });
-    const analysis = countingStub(ANALYSIS);
     const importAsset = countingStub(asset({ id: 'asset-2' }));
 
     const { result } = renderDataHook(
       () => ({
         assets: useMediaAssets(null),
         waveform: useAssetWaveform('asset-1'),
-        analysis: useAudioAnalysis('asset-1'),
         import: useImportMediaAsset(),
       }),
       {
         client: {
           listMediaAssets: list.call,
           getAssetWaveform: waveform.call,
-          analyzeAudioAsset: analysis.call,
           importMediaAsset: importAsset.call,
         },
       },
@@ -100,22 +61,17 @@ describe('an asset write never re-runs a computation over another asset', () => 
 
     await waitFor(() => expect(result.current.assets.isSuccess).toBe(true));
     await waitFor(() => expect(result.current.waveform.isSuccess).toBe(true));
-    await waitFor(() => expect(result.current.analysis.isSuccess).toBe(true));
     expect(waveform.calls()).toBe(1);
-    expect(analysis.calls()).toBe(1);
 
     await act(async () => {
       await result.current.import.mutateAsync({ path: 'D:\\music\\other.mp3' });
     });
 
-    /* The list refreshed… */
     await waitFor(() => expect(list.calls()).toBe(2));
-    /* …and the two expensive reads did not. */
     expect(waveform.calls()).toBe(1);
-    expect(analysis.calls()).toBe(1);
   });
 
-  it('leaves them alone when a proxy is generated for the same asset', async () => {
+  it('leaves waveform alone when a proxy is generated for the same asset', async () => {
     const list = countingStub({ items: [asset()] });
     const waveform = countingStub({ waveform: [0.1], cached: true });
     const proxy = countingStub(asset({ proxy_status: { status: 'ready', generated_at: 'x' } }));
@@ -146,10 +102,8 @@ describe('an asset write never re-runs a computation over another asset', () => 
   });
 });
 
-/* ── deleting ────────────────────────────────────────────────────────────── */
-
 describe('useDeleteMediaAsset', () => {
-  it('drops the cached computations instead of refetching them for a file that is gone', async () => {
+  it('drops the cached waveform instead of refetching it for a file that is gone', async () => {
     const list = countingStub({ items: [asset()] });
     const waveform = countingStub({ waveform: [0.4], cached: true });
     const remove = countingStub<void>(undefined);
@@ -178,10 +132,6 @@ describe('useDeleteMediaAsset', () => {
       await result.current.remove.mutateAsync('asset-1');
     });
 
-    /* Removed, not invalidated: an invalidated waveform for a deleted asset is
-       refetched on the next mount and 404s. The live subscription in this tree
-       re-creates its own entry, so the assertion is about the *call*, which
-       must not have gone up because of the delete. */
     expect(waveform.calls()).toBe(1);
     await waitFor(() => expect(list.calls()).toBe(2));
   });
@@ -218,8 +168,6 @@ describe('useRelinkMediaAsset', () => {
   });
 });
 
-/* ── reads ───────────────────────────────────────────────────────────────── */
-
 describe('reads', () => {
   it('treats 「整个素材库」 and a project’s library as two different lists', async () => {
     const list = countingStub({ items: [] });
@@ -235,19 +183,16 @@ describe('reads', () => {
 
   it('reads nothing without an asset id', () => {
     const waveform = countingStub({ waveform: [], cached: false });
-    const analysis = countingStub(ANALYSIS);
     renderDataHook(
-      () => ({ waveform: useAssetWaveform(null), analysis: useAudioAnalysis(null) }),
+      () => ({ waveform: useAssetWaveform(null) }),
       {
         client: {
           getAssetWaveform: waveform.call,
-          analyzeAudioAsset: analysis.call,
         },
       },
     );
 
     expect(waveform.calls()).toBe(0);
-    expect(analysis.calls()).toBe(0);
   });
 
   it('caches a different bucket count as a different picture', async () => {
@@ -263,13 +208,10 @@ describe('reads', () => {
   });
 });
 
-/* ── media paths ─────────────────────────────────────────────────────────── */
-
 describe('stream paths', () => {
-  it('spells the three paths the desktop bridge whitelists', () => {
+  it('spells the asset stream paths the desktop bridge whitelists', () => {
     expect(mediaAssetStreamPath('a-1')).toBe('/api/media/assets/a-1/stream');
     expect(mediaAssetProxyStreamPath('a-1')).toBe('/api/media/assets/a-1/proxy/stream');
-    expect(recordedClipStreamPath('c-1')).toBe('/api/recorded-clips/c-1/stream');
   });
 
   it('escapes an id rather than pasting it into the path', () => {

@@ -4,7 +4,6 @@ export type AnalysisRunEventCode =
   | "input_validation_started"
   | "input_verified"
   | "parser_started"
-  | "input_revalidation_started"
   | "projection_started"
   | "completed"
   | "failed"

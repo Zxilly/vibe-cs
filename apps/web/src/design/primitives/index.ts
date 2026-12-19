@@ -24,7 +24,6 @@ export {
   type MenuItemProps,
   type MenuItemSize,
   type MenuItemTone,
-  type MenuSurfaceWidth,
 } from './MenuItem';
 export {
   NavItem,
@@ -46,7 +45,6 @@ export { Badge, badgeVariants, type BadgeProps, type BadgeSize, type BadgeVarian
 export {
   Input,
   inputVariants,
-  INPUT_BASE_CLASS,
   type InputProps,
   type InputSize,
   type InputType,
@@ -56,12 +54,10 @@ export {
   InputGroup,
   InputGroupAddon,
   InputGroupInput,
-  InputGroupText,
   type InputGroupAddonAlign,
   type InputGroupAddonProps,
   type InputGroupInputProps,
   type InputGroupProps,
-  type InputGroupTextProps,
 } from './InputGroup';
 export { Toggle, type ToggleProps } from './Toggle';
 
@@ -72,7 +68,6 @@ export {
   COMPACT_CONTROL_TEXT_CLASS,
   CONTROL_HEIGHT_CLASS,
   CONTROL_PADDING_CLASS,
-  CONTROL_SIZES,
   CONTROL_SQUARE_CLASS,
   CONTROL_TEXT_CLASS,
   type CompactControlSize,

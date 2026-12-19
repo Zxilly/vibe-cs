@@ -18,15 +18,6 @@ describe('dataErrorMessage', () => {
     );
   });
 
-  it('maps contract-mismatch parser errors to a friendly localized message', () => {
-    expect(dataErrorMessage(new Error('Demo response does not match the current contract.'))).toBe(
-      '服务返回的数据格式异常，请刷新重试。',
-    );
-    expect(
-      dataErrorMessage(new Error('Activity response does not match the requested exact locator.')),
-    ).toBe('服务返回的数据格式异常，请刷新重试。');
-  });
-
   it('strips Windows verbatim path prefixes from user-facing error messages', () => {
     expect(
       dataErrorMessage(

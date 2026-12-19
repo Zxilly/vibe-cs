@@ -1,37 +1,19 @@
-/*
- * Domain layer, layer 2 of 3 — a task duration in words.
- *
- * The arithmetic is `duration.ts`, which has no words in it; this is the other
- * half. It exists as its own component because the same value appears in three
- * places (the card's status line, the detail rail's 「用时」 row, the per-stage
- * row of `StageTimeline`) and the distinction the reference draws —
- *
- *   「用时 6 分 41 秒」  the task is over, the number is final
- *   「已用 1 分 52 秒」  the task is running, the number will grow
- *
- * — has to survive all three. Passing a pre-formatted string around would lose
- * it at the first call site that forgot.
- *
- * `<time dateTime>` carries the machine-readable form (ISO 8601 duration), so
- * the rendered text can stay as short as the artboard draws it.
- */
-
 import { Trans } from '@lingui/react/macro';
-import { Fragment } from 'react';
+import type { ReactNode } from 'react';
 
-import type { TaskDurationPart, TaskDurationValue } from './duration';
+import type { TaskStatus } from './types';
 
-/** ISO 8601 duration, for `<time dateTime>`: 401 s → `PT401S`. */
-function isoDuration(ms: number): string {
-  return `PT${String(Math.floor(ms / 1000))}S`;
+export type TaskDurationKind = 'elapsed' | 'total';
+
+export interface TaskDurationProps {
+  readonly ms: number;
+  readonly kind?: TaskDurationKind | undefined;
+  readonly status?: TaskStatus | undefined;
+  readonly className?: string | undefined;
 }
 
-function DurationPartText({ part }: { part: TaskDurationPart }) {
-  // Bound to a plain identifier: the Lingui macro names its placeholder after
-  // the expression, and a member expression has no name to take.
-  const value = part.value;
-
-  switch (part.unit) {
+function DurationUnitText({ unit, value }: { readonly unit: 'hour' | 'minute' | 'second'; readonly value: number }) {
+  switch (unit) {
     case 'hour':
       return <Trans>{value} 小时</Trans>;
     case 'minute':
@@ -41,36 +23,55 @@ function DurationPartText({ part }: { part: TaskDurationPart }) {
   }
 }
 
-function DurationText({ value }: { value: TaskDurationValue }) {
-  if (value.precision === 'sub-second') return <Trans>不足 1 秒</Trans>;
+function formatDurationNodes(safeMs: number): ReactNode {
+  if (safeMs > 0 && safeMs < 1000) return <Trans>不足 1 秒</Trans>;
 
-  return (
-    <>
-      {value.parts.map((part, index) => (
-        <Fragment key={part.unit}>
-          {index === 0 ? null : ' '}
-          <DurationPartText part={part} />
-        </Fragment>
-      ))}
-    </>
-  );
+  const totalSeconds = Math.floor(safeMs / 1000);
+  const seconds = totalSeconds % 60;
+  const totalMinutes = Math.floor(totalSeconds / 60);
+  const minutes = totalMinutes % 60;
+  const hours = Math.floor(totalMinutes / 60);
+
+  if (hours > 0) {
+    return minutes > 0 ? (
+      <>
+        <DurationUnitText unit="hour" value={hours} />
+        {' '}
+        <DurationUnitText unit="minute" value={minutes} />
+      </>
+    ) : (
+      <DurationUnitText unit="hour" value={hours} />
+    );
+  }
+
+  if (minutes > 0) {
+    return seconds > 0 ? (
+      <>
+        <DurationUnitText unit="minute" value={minutes} />
+        {' '}
+        <DurationUnitText unit="second" value={seconds} />
+      </>
+    ) : (
+      <DurationUnitText unit="minute" value={minutes} />
+    );
+  }
+
+  return <DurationUnitText unit="second" value={seconds} />;
 }
 
-export interface TaskDurationProps {
-  readonly value: TaskDurationValue;
-  readonly className?: string | undefined;
-}
-
-export function TaskDuration({ value, className }: TaskDurationProps) {
-  const duration = <DurationText value={value} />;
+export function TaskDuration({ ms, kind, status, className }: TaskDurationProps) {
+  const safe = Number.isFinite(ms) && ms > 0 ? Math.floor(ms) : 0;
+  const resolvedKind: TaskDurationKind =
+    kind ?? (status === 'succeeded' || status === 'failed' || status === 'cancelled' ? 'total' : 'elapsed');
+  const duration = formatDurationNodes(safe);
 
   return (
     <time
-      dateTime={isoDuration(value.ms)}
-      data-duration-kind={value.kind}
+      dateTime={`PT${String(Math.floor(safe / 1000))}S`}
+      data-duration-kind={resolvedKind}
       {...(className === undefined ? {} : { className })}
     >
-      {value.kind === 'total' ? <Trans>用时 {duration}</Trans> : <Trans>已用 {duration}</Trans>}
+      {resolvedKind === 'total' ? <Trans>用时 {duration}</Trans> : <Trans>已用 {duration}</Trans>}
     </time>
   );
 }

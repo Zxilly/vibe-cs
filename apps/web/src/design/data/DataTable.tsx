@@ -208,6 +208,13 @@ export function DataTable<Row>({
 
   const handleRowKeyDown = useCallback(
     (event: KeyboardEvent<HTMLTableRowElement>, id: string, row: Row) => {
+      if (
+        event.target !== event.currentTarget &&
+        event.target instanceof Element &&
+        event.target.closest('a,button,input,label,select,textarea,[data-selection-cell],[role="button"],[role="checkbox"]') !== null
+      ) {
+        return;
+      }
       if (event.key === 'Enter' || event.key === ' ') {
         // Space would scroll the pane; the focused row owns it instead.
         event.preventDefault();

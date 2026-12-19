@@ -27,11 +27,7 @@ export const BASE_PIXELS_PER_SECOND = 12;
  * about 13 px per 60fps frame, so an individual frame remains a usable direct-
  * manipulation target rather than only a mathematical snap point.
  */
-export const MIN_ZOOM = 0.125;
 export const MAX_ZOOM = 64;
-
-/** The zoom stops the toolbar steps through. 1 is the artboard's 100%. */
-export const ZOOM_STEPS = [0.125, 0.25, 0.5, 1, 2, 4, 8, 16, 32, 64] as const;
 
 /** Float slack for comparing two times. One microsecond is far below a frame. */
 export const TIME_EPSILON = 1e-6;
@@ -43,26 +39,11 @@ export interface TimeScale {
   readonly pixelsPerSecond: number;
 }
 
-export function clampZoom(zoom: number): number {
-  // NaN has no side to be clamped to and would poison every position derived
-  // from it; the infinities do have one, and `Math.min` / `Math.max` find it.
-  if (Number.isNaN(zoom)) return 1;
-  return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom));
-}
-
-export function createTimeScale(zoom = 1): TimeScale {
-  const clamped = clampZoom(zoom);
-  return { zoom: clamped, pixelsPerSecond: clamped * BASE_PIXELS_PER_SECOND };
-}
-
 /**
  * Scale used by a sequence viewport.
  *
- * `createTimeScale` owns the ordinary interactive ladder, but "fit sequence"
- * must be able to go below that ladder for a long recording. Professional NLEs
- * do not make a multi-hour sequence horizontally scroll while their zoom bar is
- * at its fitted end stop. The returned scale therefore keeps the normal maximum
- * while allowing the fitted baseline to be as small as the viewport requires.
+ * "Fit sequence" is allowed to go below 0.125× for a long recording while
+ * keeping the normal maximum zoom stop.
  */
 export function createFittedTimeScale(
   viewportPixels: number,
@@ -130,21 +111,6 @@ export function pxToTime(scale: TimeScale, px: number): number {
   return px / scale.pixelsPerSecond;
 }
 
-/**
- * The next stop up (`direction` 1) or down (−1) the ladder. A zoom that sits
- * between two stops moves to the neighbouring stop rather than to the one
- * after it, so a pinch followed by a click never skips a level.
- */
-export function nextZoom(zoom: number, direction: 1 | -1): number {
-  const current = clampZoom(zoom);
-  if (direction === 1) {
-    const up = ZOOM_STEPS.find((step) => step > current + TIME_EPSILON);
-    return up ?? MAX_ZOOM;
-  }
-  const down = ZOOM_STEPS.toReversed().find((step) => step < current - TIME_EPSILON);
-  return down ?? MIN_ZOOM;
-}
-
 export interface ZoomAnchorInput {
   /** The scale being left. */
   from: TimeScale;
@@ -167,11 +133,6 @@ export interface ZoomAnchorInput {
 export function zoomAtAnchor({ from, to, scrollPx, anchorPx }: ZoomAnchorInput): number {
   const anchorTime = pxToTime(from, scrollPx + anchorPx);
   return Math.max(0, timeToPx(to, anchorTime) - anchorPx);
-}
-
-/** Time under a viewport-relative pixel, given the current scroll. */
-export function timeAtViewportPx(scale: TimeScale, scrollPx: number, viewportPx: number): number {
-  return Math.max(0, pxToTime(scale, scrollPx + viewportPx));
 }
 
 /* ── the ruler ───────────────────────────────────────────────────────────── */

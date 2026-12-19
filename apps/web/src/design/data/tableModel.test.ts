@@ -9,7 +9,6 @@ import {
   nextSortState,
   pageCount,
   pageRange,
-  pageSlice,
   toggleAllSelection,
   toggleColumn,
   toggleSelection,
@@ -135,14 +134,6 @@ describe('paging', () => {
     expect(clampPage(0, 41, 20)).toBe(1);
     expect(clampPage(9, 41, 20)).toBe(3);
     expect(clampPage(Number.NaN, 41, 20)).toBe(1);
-  });
-
-  it('slices the requested page', () => {
-    const rows = Array.from({ length: 5 }, (_, index) => index);
-    expect(pageSlice(rows, 2, 2)).toEqual([2, 3]);
-    expect(pageSlice(rows, 3, 2)).toEqual([4]);
-    // Out of range collapses onto the last page rather than rendering nothing.
-    expect(pageSlice(rows, 99, 2)).toEqual([4]);
   });
 
   it('reports the row span of the page', () => {

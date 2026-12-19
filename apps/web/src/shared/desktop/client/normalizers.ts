@@ -1,23 +1,12 @@
 import { t } from '@lingui/core/macro';
 import type {
-  AppConfig,
-  AudioAnalysisOptions,
   DemoRecord,
   MatchAnalysisRecord,
-  RecordedClipRecord,
 } from '../dto';
-import type { AnalysisWorkspace, DemoSummary, RecordedClip } from '../viewModels';
+import type { AnalysisWorkspace, DemoSummary } from '../viewModels';
 import { DesktopError } from './transport';
 
 export function normalizeDemo(record: DemoRecord): DemoSummary {
-  const wire = record as unknown as Record<string, unknown>;
-  if (!Array.isArray(record.players) || Object.hasOwn(wire, 'player_names')) {
-    throw new DesktopError(
-      'Demo response does not match the current contract.',
-      502,
-      'INVALID_DEMO_CONTRACT',
-    );
-  }
   const statusMap: Record<DemoRecord['status'], DemoSummary['status']> = {
     discovered: 'pending',
     indexing: 'pending',
@@ -63,17 +52,6 @@ function requireSide(value: string | number): 'A' | 'B' {
 }
 
 export function normalizeAnalysis(record: MatchAnalysisRecord): AnalysisWorkspace {
-  if (
-    !Object.hasOwn(record, 'verified_total_ticks')
-    || !Object.hasOwn(record, 'insights')
-    || record.insights == null
-  ) {
-    throw new DesktopError(
-      'Analysis response does not match the current contract.',
-      502,
-      'INVALID_ANALYSIS_CONTRACT',
-    );
-  }
   const highlightCategory = (kind: MatchAnalysisRecord['highlights'][number]['kind']) => {
     if (kind === 'clutch') return 'clutch' as const;
     if (kind === 'multi_kill') return 'multi-kill' as const;
@@ -124,55 +102,3 @@ export function normalizeAnalysis(record: MatchAnalysisRecord): AnalysisWorkspac
     })),
   };
 }
-
-export function normalizeRecordedClip(record: RecordedClipRecord): RecordedClip {
-  return {
-    id: record.id,
-    title: record.title,
-    player_name: record.player_name ?? t`未知玩家`,
-    map_name: record.map_name || 'unknown',
-    duration_seconds: record.duration_seconds,
-    created_at: record.created_at,
-    stream_url: record.stream_url,
-  };
-}
-
-export function configUpdatePayload(config: AppConfig): AppConfig {
-  return {
-    locale: config.locale,
-    theme: config.theme,
-    update_manifest_url: config.update_manifest_url,
-    data_dir: config.data_dir,
-    demo_watch_paths: config.demo_watch_paths,
-    cs2_path: config.cs2_path,
-    steam_path: config.steam_path,
-    steam: config.steam,
-    steam_has_web_api_key: config.steam_has_web_api_key,
-    steam_has_authentication_code: config.steam_has_authentication_code,
-    steam_has_share_code: config.steam_has_share_code,
-    llm: config.llm,
-    llm_has_api_key: config.llm_has_api_key,
-    clear_llm_api_key: config.clear_llm_api_key,
-    recording: {
-      pre_roll_seconds: config.recording.pre_roll_seconds,
-      post_roll_seconds: config.recording.post_roll_seconds,
-      resolution: config.recording.resolution,
-      fps: config.recording.fps,
-      show_radar: config.recording.show_radar,
-      show_hud: config.recording.show_hud,
-      voice: config.recording.voice,
-      camera_fov: config.recording.camera_fov,
-      viewmodel_fov: config.recording.viewmodel_fov,
-      flash_alpha: config.recording.flash_alpha,
-    },
-  };
-}
-
-export const DEFAULT_AUDIO_ANALYSIS_OPTIONS: AudioAnalysisOptions = {
-  sample_rate: 11_025,
-  maximum_duration_seconds: 30 * 60,
-  maximum_beats: 4_096,
-  maximum_onsets: 4_096,
-  energy_points: 512,
-  maximum_sections: 24,
-};

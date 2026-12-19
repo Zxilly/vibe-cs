@@ -1,25 +1,10 @@
-/**
- * `interaction` project — the unified task surface.
- *
- * No real IPC (see `demos.interaction.test.tsx`). Two things are peculiar to
- * tasks and pinned here:
- *
- *   1. polling is **off** unless the page asks for it — §4.1 sets no interval
- *      and this layer does not invent one;
- *   2. a job record hangs below the activity item it describes, so one
- *      `invalidateTask` refreshes both, while the feed's counters stay put.
- */
-
 import { act, waitFor } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
-import type { RecordingJob } from '../shared/desktop/dto';
 import type { ActivityFeed, ActivityItem } from '../shared/desktop/viewModels';
 import { dataErrorMessage } from './errors';
 import {
-  invalidateTask,
   invalidateTasks,
-  useRecordingJob,
   useTask,
   useTaskFeed,
 } from './tasks';
@@ -54,21 +39,6 @@ const FEED: ActivityFeed = {
   summary: { total: 1, active: 1, failed: 0, completed: 0, cancelled: 0 },
 };
 
-const JOB: RecordingJob = {
-  id: 'job-1',
-  retry_of: null,
-  status: 'running',
-  items: [],
-  current_index: 0,
-  progress: 0.4,
-  message: '正在采集',
-  error_code: null,
-  outputs: [],
-  created_at: '2026-08-15T09:00:00Z',
-  updated_at: '2026-08-15T09:04:00Z',
-};
-
-/** Long enough for several intervals, short enough not to slow the suite. */
 const QUIET_MS = 80;
 
 describe('useTaskFeed', () => {
@@ -98,8 +68,6 @@ describe('useTaskFeed', () => {
       setTimeout(resolve, QUIET_MS);
     });
 
-    // §4.1 has no refetch interval, and a task list that polled by default
-    // would fire IPC on every page that happens to mount it.
     expect(feed.calls()).toBe(1);
   });
 
@@ -140,7 +108,7 @@ describe('useTaskFeed', () => {
   });
 });
 
-describe('useTask + useRecordingJob', () => {
+describe('useTask', () => {
   it('needs both halves of the locator before it calls the bridge', () => {
     const activity = countingStub(ITEM);
     const { result } = renderDataHook(() => useTask('recording', null), {
@@ -163,54 +131,17 @@ describe('useTask + useRecordingJob', () => {
     expect(activity.lastArgs().slice(0, 2)).toEqual(['recording', 'job-1']);
   });
 
-  it('invalidateTask refreshes the activity row and its job, not the feed', async () => {
+  it('invalidateTasks sweeps both task details and the feed', async () => {
     const activity = countingStub(ITEM);
-    const job = countingStub(JOB);
     const feed = countingStub(FEED);
 
     const { result, queryClient } = renderDataHook(
-      () => ({
-        task: useTask('recording', 'job-1'),
-        job: useRecordingJob('job-1'),
-        feed: useTaskFeed({}),
-      }),
-      {
-        client: {
-          getActivity: activity.call,
-          getRecordingJob: job.call,
-          listActivities: feed.call,
-        },
-      },
+      () => ({ task: useTask('recording', 'job-1'), feed: useTaskFeed({}) }),
+      { client: { getActivity: activity.call, listActivities: feed.call } },
     );
 
     await waitFor(() => {
       expect(result.current.task.isSuccess).toBe(true);
-      expect(result.current.job.isSuccess).toBe(true);
-      expect(result.current.feed.isSuccess).toBe(true);
-    });
-
-    await act(async () => {
-      await invalidateTask(queryClient, 'recording', 'job-1');
-    });
-
-    await waitFor(() => {
-      expect(activity.calls()).toBe(2);
-      expect(job.calls()).toBe(2);
-    });
-    expect(feed.calls()).toBe(1);
-  });
-
-  it('invalidateTasks sweeps the feed too — the counters move as well', async () => {
-    const job = countingStub(JOB);
-    const feed = countingStub(FEED);
-
-    const { result, queryClient } = renderDataHook(
-      () => ({ job: useRecordingJob('job-1'), feed: useTaskFeed({}) }),
-      { client: { getRecordingJob: job.call, listActivities: feed.call } },
-    );
-
-    await waitFor(() => {
-      expect(result.current.job.isSuccess).toBe(true);
       expect(result.current.feed.isSuccess).toBe(true);
     });
 
@@ -219,7 +150,7 @@ describe('useTask + useRecordingJob', () => {
     });
 
     await waitFor(() => {
-      expect(job.calls()).toBe(2);
+      expect(activity.calls()).toBe(2);
       expect(feed.calls()).toBe(2);
     });
   });

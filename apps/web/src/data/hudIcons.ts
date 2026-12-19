@@ -8,7 +8,7 @@ import { qk } from './keys';
 const VIEW_BOX = /viewBox="\s*[\d.-]+[\s,]+[\d.-]+[\s,]+([\d.]+)[\s,]+([\d.]+)/u;
 
 /** Width over height, from the drawing's own view box. */
-export function iconRatio(svg: string): number {
+function iconRatio(svg: string): number {
   const box = VIEW_BOX.exec(svg);
   const ratio = box === null ? Number.NaN : Number(box[1]) / Number(box[2]);
   return Number.isFinite(ratio) && ratio > 0 ? ratio : 1;

@@ -69,9 +69,9 @@ export interface TaskQueryTuning extends DataQueryTuning {
  * The activity feed: every task of every kind, filtered and paged, plus the
  * summary counters the 「任务记录」 header shows.
  *
- * Invalidated by: `planRecording` / `executeRecordingPlan` /
+ * Invalidated by: `startProjectRecording` /
  * `cancelRecordingJob` / `startAnalysisRun` / `cancelAnalysisRun` /
- * `exportEditorProject` / `exportMontageProject` / `cancelExportJob` /
+ * `exportProject` / `cancelExportJob` /
  * `downloadMatchDemo` / `cancelMatchDownload` → `invalidateTasks`. Anything
  * that starts, cancels or retries work belongs on that list.
  */
@@ -128,21 +128,7 @@ export function useTask(
   });
 }
 
-/**
- * The recording job record: outputs, per-shot state and the failure reason the
- * retry notice needs. Keyed below `tasks.detail('recording', id)`, so
- * `invalidateTask` refreshes the activity row and the job together.
- */
-export function useRecordingJob(jobId: string | null, tuning: DataQueryTuning = {}) {
-  const client = useDesktopClient();
-  return useQuery({
-    queryKey: qk.tasks.recordingJob(jobId ?? ''),
-    queryFn: jobId === null ? skipToken : ({ signal }) => client.getRecordingJob(jobId, signal),
-    ...resolveQueryTuning(tuning, { enabled: jobId !== null }),
-  });
-}
-
-/** The export job record, same arrangement as `useRecordingJob`. */
+/** The export job record behind an export activity item. */
 export function useExportJob(jobId: string | null, tuning: DataQueryTuning = {}) {
   const client = useDesktopClient();
   return useQuery({
@@ -379,14 +365,4 @@ export function useClearActivities() {
  *  even when only one task did. */
 export function invalidateTasks(client: QueryClient): Promise<void> {
   return client.invalidateQueries({ queryKey: qk.tasks.all });
-}
-
-/** One task and the job record below it, leaving the feed alone. Use when the
- *  page is showing a single task and the counters are off-screen. */
-export function invalidateTask(
-  client: QueryClient,
-  kind: ActivityKind,
-  jobId: string,
-): Promise<void> {
-  return client.invalidateQueries({ queryKey: qk.tasks.detail(kind, jobId) });
 }

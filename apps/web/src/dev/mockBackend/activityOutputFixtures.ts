@@ -3,7 +3,6 @@ import type {
   ExportJobRecord,
   MediaAsset,
   OutputPage,
-  RecordedClipRecord,
   RecordingJob,
 } from '../../shared/desktop/dto';
 import {
@@ -64,7 +63,7 @@ export const ACTIVITIES: ActivityFeed = {
     {
       id: `export:${EXPORT_JOB}`,
       kind: 'export',
-      subtype: 'montage',
+      subtype: 'editor',
       job_id: EXPORT_JOB,
       context_id: 'proj-highlights',
       project_id: 'proj-highlights',
@@ -192,7 +191,7 @@ export function activitySearchText(item: ActivityFeed['items'][number]): string 
 }
 
 export const EXPORT_JOB_DETAIL: ExportJobRecord = {
-  kind: 'montage',
+  kind: 'editor',
   job: {
     id: EXPORT_JOB,
     project_id: 'proj-highlights',
@@ -228,7 +227,6 @@ function recordingRequest(id: string, title: string, startTick: number, endTick:
 
 export const RECORDING_JOB_DETAIL: RecordingJob = {
   id: RECORDING_JOB,
-  retry_of: null,
   status: 'running',
   current_index: 1,
   progress: 1 / 3,
@@ -387,22 +385,5 @@ export const MEDIA_ASSETS: MediaAsset[] = [
     metadata_status: { status: 'ready' },
     markers: [],
     created_at: '2026-08-10T09:12:00Z',
-  },
-];
-
-export const RECORDED_CLIPS: RecordedClipRecord[] = [
-  {
-    id: 'clip-1',
-    title: 'Mirage · 第 19 回合 1v3',
-    path: `${DATA_DIR}\\recordings\\mirage-r19-clutch.mp4`,
-    player_name: 's1mple',
-    map_name: 'de_mirage',
-    duration_seconds: 18.4,
-    created_at: '2026-08-13T11:02:00Z',
-    stream_url: '/api/recorded-clips/clip-1/stream',
-    demo_id: '3f2c9a10-11d4-4a6e-9d21-6b0f1a2c3d41',
-    category: 'clutch',
-    tags: ['残局'],
-    metadata: null,
   },
 ];

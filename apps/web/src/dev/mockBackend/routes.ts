@@ -3,25 +3,17 @@ import { mockHudIcons } from '../mockHudIcons';
 import { PREVIEW_DELIVERY_GATE } from '../projectFixtures';
 import cameraFixture from '../fixtures/camera-preview';
 import type {
-  AgentWorkspaceSettings,
   AppConfig,
-  AvatarCacheStatus,
   CleanupMissingOutputsResult,
   CleanupStagedOutputsResult,
   DeleteOutputResult,
-  DemoPlaybackStatus,
   DemoWatchStatus,
-  DetectedPaths,
-  ExportJobRecord,
-  LineupDirectoryPage,
   MatchDownloadJob,
   PlayerDirectoryPage,
   PlayerProfile,
   ProjectPatch,
   QuickCheckResponse,
   RecoveryScan,
-  RecoveryStatus,
-  ReplayCacheStatus,
   RuntimeState,
   StorageStatus,
 } from '../../shared/desktop/dto';
@@ -46,7 +38,6 @@ import {
   EXPORT_JOB_DETAIL,
   MEDIA_ASSETS,
   OUTPUTS,
-  RECORDED_CLIPS,
   RECORDING_JOB_DETAIL,
   STAGED,
   TERMINAL_ACTIVITY_STATUSES,
@@ -55,8 +46,6 @@ import {
 } from './activityOutputFixtures';
 import {
   AGENT_SESSIONS,
-  AGENT_SETTINGS,
-  AGENT_STORAGE,
   CONFIG,
   COVERAGE,
   HLAE,
@@ -116,10 +105,6 @@ export const ROUTES: Array<[string, string, Handler]> = [
   } satisfies QuickCheckResponse)],
   ['GET', '/config', () => CONFIG],
   ['PUT', '/config', ({ body }) => ({ ...CONFIG, ...(body as Partial<AppConfig>) })],
-  ['POST', '/config/detect-paths', () => ({
-    cs2_path: CONFIG.cs2_path,
-    steam_path: CONFIG.steam_path,
-  } satisfies DetectedPaths)],
   ['GET', '/storage/status', () => ({
     data_dir: DATA_DIR,
     directory_bytes: 18_339_020_800,
@@ -130,11 +115,6 @@ export const ROUTES: Array<[string, string, Handler]> = [
     scan_complete: true,
     checked_at: NOW,
   } satisfies StorageStatus)],
-  ['GET', '/config-backup/status', () => ({
-    recovery_required: false,
-    affected_files: [],
-  } satisfies RecoveryStatus)],
-  ['POST', '/config-backup/restore', () => ({ recovery_required: false, affected_files: [] } satisfies RecoveryStatus)],
   ['POST', '/app/diagnostics/export', () => ({ path: `${DATA_DIR}\\diagnostics\\2026-08-15.zip` })],
 
   /* the demo library */
@@ -184,10 +164,6 @@ export const ROUTES: Array<[string, string, Handler]> = [
   ['POST', '/demos/:id/review', ({ params, body }) => matchReviewOf(params.id ?? NAVI_DEMO, body)],
   ['GET', '/demos/:id/heatmap', () => []],
   ['GET', '/maps/:map/radar/metadata', ({ params }) => radarMetadataOf(params.map ?? 'de_mirage')],
-  ['GET', '/analysis-runs/:id/result', ({ params }) => {
-    const detail = params.id ? ANALYSIS_RUN_DETAILS[params.id] : undefined;
-    return analysisOf(detail?.run.demo_id ?? NAVI_DEMO);
-  }],
   ['GET', '/analysis-runs/:id', ({ params }) => {
     const detail = params.id ? ANALYSIS_RUN_DETAILS[params.id] : undefined;
     if (!detail) {
@@ -297,14 +273,8 @@ export const ROUTES: Array<[string, string, Handler]> = [
     return { ...OUTPUTS, items: items.slice((page - 1) * pageSize, page * pageSize), total: items.length, page, page_size: pageSize };
   }],
 
-  /* players, lineups, history */
+  /* players, history */
   ['GET', '/players', () => PLAYERS],
-  ['GET', '/players/compare', ({ query }) => {
-    const [first, second] = PLAYERS.items as [PlayerDirectoryPage['items'][number], PlayerDirectoryPage['items'][number]];
-    const left = PLAYERS.items.find((item) => item.steam_id === query.get('left')) ?? first;
-    const right = PLAYERS.items.find((item) => item.steam_id === query.get('right')) ?? second;
-    return { players: [left, right], coverage: COVERAGE };
-  }],
   ['GET', '/players/:steamId', ({ params }) => ({
     player: PLAYERS.items.find((item) => item.steam_id === params.steamId)
       ?? (PLAYERS.items[0] as PlayerDirectoryPage['items'][number]),
@@ -314,37 +284,16 @@ export const ROUTES: Array<[string, string, Handler]> = [
   ['GET', '/players/:steamId/maps', ({ params }) => playerMaps(params.steamId ?? '')],
   ['GET', '/players/:steamId/heatmap', ({ params, query }) =>
     playerHeatmap(params.steamId ?? '', query.get('map') ?? 'de_mirage')],
-  ['GET', '/lineups', () => ({
-    items: [], total: 0, page: 1, page_size: 20,
-    coverage: { evaluated_demos: 3, verified_demos: 3, total_analyses: 3, projection_complete: true },
-  } satisfies LineupDirectoryPage)],
   ['GET', '/match-history/matches', () => paged(MATCH_HISTORY)],
   ['GET', '/match-history/downloads/active', () => [] as MatchDownloadJob[]],
 
   /* the Agent workspace */
   ['GET', '/agent/sessions', () => AGENT_SESSIONS],
-  ['GET', '/agent/workspace/settings', () => AGENT_SETTINGS],
-  ['PUT', '/agent/workspace/settings', ({ body }) => ({ ...AGENT_SETTINGS, ...(body as Partial<AgentWorkspaceSettings>) })],
-  ['GET', '/agent/workspace/storage', () => AGENT_STORAGE],
+  ['DELETE', '/agent/sessions', () => ({ removed_sessions: 2 })],
 
   /* recording */
-  ['GET', '/playback/status', () => ({
-    executable_available: true,
-    executable: HLAE.cs2_executable,
-    gsi_installed: true,
-    gsi_fresh: false,
-    gsi_sequence: 0,
-    gsi_received_at: null,
-    map_name: null,
-    map_phase: null,
-    player_name: null,
-    player_activity: null,
-    ready_to_launch: true,
-    gsi_ready: false,
-    warnings: [],
-  } satisfies DemoPlaybackStatus)],
   ['GET', '/hlae/status', () => HLAE],
-  ['GET', '/recording/jobs/:id', () => RECORDING_JOB_DETAIL],
+  ['POST', '/projects/:id/record', () => ({ job_id: RECORDING_JOB, status: 'running' })],
   ['POST', '/recording/jobs/:id/cancel', () => ({ ...RECORDING_JOB_DETAIL, status: 'cancelling' as const })],
 
   /* editing and delivery */
@@ -381,7 +330,6 @@ export const ROUTES: Array<[string, string, Handler]> = [
     revertMockChangeGroup(params['group'] ?? '', (body as { expected_revision: number }).expected_revision)],
   ['GET', '/projects/:id/delivery-gate', () => ({ ...PREVIEW_DELIVERY_GATE, revision: mockProject().revision })],
   ['GET', '/projects/:id/change-groups', mockChangeGroups],
-  ['GET', '/projects/:id/edit-lease', () => null],
   ['GET', '/projects/:id/render-previews', () => []],
   ['GET', '/projects/:id/export-chains', () => []],
   ['DELETE', '/projects/:id/export-chains/:recordingJobId', ({ params }) => ({
@@ -399,19 +347,6 @@ export const ROUTES: Array<[string, string, Handler]> = [
     updated_at: NOW,
   })],
   ['GET', '/projects/:id/nested-sequences', () => []],
-  ['GET', '/editor/presets', () => ({ items: [] })],
   ['GET', '/media/assets', () => ({ items: MEDIA_ASSETS })],
-  ['GET', '/recorded-clips', () => paged(RECORDED_CLIPS)],
-  ['GET', '/exports', () => ({ items: [] as ExportJobRecord[] })],
   ['GET', '/exports/:id', () => EXPORT_JOB_DETAIL],
-
-  /* caches */
-  ['GET', '/avatar-cache', () => ({
-    entries: 128, bytes: 4_194_304, maximum_entries: 2_000, maximum_bytes: 134_217_728,
-    scan_complete: true, checked_at: NOW,
-  } satisfies AvatarCacheStatus)],
-  ['GET', '/replay-cache', () => ({
-    entries: 12, bytes: 671_088_640, maximum_entries: 64, maximum_bytes: 8_589_934_592,
-    scan_complete: true, checked_at: NOW,
-  } satisfies ReplayCacheStatus)],
 ];

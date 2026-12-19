@@ -2,9 +2,5 @@
 
 /**
  * Which pipeline produced the row.
- *
- * The same four values as `ActivityKindFilter`, kept separate because that one
- * is the query and this is the answer: a filter may gain "all" without the
- * response gaining a kind.
  */
 export type ActivityKind = "recording" | "export" | "download" | "analysis";

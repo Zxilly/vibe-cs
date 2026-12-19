@@ -49,9 +49,6 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   if (callerSignal?.aborted) {
     throw new DesktopError(t`请求超时或已取消，请稍后重试。`, 0, 'REQUEST_ABORTED');
   }
-  if (requestBody instanceof FormData) {
-    throw new DesktopError(t`无法连接到本地服务，请确认服务正在运行。`, 0, 'NATIVE_UPLOAD_REQUIRED');
-  }
   const controller = new AbortController();
   const timer = timeoutMs === null
     ? null
@@ -140,29 +137,6 @@ export function commandFailure(failure: DesktopCommandFailure): DesktopError {
   return new DesktopError(message, failure.status, failure.code);
 }
 
-function utf8Hex(value: string): string {
-  return Array.from(new TextEncoder().encode(value), (byte) => byte.toString(16).padStart(2, '0')).join('');
-}
-
-export async function uploadNativeFile<T>(path: string, file: File, projectId?: string): Promise<T> {
-  try {
-    return await invoke<T>(
-      'desktop_upload',
-      await file.arrayBuffer(),
-      {
-        headers: {
-          'x-vibe-upload-path': path,
-          'x-vibe-filename-hex': utf8Hex(file.name),
-          ...(projectId ? { 'x-vibe-project-id': projectId } : {}),
-        },
-      },
-    );
-  } catch (error) {
-    if (isDesktopCommandFailure(error)) throw commandFailure(error);
-    throw new DesktopError(t`无法连接到本地服务，请确认服务正在运行。`, 0, 'DESKTOP_UPLOAD_FAILED');
-  }
-}
-
 export function queryString(values: Record<string, string | number | boolean | undefined>): string {
   const params = new URLSearchParams();
   Object.entries(values).forEach(([key, value]) => {
@@ -170,9 +144,4 @@ export function queryString(values: Record<string, string | number | boolean | u
   });
   const result = params.toString();
   return result ? `?${result}` : '';
-}
-
-export function readableError(error: unknown): string {
-  if (error instanceof DesktopError) return error.message;
-  return t`发生未知错误，请重试。`;
 }

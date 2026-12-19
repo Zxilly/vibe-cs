@@ -96,22 +96,6 @@ export function useHlaeStatus(tuning: DataQueryTuning = {}) {
 }
 
 /**
- * Whether the configuration needs recovering, for `/recovery`.
- *
- * Invalidated by: `recoverConfiguration` (3g), which must invalidate
- * `qk.config.all` — a restore replaces the config document itself, not just
- * this flag.
- */
-export function useRecoveryStatus(tuning: DataQueryTuning = {}) {
-  const client = useDesktopClient();
-  return useQuery({
-    queryKey: qk.config.recovery(),
-    queryFn: ({ signal }) => client.recoveryStatus(signal),
-    ...resolveQueryTuning(tuning),
-  });
-}
-
-/**
  * Runtime state: version, data directory, the active recording job id and the
  * playback session.
  */
@@ -133,32 +117,6 @@ export function useRuntimeState(tuning: DataQueryTuning = {}) {
  * pending until the dependent reads have been marked stale. Settings·应用 shows
  * 「保存成功后才切换，不会切到一半」 (§5.2) off exactly this: the language does
  * not change while the write is still settling.
- */
-/**
- * 恢复中心's 「用备份恢复」.
- *
- * Overwrites the configuration file with the last automatic backup and
- * re-reads it. Invalidates the *whole* config namespace rather than just the
- * document: the dependency checks, the storage figures and the HLAE status are
- * all derived from paths the restore may have changed.
- */
-export function useRecoverConfiguration() {
-  const client = useDesktopClient();
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: () => client.recoverConfiguration(),
-    onSuccess: () => invalidateConfig(queryClient),
-  });
-}
-
-/**
- * Writes a diagnostic report and answers where it landed.
- *
- * Nothing is invalidated: the report is a file beside the data directory, and
- * writing one does not change a single thing this app reads. The path comes
- * back so the page can offer 定位文件 rather than telling the user to go
- * looking under 「数据目录」 for a name they never saw.
  */
 export function useExportDiagnostics() {
   const client = useDesktopClient();

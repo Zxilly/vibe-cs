@@ -9,7 +9,7 @@
  * directory alone.
  */
 
-import { act, waitFor } from '@testing-library/react';
+import { waitFor } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
 import type {
@@ -18,13 +18,9 @@ import type {
   PlayerDirectoryPage,
   PlayerMatchPage,
   PlayerProfile,
-  PlayerProjectionCoverage,
-  PlayerSteamProfile,
 } from '../shared/desktop/dto';
 import { dataErrorMessage } from './errors';
 import {
-  invalidatePlayer,
-  invalidatePlayers,
   usePlayer,
   usePlayerDirectory,
   usePlayerHeatmap,
@@ -43,7 +39,7 @@ const STATS: PlayerAggregateStats = {
   average_kill_death_ratio: 1.13,
 };
 
-const STEAM: PlayerSteamProfile = {
+const STEAM: PlayerDirectoryItem['steam'] = {
   state: 'not_configured',
   persona_name: null,
   real_name: null,
@@ -56,7 +52,7 @@ const STEAM: PlayerSteamProfile = {
   reason: null,
 };
 
-const COVERAGE: PlayerProjectionCoverage = {
+const COVERAGE: PlayerDirectoryPage['coverage'] = {
   projected_demos: 42,
   total_analyses: 42,
   projection_complete: true,
@@ -128,24 +124,6 @@ describe('usePlayerDirectory', () => {
     expect(result.current.data).toBeUndefined();
     expect(dataErrorMessage(result.current.error)).toBe('player projection unavailable');
   });
-
-  it('re-runs after invalidatePlayers — an analysis moves every aggregate', async () => {
-    const list = countingStub(DIRECTORY);
-    const { result, queryClient } = renderDataHook(
-      () => usePlayerDirectory({ sort: 'player', direction: 'asc' }),
-      { client: { listPlayers: list.call } },
-    );
-
-    await waitFor(() => {
-      expect(result.current.isSuccess).toBe(true);
-    });
-    await act(async () => {
-      await invalidatePlayers(queryClient);
-    });
-    await waitFor(() => {
-      expect(list.calls()).toBe(2);
-    });
-  });
 });
 
 describe('usePlayer + usePlayerMatches', () => {
@@ -164,44 +142,6 @@ describe('usePlayer + usePlayerMatches', () => {
     expect(result.current.matches.fetchStatus).toBe('idle');
     expect(profile.calls()).toBe(0);
     expect(matches.calls()).toBe(0);
-  });
-
-  it('invalidatePlayer refreshes the profile and its matches together', async () => {
-    const profile = countingStub(PROFILE);
-    const matches = countingStub(MATCHES);
-    const directory = countingStub(DIRECTORY);
-
-    const { result, queryClient } = renderDataHook(
-      () => ({
-        profile: usePlayer('7656119'),
-        matches: usePlayerMatches('7656119', { page: 1, page_size: 20 }),
-        directory: usePlayerDirectory({ sort: 'player', direction: 'asc' }),
-      }),
-      {
-        client: {
-          getPlayer: profile.call,
-          listPlayerMatches: matches.call,
-          listPlayers: directory.call,
-        },
-      },
-    );
-
-    await waitFor(() => {
-      expect(result.current.profile.isSuccess).toBe(true);
-      expect(result.current.matches.isSuccess).toBe(true);
-      expect(result.current.directory.isSuccess).toBe(true);
-    });
-
-    await act(async () => {
-      await invalidatePlayer(queryClient, '7656119');
-    });
-
-    await waitFor(() => {
-      expect(profile.calls()).toBe(2);
-      expect(matches.calls()).toBe(2);
-    });
-    // The directory is a sibling of the detail key, not a descendant.
-    expect(directory.calls()).toBe(1);
   });
 });
 

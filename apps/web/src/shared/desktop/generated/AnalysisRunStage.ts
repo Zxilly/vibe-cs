@@ -4,7 +4,6 @@ export type AnalysisRunStage =
   | "validating_input"
   | "parser_queued"
   | "parser_running"
-  | "verifying_input_after_parse"
   | "projecting"
   | "completed"
   | "failed"

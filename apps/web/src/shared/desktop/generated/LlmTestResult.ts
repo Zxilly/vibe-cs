@@ -5,9 +5,6 @@ import type { LlmCapabilities } from "./LlmCapabilities";
  * The reachability probe for the configured LLM.
  */
 export type LlmTestResult = {
-  /**
-   * Always `true`: an unreachable provider answers with an error.
-   */
   ok: boolean;
   provider: string;
   model: string;

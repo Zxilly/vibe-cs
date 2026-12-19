@@ -77,15 +77,6 @@ export function progressRatio(seconds: number, durationSeconds: number): number 
 }
 
 /**
- * The same ratio as a CSS percentage string. Rounded to four decimals — a
- * sub-micron of a 1920px monitor — so that markup assertions are stable and a
- * float never reaches the DOM as `33.33333333333333%`.
- */
-export function progressPercent(seconds: number, durationSeconds: number): string {
-  return `${Number((progressRatio(seconds, durationSeconds) * 100).toFixed(4))}%`;
-}
-
-/**
  * The playback rates the transport offers. 1 first among equals: the artboard's
  * 速度 row reads 「100%」 and every other stop is a multiple of it.
  */

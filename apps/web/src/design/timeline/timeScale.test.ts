@@ -1,17 +1,20 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  BASE_PIXELS_PER_SECOND,
   createFittedTimeScale,
-  createTimeScale,
   formatMillisecondTimecode,
   rulerTicks,
   timelineFollowScroll,
   timeToPx,
+  type TimeScale,
 } from './timeScale';
+
+const scaleAt = (zoom: number): TimeScale => ({ zoom, pixelsPerSecond: zoom * BASE_PIXELS_PER_SECOND });
 
 describe('timeline time scale', () => {
   it('keeps ruler and content positions in the same pixel space', () => {
-    const scale = createTimeScale(0.5);
+    const scale = scaleAt(0.5);
     const tick = rulerTicks(scale, { toSeconds: 180 }).find((value) => value.time === 30);
     expect(tick?.px).toBe(timeToPx(scale, 30));
   });
@@ -25,7 +28,7 @@ describe('timeline time scale', () => {
   });
 
   it('keeps subsecond labels distinct near the end of a long zoomed recording', () => {
-    const scale = createTimeScale(64);
+    const scale = scaleAt(64);
     const ticks = rulerTicks(scale, { fromSeconds: 7198, toSeconds: 7200, fps: 60 });
     const labels = ticks.filter((tick) => tick.major).map((tick) => tick.label);
     expect(labels.length).toBeGreaterThan(2);
@@ -38,7 +41,7 @@ describe('timeline time scale', () => {
     expect(formatMillisecondTimecode(59.9996)).toBe('01:00.000');
   });
 
-  it('fits long sequences below the ordinary interactive zoom ladder', () => {
+  it('fits long sequences below 0.125x zoom', () => {
     const scale = createFittedTimeScale(900, 7_200);
     expect(timeToPx(scale, 7_200)).toBeCloseTo(900);
     expect(scale.zoom).toBeLessThan(0.125);

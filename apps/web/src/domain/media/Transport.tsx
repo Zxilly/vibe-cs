@@ -49,7 +49,7 @@ import {
   formatRate,
   stepFrames,
 } from './transportModel';
-import type { TimecodeFormat } from './types';
+export type TimecodeFormat = 'frames' | 'clock';
 
 export interface TransportProps {
   /** Seconds. Owned by the caller — see the module note. */

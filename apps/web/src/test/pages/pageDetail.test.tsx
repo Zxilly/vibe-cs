@@ -20,7 +20,6 @@ import { LibraryPage } from '../../pages/shared/library/LibraryPage';
 import { MatchWorkspacePage } from '../../pages/analysis/match/MatchWorkspacePage';
 import { MATCH_VIEW_IDS } from '../../pages/analysis/match/viewContract';
 import { PlayerProfilePage } from '../../pages/analysis/players/PlayerProfilePage';
-import { RecoveryPage } from '../../pages/shared/settings/RecoveryPage';
 import { SettingsPage, SETTINGS_SECTIONS } from '../../pages/shared/settings/SettingsPage';
 import { TaskCenterPage } from '../../pages/shared/tasks/TaskCenterPage';
 import { TaskDetailPage } from '../../pages/shared/tasks/TaskDetailPage';
@@ -55,11 +54,6 @@ describe('the §7 queries', () => {
     expect(html).toContain('设置与诊断');
   });
 
-  // The fifth-round rename: the fourth section is 「AI 与 Agent」, not 「AI」.
-  it('/settings?section=ai names the fourth section AI 与 Agent', () => {
-    expect(at('/settings', '/settings?section=ai', <SettingsPage />)).toContain('AI 与 Agent');
-  });
-
   it.each(MATCH_VIEW_IDS)('/match/:demoId?view=%s', (view) => {
     const html = at('/match/:demoId', `/match/aurora?view=${view}`, <MatchWorkspacePage />);
     // The bar prints the map and the teams, never the file id, so the frame
@@ -89,26 +83,5 @@ describe('the §7 path parameters', () => {
 
   it('/tasks/:taskId explains an invalid task address', () => {
     expect(at('/tasks/:taskId', '/tasks/t-42', <TaskDetailPage />)).toContain('找不到这条任务');
-  });
-
-});
-
-describe('detail-route navigation', () => {
-  it('leaves the match return path to the shell breadcrumb', () => {
-    const html = at('/match/:demoId', '/match/aurora', <MatchWorkspacePage />);
-    expect(html).not.toContain('data-match-back=');
-  });
-
-  it('leaves player-directory navigation to the shell breadcrumb', () => {
-    expect(at('/players/:playerId', '/players/kael', <PlayerProfilePage />)).not.toContain('‹ 玩家');
-  });
-
-  it('leaves task-detail return navigation to the shell breadcrumb', () => {
-    const html = at('/tasks/:taskId', '/tasks/t-1', <TaskDetailPage />);
-    expect(html).not.toContain('‹ 后台任务');
-  });
-
-  it('leaves recovery navigation to the shell breadcrumb', () => {
-    expect(at('/recovery', '/recovery', <RecoveryPage />)).not.toContain('‹ 设置与诊断');
   });
 });

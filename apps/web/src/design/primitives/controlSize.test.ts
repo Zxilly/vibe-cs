@@ -13,18 +13,16 @@ import {
   COMPACT_CONTROL_TEXT_CLASS,
   CONTROL_HEIGHT_CLASS,
   CONTROL_PADDING_CLASS,
-  CONTROL_SIZES,
   CONTROL_SQUARE_CLASS,
   CONTROL_TEXT_CLASS,
+  type ControlSize,
 } from './controlSize';
+
+const CONTROL_SIZES: readonly ControlSize[] = ['sm', 'md', 'lg', 'hero'];
 
 const TYPE_TOKENS = new Set(['text-xs', 'text-sm', 'text-base', 'text-md']);
 
 describe('control sizes', () => {
-  it('has exactly the four steps of §3.3', () => {
-    expect(CONTROL_SIZES).toEqual(['sm', 'md', 'lg', 'hero']);
-  });
-
   it('reads every height and width from an --h-ctl-* token', () => {
     for (const size of CONTROL_SIZES) {
       expect(CONTROL_HEIGHT_CLASS[size]).toBe(`h-[var(--h-ctl-${size})]`);

@@ -1,4 +1,6 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useState } from 'react';
+import { create } from 'zustand';
+import { persist, type PersistStorage, type StorageValue } from 'zustand/middleware';
 
 import {
   getNativeScene3DApi,
@@ -20,7 +22,6 @@ export const SCENE3D_FSR_MODES = [
   'performance',
 ] as const;
 export const SCENE3D_UPSCALER_METHODS = ['dlss', 'temporal', 'spatial'] as const;
-export const SCENE3D_MSAA_SAMPLES = [1, 2, 4] as const;
 export const SCENE3D_QUALITY_LEVELS = ['off', 'medium', 'high'] as const;
 export const SCENE3D_SHADOW_MODES = ['sun', 'all'] as const;
 
@@ -56,39 +57,10 @@ const FSR_UPSCALE_RATIOS: Readonly<Record<Scene3DFsrMode, number>> = {
   performance: 2.0,
 };
 
-const PRESET_SET: ReadonlySet<string> = new Set(SCENE3D_QUALITY_PRESET_NAMES);
 const FSR_MODE_SET: ReadonlySet<string> = new Set(SCENE3D_FSR_MODES);
 const UPSCALER_METHOD_SET: ReadonlySet<string> = new Set(SCENE3D_UPSCALER_METHODS);
 const QUALITY_LEVEL_SET: ReadonlySet<string> = new Set(SCENE3D_QUALITY_LEVELS);
 const SHADOW_MODE_SET: ReadonlySet<string> = new Set(SCENE3D_SHADOW_MODES);
-
-export function isScene3DQualityPreset(value: unknown): value is Scene3DQualityPreset {
-  return typeof value === 'string' && PRESET_SET.has(value);
-}
-
-export function isScene3DFsrMode(value: unknown): value is Scene3DFsrMode {
-  return typeof value === 'string' && FSR_MODE_SET.has(value);
-}
-
-export function isScene3DUpscalerMethod(value: unknown): value is Scene3DUpscalerMethod {
-  return typeof value === 'string' && UPSCALER_METHOD_SET.has(value);
-}
-
-export function isScene3DQualityLevel(value: unknown): value is Scene3DQualityLevel {
-  return typeof value === 'string' && QUALITY_LEVEL_SET.has(value);
-}
-
-export function isScene3DShadowMode(value: unknown): value is Scene3DShadowMode {
-  return typeof value === 'string' && SHADOW_MODE_SET.has(value);
-}
-
-export function isScene3DMsaaSamples(value: unknown): value is Scene3DMsaaSamples {
-  return value === 1 || value === 2 || value === 4;
-}
-
-export function fsrUpscaleRatio(mode: Scene3DFsrMode): number {
-  return FSR_UPSCALE_RATIOS[mode];
-}
 
 export function fsrRenderScale(mode: Scene3DFsrMode): number {
   return 1 / FSR_UPSCALE_RATIOS[mode];
@@ -185,48 +157,45 @@ function sanitizeSettings(
 ): Scene3DQualitySettings {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return fallback;
   const candidate = raw as Partial<Scene3DQualitySettings>;
-  const resolutionScale =
-    typeof candidate.resolutionScale === 'number' && Number.isFinite(candidate.resolutionScale)
-      ? clampRounded(candidate.resolutionScale, 0.5, 1.5)
-      : fallback.resolutionScale;
-  const exposureBias =
-    typeof candidate.exposureBias === 'number' && Number.isFinite(candidate.exposureBias)
-      ? clampRounded(candidate.exposureBias, 0.5, 2.0)
-      : fallback.exposureBias;
-  const fsr: Scene3DFsrMode = isScene3DFsrMode(candidate.fsr) ? candidate.fsr : fallback.fsr;
-  const upscalerMethod: Scene3DUpscalerMethod = isScene3DUpscalerMethod(candidate.upscalerMethod)
-    ? candidate.upscalerMethod
-    : fallback.upscalerMethod;
-  const msaaSamples: Scene3DMsaaSamples = isScene3DMsaaSamples(candidate.msaaSamples)
-    ? candidate.msaaSamples
-    : fallback.msaaSamples;
-  const aoLevel: Scene3DQualityLevel = isScene3DQualityLevel(candidate.aoLevel)
-    ? candidate.aoLevel
-    : fallback.aoLevel;
-  const shadowMode: Scene3DShadowMode = isScene3DShadowMode(candidate.shadowMode)
-    ? candidate.shadowMode
-    : fallback.shadowMode;
-  const pomLevel: Scene3DQualityLevel = isScene3DQualityLevel(candidate.pomLevel)
-    ? candidate.pomLevel
-    : fallback.pomLevel;
-  const bloomEnabled =
-    typeof candidate.bloomEnabled === 'boolean' ? candidate.bloomEnabled : fallback.bloomEnabled;
-  const fsrSharpness =
-    typeof candidate.fsrSharpness === 'number' && Number.isFinite(candidate.fsrSharpness)
-      ? clampRounded(candidate.fsrSharpness, 0.0, 1.0)
-      : fallback.fsrSharpness;
-
   const normalized: Scene3DQualitySettings = Object.freeze({
-    resolutionScale,
-    exposureBias,
-    fsr,
-    upscalerMethod,
-    msaaSamples,
-    aoLevel,
-    shadowMode,
-    pomLevel,
-    bloomEnabled,
-    fsrSharpness,
+    resolutionScale:
+      typeof candidate.resolutionScale === 'number' && Number.isFinite(candidate.resolutionScale)
+        ? clampRounded(candidate.resolutionScale, 0.5, 1.5)
+        : fallback.resolutionScale,
+    exposureBias:
+      typeof candidate.exposureBias === 'number' && Number.isFinite(candidate.exposureBias)
+        ? clampRounded(candidate.exposureBias, 0.5, 2.0)
+        : fallback.exposureBias,
+    fsr:
+      typeof candidate.fsr === 'string' && FSR_MODE_SET.has(candidate.fsr)
+        ? candidate.fsr
+        : fallback.fsr,
+    upscalerMethod:
+      typeof candidate.upscalerMethod === 'string' && UPSCALER_METHOD_SET.has(candidate.upscalerMethod)
+        ? candidate.upscalerMethod
+        : fallback.upscalerMethod,
+    msaaSamples:
+      candidate.msaaSamples === 1 || candidate.msaaSamples === 2 || candidate.msaaSamples === 4
+        ? candidate.msaaSamples
+        : fallback.msaaSamples,
+    aoLevel:
+      typeof candidate.aoLevel === 'string' && QUALITY_LEVEL_SET.has(candidate.aoLevel)
+        ? candidate.aoLevel
+        : fallback.aoLevel,
+    shadowMode:
+      typeof candidate.shadowMode === 'string' && SHADOW_MODE_SET.has(candidate.shadowMode)
+        ? candidate.shadowMode
+        : fallback.shadowMode,
+    pomLevel:
+      typeof candidate.pomLevel === 'string' && QUALITY_LEVEL_SET.has(candidate.pomLevel)
+        ? candidate.pomLevel
+        : fallback.pomLevel,
+    bloomEnabled:
+      typeof candidate.bloomEnabled === 'boolean' ? candidate.bloomEnabled : fallback.bloomEnabled,
+    fsrSharpness:
+      typeof candidate.fsrSharpness === 'number' && Number.isFinite(candidate.fsrSharpness)
+        ? clampRounded(candidate.fsrSharpness, 0.0, 1.0)
+        : fallback.fsrSharpness,
   });
 
   for (const [, preset] of PRESET_ENTRIES) {
@@ -235,102 +204,114 @@ function sanitizeSettings(
   return normalized;
 }
 
-function parseStoredQuality(raw: string | null): Scene3DQualitySettings {
-  if (raw === null) return DEFAULT_SCENE3D_QUALITY;
-  try {
-    return sanitizeSettings(JSON.parse(raw), DEFAULT_SCENE3D_QUALITY);
-  } catch {
-    return DEFAULT_SCENE3D_QUALITY;
-  }
+interface Scene3DQualityStore {
+  readonly settings: Scene3DQualitySettings;
 }
 
-function readStorageRaw(): string | null | undefined {
+let lastObservedRaw: string | null | undefined;
+
+function readStorageRaw(name: string): string | null | undefined {
   try {
-    const storage = globalThis.localStorage;
-    return storage === undefined ? undefined : storage.getItem(SCENE3D_QUALITY_STORAGE_KEY);
+    return globalThis.localStorage === undefined ? undefined : globalThis.localStorage.getItem(name);
   } catch {
     return undefined;
   }
 }
 
-let initialized = false;
-let currentSettings: Scene3DQualitySettings = DEFAULT_SCENE3D_QUALITY;
-let lastObservedRaw: string | null | undefined = undefined;
-let storageListenerAttached = false;
-const listeners = new Set<() => void>();
-
-function notify(): void {
-  for (const listener of listeners) listener();
+function parseRaw(raw: string | null): Scene3DQualitySettings {
+  if (raw === null) return DEFAULT_SCENE3D_QUALITY;
+  try {
+    return sanitizeSettings(JSON.parse(raw));
+  } catch {
+    return DEFAULT_SCENE3D_QUALITY;
+  }
 }
 
-function handleStorageEvent(event: StorageEvent): void {
-  if (event.key !== null && event.key !== SCENE3D_QUALITY_STORAGE_KEY) return;
-  const raw = event.key === null ? null : event.newValue;
-  const next = parseStoredQuality(raw);
-  lastObservedRaw = raw;
-  initialized = true;
-  if (!sameSettings(currentSettings, next)) {
-    currentSettings = next;
-    notify();
-  }
+const qualityStorage: PersistStorage<Scene3DQualityStore> = {
+  getItem: (name): StorageValue<Scene3DQualityStore> | null => {
+    const raw = readStorageRaw(name);
+    lastObservedRaw = raw;
+    if (raw === undefined || raw === null) return null;
+    return { state: { settings: parseRaw(raw) }, version: 0 };
+  },
+  setItem: (name, value) => {
+    const serialized = JSON.stringify(value.state.settings);
+    try {
+      globalThis.localStorage?.setItem(name, serialized);
+      lastObservedRaw = serialized;
+    } catch {
+      // Ignore storage quota / privacy errors.
+    }
+  },
+  removeItem: (name) => {
+    try {
+      globalThis.localStorage?.removeItem(name);
+      lastObservedRaw = null;
+    } catch {
+      // Ignore storage errors.
+    }
+  },
+};
+
+const useScene3DQualityStore = create<Scene3DQualityStore>()(
+  persist(
+    () => ({ settings: DEFAULT_SCENE3D_QUALITY }),
+    { name: SCENE3D_QUALITY_STORAGE_KEY, storage: qualityStorage },
+  ),
+);
+
+if (typeof globalThis.addEventListener === 'function') {
+  globalThis.addEventListener('storage', (event: StorageEvent) => {
+    if (event.key !== null && event.key !== SCENE3D_QUALITY_STORAGE_KEY) return;
+    const raw = event.key === null ? null : event.newValue;
+    lastObservedRaw = raw;
+    const next = parseRaw(raw);
+    if (!sameSettings(useScene3DQualityStore.getState().settings, next)) {
+      useScene3DQualityStore.setState({ settings: next });
+    }
+  });
 }
 
 export function getScene3DQuality(): Scene3DQualitySettings {
-  const raw = readStorageRaw();
-  if (!initialized) {
-    currentSettings = raw === undefined ? DEFAULT_SCENE3D_QUALITY : parseStoredQuality(raw);
-    lastObservedRaw = raw;
-    initialized = true;
-    return currentSettings;
-  }
+  const raw = readStorageRaw(SCENE3D_QUALITY_STORAGE_KEY);
   if (raw !== undefined && raw !== lastObservedRaw) {
-    const next = parseStoredQuality(raw);
     lastObservedRaw = raw;
-    if (!sameSettings(currentSettings, next)) {
-      currentSettings = next;
+    const next = parseRaw(raw);
+    if (!sameSettings(useScene3DQualityStore.getState().settings, next)) {
+      useScene3DQualityStore.setState({ settings: next });
     }
   }
-  return currentSettings;
+  return useScene3DQualityStore.getState().settings;
 }
 
 export function setScene3DQuality(
-  update: Partial<Scene3DQualitySettings> | ((current: Scene3DQualitySettings) => Partial<Scene3DQualitySettings>),
+  update:
+    | Partial<Scene3DQualitySettings>
+    | ((current: Scene3DQualitySettings) => Partial<Scene3DQualitySettings>),
 ): Scene3DQualitySettings {
   const previous = getScene3DQuality();
   const patch = typeof update === 'function' ? update(previous) : update;
   const next = sanitizeSettings(patch, previous);
-  const changed = !sameSettings(previous, next);
-  currentSettings = next;
-  const serialized = JSON.stringify(next);
-  try {
-    globalThis.localStorage?.setItem(SCENE3D_QUALITY_STORAGE_KEY, serialized);
-    lastObservedRaw = serialized;
-  } catch {
-    // Ignore storage quota / privacy errors.
+  if (!sameSettings(previous, next)) {
+    useScene3DQualityStore.setState({ settings: next });
+  } else {
+    qualityStorage.setItem(SCENE3D_QUALITY_STORAGE_KEY, { state: { settings: next }, version: 0 });
   }
-  if (changed) {
-    notify();
-  }
-  return currentSettings;
+  return useScene3DQualityStore.getState().settings;
 }
 
 export function resetScene3DQuality(): Scene3DQualitySettings {
   const previous = getScene3DQuality();
-  const changed = !sameSettings(previous, DEFAULT_SCENE3D_QUALITY);
-  currentSettings = DEFAULT_SCENE3D_QUALITY;
-  try {
-    globalThis.localStorage?.removeItem(SCENE3D_QUALITY_STORAGE_KEY);
-    lastObservedRaw = null;
-  } catch {
-    // Ignore storage errors.
+  if (!sameSettings(previous, DEFAULT_SCENE3D_QUALITY)) {
+    useScene3DQualityStore.setState({ settings: DEFAULT_SCENE3D_QUALITY });
   }
-  if (changed) {
-    notify();
-  }
-  return currentSettings;
+  qualityStorage.removeItem(SCENE3D_QUALITY_STORAGE_KEY);
+  return DEFAULT_SCENE3D_QUALITY;
 }
 
-export function detectScene3DQualityPreset(settings: Scene3DQualitySettings): Scene3DQualityPresetSelection {
+export function detectScene3DQualityPreset(
+  settings: Scene3DQualitySettings,
+): Scene3DQualityPresetSelection {
   for (const [name, preset] of PRESET_ENTRIES) {
     if (sameSettings(settings, preset)) return name;
   }
@@ -352,23 +333,8 @@ export function toNativeRenderQuality(settings: Scene3DQualitySettings): NativeR
   };
 }
 
-export function subscribeScene3DQuality(listener: () => void): () => void {
-  listeners.add(listener);
-  if (!storageListenerAttached && typeof globalThis.addEventListener === 'function') {
-    globalThis.addEventListener('storage', handleStorageEvent);
-    storageListenerAttached = true;
-  }
-  return () => {
-    listeners.delete(listener);
-    if (listeners.size === 0 && storageListenerAttached && typeof globalThis.removeEventListener === 'function') {
-      globalThis.removeEventListener('storage', handleStorageEvent);
-      storageListenerAttached = false;
-    }
-  };
-}
-
 export function useScene3DQuality(): Scene3DQualitySettings {
-  return useSyncExternalStore(subscribeScene3DQuality, getScene3DQuality, () => DEFAULT_SCENE3D_QUALITY);
+  return useScene3DQualityStore((state) => state.settings);
 }
 
 export interface Scene3DUpscalerCapabilities {
@@ -381,9 +347,10 @@ const DEFAULT_UPSCALER_CAPABILITIES: Scene3DUpscalerCapabilities = Object.freeze
   dlssAvailable: true,
 });
 
-export function useScene3DUpscalerCapabilities(): Scene3DUpscalerCapabilities {
+export function useScene3DUpscalerCapabilities(enabled = true): Scene3DUpscalerCapabilities {
   const [caps, setCaps] = useState<Scene3DUpscalerCapabilities>(DEFAULT_UPSCALER_CAPABILITIES);
   useEffect(() => {
+    if (!enabled) return;
     const api = getNativeScene3DApi();
     if (!api.available) return;
     let active = true;
@@ -400,6 +367,6 @@ export function useScene3DUpscalerCapabilities(): Scene3DUpscalerCapabilities {
     return () => {
       active = false;
     };
-  }, []);
+  }, [enabled]);
   return caps;
 }

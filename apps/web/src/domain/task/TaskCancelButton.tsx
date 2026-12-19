@@ -20,7 +20,8 @@ import { useState, type ReactNode } from 'react';
 
 import { Alert, Dialog } from '../../design/feedback';
 import { Button } from '../../design/primitives';
-import type { TaskKind, TaskSummary } from './types';
+import type { ActivityKind } from '../../shared/desktop/dto';
+import type { TaskSummary } from './types';
 
 export interface TaskCancelButtonProps {
   readonly task: TaskSummary;
@@ -40,7 +41,7 @@ interface CancelCopy {
 }
 
 /** What the stop discards and what it leaves alone, per kind. */
-function cancelCopy(): Readonly<Record<TaskKind, CancelCopy>> {
+function cancelCopy(): Readonly<Record<ActivityKind, CancelCopy>> {
   return {
     recording: {
       title: <Trans>停止这次录制？</Trans>,
@@ -48,11 +49,6 @@ function cancelCopy(): Readonly<Record<TaskKind, CancelCopy>> {
       confirm: <Trans>停止录制</Trans>,
     },
     export: {
-      title: <Trans>停止这次导出？</Trans>,
-      body: <Trans>将中止本次导出，稍后可重新导出。</Trans>,
-      confirm: <Trans>停止导出</Trans>,
-    },
-    montage: {
       title: <Trans>停止这次导出？</Trans>,
       body: <Trans>将中止本次导出，稍后可重新导出。</Trans>,
       confirm: <Trans>停止导出</Trans>,

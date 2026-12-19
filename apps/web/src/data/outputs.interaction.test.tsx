@@ -1,18 +1,9 @@
-/**
- * `interaction` project — delivery outputs.
- *
- * No real IPC (see `demos.interaction.test.tsx`). What is pinned here is that
- * outputs and recorded clips share one namespace, because one finished
- * recording produces both and they must not refresh at different times.
- */
-
 import { act, waitFor } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
-import type { OutputItem, OutputPage, Paginated } from '../shared/desktop/dto';
-import type { RecordedClip } from '../shared/desktop/viewModels';
+import type { OutputItem, OutputPage } from '../shared/desktop/dto';
 import { dataErrorMessage } from './errors';
-import { invalidateOutputs, useOutputList, useRecordedClips } from './outputs';
+import { invalidateOutputs, useOutputList, useRecoveryScan } from './outputs';
 import { countingStub, renderDataHook } from './test/renderDataHook';
 
 const OUTPUT: OutputItem = {
@@ -45,23 +36,6 @@ const PAGE: OutputPage = {
   scan_limited: false,
 };
 
-const CLIPS: Paginated<RecordedClip> = {
-  items: [
-    {
-      id: 'clip-1',
-      title: 'Kael 的 1v3',
-      player_name: 'Kael',
-      map_name: 'de_mirage',
-      duration_seconds: 18,
-      created_at: '2026-08-15T09:10:00Z',
-      stream_url: 'vibe-cs-media://localhost/recorded-clips/clip-1',
-    },
-  ],
-  total: 1,
-  page: 1,
-  page_size: 20,
-};
-
 describe('useOutputList', () => {
   it('returns the page and the scan_limited flag', async () => {
     const list = countingStub(PAGE);
@@ -72,7 +46,6 @@ describe('useOutputList', () => {
     await waitFor(() => {
       expect(result.current.isSuccess).toBe(true);
     });
-    // 「文件缺失」 honesty depends on this: a limited scan is not an empty list.
     expect(result.current.data?.scan_limited).toBe(false);
     expect(list.lastArgs()[0]).toEqual({ kind: 'export' });
   });
@@ -93,18 +66,21 @@ describe('useOutputList', () => {
 });
 
 describe('invalidateOutputs', () => {
-  it('refreshes the output list and the recorded clips together', async () => {
+  it('refreshes the output list and recovery scan together', async () => {
     const list = countingStub(PAGE);
-    const clips = countingStub(CLIPS);
+    const scan = countingStub({
+      staged: { files: 0, bytes: 0, scan_limited: false },
+      missing: { records: 0, scan_limited: false },
+    });
 
     const { result, queryClient } = renderDataHook(
-      () => ({ outputs: useOutputList({}), clips: useRecordedClips() }),
-      { client: { listOutputs: list.call, listRecordedClips: clips.call } },
+      () => ({ outputs: useOutputList({}), scan: useRecoveryScan() }),
+      { client: { listOutputs: list.call, scanRecoveryOutputs: scan.call } },
     );
 
     await waitFor(() => {
       expect(result.current.outputs.isSuccess).toBe(true);
-      expect(result.current.clips.isSuccess).toBe(true);
+      expect(result.current.scan.isSuccess).toBe(true);
     });
 
     await act(async () => {
@@ -113,7 +89,7 @@ describe('invalidateOutputs', () => {
 
     await waitFor(() => {
       expect(list.calls()).toBe(2);
-      expect(clips.calls()).toBe(2);
+      expect(scan.calls()).toBe(2);
     });
   });
 });

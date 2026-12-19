@@ -192,7 +192,7 @@ export function useCancelMatchDownload() {
 /* ── invalidation ────────────────────────────────────────────────────────── */
 
 /** The match list and the active-download list both. */
-export function invalidateMatchHistory(client: QueryClient): Promise<void> {
+function invalidateMatchHistory(client: QueryClient): Promise<void> {
   return client.invalidateQueries({ queryKey: qk.history.all });
 }
 

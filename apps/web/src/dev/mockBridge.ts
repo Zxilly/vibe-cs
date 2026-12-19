@@ -59,7 +59,6 @@ import { handleCommand, handleRoute, MockRouteMissing } from './mockBackend';
 
 interface TauriInternals {
   invoke?: unknown;
-  runCallback?: (id: number, data: unknown) => void;
 }
 
 declare global {
@@ -78,24 +77,6 @@ function isDesktopCall(value: unknown): value is DesktopCall {
   if (!value || typeof value !== 'object') return false;
   const candidate = value as Partial<DesktopCall>;
   return typeof candidate.method === 'string' && typeof candidate.path === 'string';
-}
-
-/**
- * Pushes one message down a `Channel` the caller handed us.
- *
- * `mockIPC` does not serialize arguments, so `args.onEvent` arrives as the live
- * `Channel` instance rather than as the `"__CHANNEL__:<id>"` string Rust would
- * see. Going through `runCallback` with the `{index, message}` envelope — the
- * shape `Channel`'s own callback parses — exercises the real ordering and
- * cleanup logic instead of poking `onmessage` directly.
- */
-export function emitOnChannel(channel: { id: number }, index: number, message: unknown): void {
-  globalThis.__TAURI_INTERNALS__?.runCallback?.(channel.id, { index, message });
-}
-
-/** Closes a `Channel` so it unregisters its callback, as the Rust side does. */
-export function endChannel(channel: { id: number }, index: number): void {
-  globalThis.__TAURI_INTERNALS__?.runCallback?.(channel.id, { index, end: true });
 }
 
 export async function installMockBridge(): Promise<void> {

@@ -61,9 +61,8 @@ import { Skeleton } from '../../design/data';
 
 import { TaskCancelButton } from './TaskCancelButton';
 import { TaskDuration } from './TaskDuration';
-import { taskDurationFor } from './duration';
 import { formatTaskClock } from './taskClock';
-import { formatTaskProgress } from './taskProgress';
+import { formatTaskProgress } from './taskModel';
 import {
   TASK_STATUS_BADGE_CLASS,
   TASK_STATUS_DOT,
@@ -154,7 +153,7 @@ export function TaskCard({
   if (task.stage !== undefined) facts.push(<TaskStageText stage={task.stage} />);
   facts.push(<time dateTime={task.startedAt}>{startedAt}</time>);
   if (task.durationMs !== undefined) {
-    facts.push(<TaskDuration value={taskDurationFor(task.durationMs, task.status)} />);
+    facts.push(<TaskDuration ms={task.durationMs} status={task.status} />);
   }
   if (task.note !== undefined) facts.push(task.note);
 

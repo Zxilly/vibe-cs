@@ -202,7 +202,7 @@ export function Toaster() {
                   type="button"
                   data-toast-action=""
                   className={cn(
-                    'flex-none rounded-sm px-1.5 py-0.5 text-xs underline underline-offset-2 transition-colors hover:bg-action-hover',
+                    'inline-flex min-h-6 flex-none items-center rounded-sm px-2 py-0.5 text-xs underline underline-offset-2 transition-colors hover:bg-action-hover',
                     entry.variant === 'error' ? 'text-fail-text' : 'text-accent-700',
                   )}
                   onClick={entry.action.onAction}
@@ -214,7 +214,7 @@ export function Toaster() {
             <ToastPrimitive.Close
               aria-label={t`关闭提示`}
               data-toast-close=""
-              className="flex-none text-neutral-600 transition-colors hover:text-text"
+              className="-mr-1 -mt-0.5 inline-flex size-6 flex-none items-center justify-center rounded-sm text-neutral-600 transition-colors hover:bg-action-hover hover:text-text"
             >
               <X size={14} strokeWidth={1.5} aria-hidden />
             </ToastPrimitive.Close>

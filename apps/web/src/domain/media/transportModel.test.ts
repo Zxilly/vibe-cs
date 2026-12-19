@@ -6,7 +6,6 @@ import {
   formatRate,
   frameDuration,
   frameIndexAt,
-  progressPercent,
   progressRatio,
   stepFrames,
 } from './transportModel';
@@ -108,18 +107,6 @@ describe('progressRatio', () => {
   it('clamps rather than running past the end', () => {
     expect(progressRatio(99, 42)).toBe(1);
     expect(progressRatio(-9, 42)).toBe(0);
-  });
-});
-
-describe('progressPercent', () => {
-  it('prints a stable, unpadded percentage', () => {
-    expect(progressPercent(21, 42)).toBe('50%');
-    expect(progressPercent(0, 42)).toBe('0%');
-    expect(progressPercent(42, 42)).toBe('100%');
-  });
-
-  it('rounds a repeating fraction instead of spilling it into the DOM', () => {
-    expect(progressPercent(1, 3)).toBe('33.3333%');
   });
 });
 

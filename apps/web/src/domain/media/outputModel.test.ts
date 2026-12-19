@@ -11,7 +11,6 @@ import {
   formatOutputMedia,
   outputDeletionOutcome,
   outputDeletionRemovesFile,
-  outputFamilyOf,
   outputFileIsUsable,
   splitDisplayOutputPath,
 } from './outputModel';
@@ -75,14 +74,6 @@ describe('availability', () => {
     expect(outputDeletionRemovesFile(OUTPUT)).toBe(true);
     expect(outputDeletionRemovesFile({ ...OUTPUT, managed: false })).toBe(false);
     expect(outputDeletionRemovesFile({ ...OUTPUT, availability: 'missing' })).toBe(false);
-  });
-});
-
-describe('outputFamilyOf', () => {
-  it('splits the montage out of the export pipeline, as the artboard does', () => {
-    expect(outputFamilyOf(OUTPUT)).toBe('recording');
-    expect(outputFamilyOf({ ...OUTPUT, output_kind: 'export', media_kind: 'editor' })).toBe('export');
-    expect(outputFamilyOf({ ...OUTPUT, output_kind: 'export', media_kind: 'montage' })).toBe('montage');
   });
 });
 

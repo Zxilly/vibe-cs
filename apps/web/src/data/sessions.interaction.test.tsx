@@ -123,7 +123,7 @@ describe('useAgentChatStream', () => {
   it('refreshes the Project Head when a live edit finishes before the host terminal reply', async () => {
     const completion = deferred<void>();
     let project = PROJECT;
-    const edit = { ...TOOL, name: 'apply_project_patch' };
+    const edit = { ...TOOL, name: 'edit_project' };
     const { result } = renderDataHook(() => ({
       project: useProject(PROJECT_ID), chat: useAgentChatStream({ sessionId: SESSION_ID }),
     }), { client: {

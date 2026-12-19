@@ -1,8 +1,16 @@
 import { describe, expect, it } from 'vitest';
 
+import type { AnalysisRunEvent } from '../../shared/desktop/dto';
+import type { ActivityItem } from '../../shared/desktop/viewModels';
 import { renderMarkup } from '../../test/render';
-import { TaskDetail } from './TaskDetail';
-import { recordingTaskStages } from './StageTimeline';
+import {
+  TaskDetail,
+  analysisLogEntries,
+  analysisStageEntries,
+  parseTaskLocator,
+  recordingStageEntries,
+  recordingTaskStages,
+} from './TaskDetailBody';
 import type { TaskSummary } from './types';
 
 const SECOND = 1000;
@@ -39,157 +47,132 @@ const STAGES = recordingTaskStages([
   { state: 'done', at: '2026-08-15T09:12:00Z' },
 ]);
 
-/** The seven lines the artboard writes into 阶段日志. */
 const LOG = [
   { id: '1', at: '2026-08-15T09:05:00Z', message: '开始录制 4 个片段' },
-  { id: '2', at: '2026-08-15T09:05:20Z', message: 'CS2 已启动，进入离线回放' },
-  { id: '3', at: '2026-08-15T09:06:00Z', message: '片段 1 采集完成 · 3.0 秒' },
-  { id: '4', at: '2026-08-15T09:09:00Z', message: '片段 3 重试 1 次后成功 · 观察者视角短暂丢失', emphasis: true },
-  { id: '5', at: '2026-08-15T09:12:00Z', message: '输出已发布 · Kael_Mirage_1v3.mp4' },
+  { id: '2', at: '2026-08-15T09:09:00Z', message: '片段 3 重试 1 次后成功 · 观察者视角短暂丢失', emphasis: true },
+  { id: '3', at: '2026-08-15T09:12:00Z', message: '输出已发布 · Kael_Mirage_1v3.mp4' },
 ] as const;
+
+const ACTIVITY_ITEM: ActivityItem = {
+  id: 'recording:job-1',
+  kind: 'recording',
+  subtype: null,
+  job_id: 'job-1',
+  context_id: 'demo-1',
+  project_id: null,
+  subject: 'Kael_Mirage_1v3',
+  status: 'running',
+  stage: 'recording.stage.capturing',
+  progress_percent: null,
+  completed_units: 3,
+  total_units: 5,
+  unit: 'stages',
+  error: null,
+  failure: null,
+  created_at: '2026-08-15T09:05:00.000Z',
+  updated_at: '2026-08-15T09:11:41.000Z',
+  available_actions: ['cancel'],
+};
+
+function event(sequence: number, stage: string, code: AnalysisRunEvent['message_code']): AnalysisRunEvent {
+  return {
+    run_id: 'run-1',
+    sequence,
+    stage: stage as AnalysisRunEvent['stage'],
+    message_code: code,
+    detail: null,
+    created_at: `2026-08-15T09:0${String(sequence)}:00.000Z`,
+  };
+}
 
 const UTC = { timeZone: 'UTC' } as const;
 
-describe('TaskDetail · header', () => {
-  it('writes the type, the target object, the id and the state tag', () => {
-    const markup = renderMarkup(<TaskDetail task={TASK} stages={STAGES} {...UTC} />);
-
-    expect(markup).toContain('录制');
-    expect(markup).toContain('Kael_Mirage_1v3');
-    expect(markup).toContain('#A-2481');
-    expect(markup).toContain('已完成');
+describe('parseTaskLocator & stage/log mapping', () => {
+  it('parses valid kind:jobId locators and rejects invalid ones', () => {
+    expect(parseTaskLocator('recording:job-1')).toEqual({ kind: 'recording', jobId: 'job-1' });
+    expect(parseTaskLocator('export:a:b')).toEqual({ kind: 'export', jobId: 'a:b' });
+    expect(parseTaskLocator('t-42')).toBeNull();
+    expect(parseTaskLocator('nonsense:job-1')).toBeNull();
+    expect(parseTaskLocator('recording:')).toBeNull();
   });
 
-  it('links to the source and to what the task produced', () => {
+  it('derives recording and analysis stage states and emphasised log lines', () => {
+    expect(recordingStageEntries(ACTIVITY_ITEM, 'running').map((s) => s.state)).toEqual([
+      'done', 'done', 'active', 'pending', 'pending', 'pending',
+    ]);
+    expect(recordingStageEntries({ ...ACTIVITY_ITEM, status: 'completed' }, 'succeeded').map((s) => s.state)).toEqual(
+      Array.from({ length: 6 }, () => 'done'),
+    );
+
+    const analysisStages = analysisStageEntries('parser_running', 'failed', [
+      event(1, 'validating_input', 'input_validation_started'),
+      event(2, 'parser_running', 'parser_started'),
+    ]);
+    expect(analysisStages.map((s) => s.state)).toEqual(['done', 'done', 'failed', 'pending']);
+    expect(analysisStages[0]?.at).toBe('2026-08-15T09:01:00.000Z');
+
+    const logEntries = analysisLogEntries([
+      event(1, 'parser_running', 'parser_started'),
+      event(2, 'failed', 'failed'),
+    ]);
+    expect(logEntries.map((e) => e.id)).toEqual(['run-1-1', 'run-1-2']);
+    expect(logEntries[0]?.emphasis).toBeUndefined();
+    expect(logEntries[1]?.emphasis).toBe(true);
+  });
+});
+
+describe('TaskDetail', () => {
+  it('renders header, links, artifacts, and custom title', () => {
     const markup = renderMarkup(
       <TaskDetail
         task={TASK}
         stages={STAGES}
-        links={[{ id: 'plan', label: '来源方案 #P-118', href: '#/plans/118' }]}
+        links={[{ id: 'project', label: '打开作品', href: '#/projects/118' }]}
         artifacts={[{ id: 'out', label: '打开结果', href: '#/delivery/outputs/1' }]}
         {...UTC}
       />,
     );
-
-    expect(markup).toContain('来源方案 #P-118');
+    expect(markup).toContain('录制');
+    expect(markup).toContain('Kael_Mirage_1v3');
+    expect(markup).toContain('#A-2481');
+    expect(markup).toContain('已完成');
+    expect(markup).toContain('打开作品');
     expect(markup).toContain('href="#/delivery/outputs/1"');
+
+    const customTitle = renderMarkup(<TaskDetail task={FAILED} title="成片导出" {...UTC} />);
+    expect(customTitle).toContain('成片导出');
   });
 
-  it('accepts a concise title when the service subject is a path', () => {
-    const markup = renderMarkup(<TaskDetail task={FAILED} title="合辑导出" {...UTC} />);
-
-    expect(markup).toContain('合辑导出');
-    expect(markup).not.toContain('合辑 · Aurora 赛点集锦');
-  });
-});
-
-describe('TaskDetail · stages', () => {
-  it('draws the stage sequence with its per-stage stamps', () => {
-    const markup = renderMarkup(<TaskDetail task={TASK} stages={STAGES} {...UTC} />);
-
+  it('renders stage sequence, log states, failure alert, facts, and technical details disclosure', () => {
+    const ready = renderMarkup(
+      <TaskDetail
+        task={TASK}
+        stages={STAGES}
+        log={{ status: 'ready', entries: LOG }}
+        facts={[{ id: 'clips', label: '片段', value: '4 / 4' }]}
+        technicalDetails={[{ id: 'pid', label: '进程', value: '18422' }]}
+        {...UTC}
+      />,
+    );
     for (const stage of ['启动', '跳转', '采集', '稳定', '编码', '发布']) {
-      expect(markup, stage).toContain(stage);
+      expect(ready).toContain(stage);
     }
-    expect(markup).toContain('09:05');
-    expect(markup).toContain('09:12');
-  });
+    expect(ready).toContain('data-emphasis="true"');
+    expect(ready).toContain('片段');
+    expect(ready).toContain('用时');
+    expect(ready).toContain('<details');
+    expect(ready).not.toContain('<details open');
 
-  it('draws no stage row at all for a kind that has none', () => {
-    const markup = renderMarkup(<TaskDetail task={FAILED} {...UTC} />);
+    const emptyLog = renderMarkup(<TaskDetail task={TASK} stages={STAGES} log={{ status: 'ready', entries: [] }} {...UTC} />);
+    expect(emptyLog).toContain('还没有阶段日志');
 
-    expect(markup).not.toContain('data-stage-meta=');
-  });
-});
-
-describe('TaskDetail · the stage log', () => {
-  it('renders every line with its stamp', () => {
-    const markup = renderMarkup(
-      <TaskDetail task={TASK} stages={STAGES} log={{ status: 'ready', entries: LOG }} {...UTC} />,
-    );
-
-    expect(markup).toContain('阶段日志');
-    expect(markup).toContain('开始录制 4 个片段');
-    expect(markup).toContain('输出已发布 · Kael_Mirage_1v3.mp4');
-    expect(markup).toContain('09:09');
-  });
-
-  it('washes the retry line the way the artboard does, and marks it as data', () => {
-    const markup = renderMarkup(
-      <TaskDetail task={TASK} stages={STAGES} log={{ status: 'ready', entries: LOG }} {...UTC} />,
-    );
-
-    expect(markup).toContain('data-emphasis="true"');
-    expect(markup).toContain('bg-accent-100');
-  });
-
-  it('says so plainly when there is nothing in the log yet', () => {
-    const markup = renderMarkup(
-      <TaskDetail task={TASK} stages={STAGES} log={{ status: 'ready', entries: [] }} {...UTC} />,
-    );
-
-    expect(markup).toContain('还没有阶段日志');
-  });
-
-  it('shows a skeleton, not a fabricated percentage, while the log is loading', () => {
-    const markup = renderMarkup(
+    const loadingLog = renderMarkup(
       <TaskDetail task={TASK} stages={STAGES} log={{ status: 'loading', stage: '正在读取阶段记录' }} {...UTC} />,
     );
+    expect(loadingLog).toContain('aria-busy="true"');
+    expect(loadingLog).not.toContain('role="progressbar"');
 
-    expect(markup).toContain('aria-busy="true"');
-    expect(markup).toContain('正在读取阶段记录');
-    expect(markup).not.toContain('role="progressbar"');
-  });
-
-  it('renders a failed load in place as a Notice with a way out', () => {
-    const markup = renderMarkup(
-      <TaskDetail
-        task={TASK}
-        stages={STAGES}
-        log={{ status: 'error', message: '读取阶段记录失败', onRetry: () => undefined }}
-        {...UTC}
-      />,
-    );
-
-    expect(markup).toContain('读取阶段记录失败');
-    expect(markup).toContain('重新加载');
-    expect(markup).toContain('data-notice-action="primary"');
-  });
-});
-
-describe('TaskDetail · failure', () => {
-  it('renders the failure with its reason, its impact and its recovery action', () => {
-    const markup = renderMarkup(<TaskDetail task={FAILED} {...UTC} />);
-
-    expect(markup).toContain('磁盘空间不足');
-    expect(markup).toContain('影响范围：仅这一次导出');
-    expect(markup).toContain('重试导出');
-    expect(markup).toContain('data-tone="danger"');
-  });
-
-});
-
-describe('TaskDetail · technical details', () => {
-  it('collapses them behind a disclosure rather than laying them out', () => {
-    const markup = renderMarkup(
-      <TaskDetail
-        task={TASK}
-        stages={STAGES}
-        technicalDetails={[
-          { id: 'pid', label: '进程', value: '18422' },
-          { id: 'tick', label: 'tick', value: '128' },
-        ]}
-        {...UTC}
-      />,
-    );
-
-    expect(markup).toContain('<details');
-    expect(markup).not.toContain('<details open');
-    expect(markup).toContain('技术细节');
-    expect(markup).toContain('查看诊断信息');
-  });
-
-  it('can expose export metadata on first paint', () => {
-    const markup = renderMarkup(
+    const failedMarkup = renderMarkup(
       <TaskDetail
         task={FAILED}
         technicalDetails={[{ id: 'path', label: '输出路径', value: 'D:\\exports\\result.mp4' }]}
@@ -197,41 +180,9 @@ describe('TaskDetail · technical details', () => {
         {...UTC}
       />,
     );
-
-    expect(markup).toContain('<details open');
-    expect(markup).toContain('输出路径');
-  });
-
-  it('has nowhere to put a raw stack — the prop does not exist', () => {
-    // The enforcement is the type, not this assertion: `technicalDetails` takes
-    // label/value facts. A caller holding a stack cannot pass it, so the
-    // artboard's 「实现细节收在“技术细节”里」 cannot be lost by a call site.
-    const markup = renderMarkup(<TaskDetail task={FAILED} {...UTC} />);
-
-    expect(markup).not.toContain('<details');
-    expect(markup).not.toMatch(/\bat [A-Za-z$_][\w$.]*\s\(/u);
-  });
-});
-
-describe('TaskDetail · facts', () => {
-  it('lists the rail rows and the duration in the finished grammar', () => {
-    const markup = renderMarkup(
-      <TaskDetail
-        task={TASK}
-        stages={STAGES}
-        facts={[
-          { id: 'clips', label: '片段', value: '4 / 4' },
-          { id: 'retries', label: '重试', value: '1' },
-        ]}
-        {...UTC}
-      />,
-    );
-
-    expect(markup).toContain('片段');
-    expect(markup).toContain('4 / 4');
-    expect(markup).toContain('重试');
-    expect(markup).toContain('用时');
-    expect(markup).toContain('6 分');
-    expect(markup).toContain('41 秒');
+    expect(failedMarkup).not.toContain('data-stage-meta=');
+    expect(failedMarkup).toContain('磁盘空间不足');
+    expect(failedMarkup).toContain('重试导出');
+    expect(failedMarkup).toContain('<details open');
   });
 });

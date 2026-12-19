@@ -95,21 +95,6 @@ export function splitDisplayOutputPath(path: string): { readonly directory: stri
     : { directory: shown.slice(0, cut + 1), fileName: shown.slice(cut + 1) };
 }
 
-/**
- * The 「录制结果 / 导出成片 / 合辑导出」 family, from the two fields that carry
- * it. `media_kind` is the service's free-form label for what the file is;
- * `output_kind` is the pipeline that made it. The pipeline is the one the
- * artboard's filter chips name, so it is what this returns, with the montage
- * split out the same way `taskModel` splits it (`data/outputs.ts` and
- * `crates/runtime/src/export.rs` agree on the two export kinds).
- */
-export type OutputFamily = 'recording' | 'export' | 'montage';
-
-export function outputFamilyOf(item: OutputItem): OutputFamily {
-  if (item.output_kind === 'recording') return 'recording';
-  return item.media_kind === 'montage' ? 'montage' : 'export';
-}
-
 export function formatOutputMedia(media: OutputMediaInfo | null): string[] {
   if (media === null) return [];
   const facts: string[] = [];

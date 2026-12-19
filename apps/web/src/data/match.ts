@@ -62,10 +62,6 @@
  *   1. **No shot-accuracy data.** 「AK-47 16 杀 · 命中 34%」 on the players
  *      artboard needs shots fired; `TimelineEvent` has kills and damage and no
  *      weapon-fire event. Kills per weapon are derivable, hit rate is not.
- *   2. **No lineup id for a demo.** `listLineups` is a cross-match directory
- *      keyed by a lineup id nothing maps a demo onto, so the 队伍 view is built
- *      from this match's own `teams` / `insights`, and the /lineups takeover
- *      the merge table describes is not reachable yet.
  */
 
 import {
@@ -189,8 +185,7 @@ function statusOf(error: unknown): number | null {
  * are the view's decision and binning here would cache one arbitrary choice.
  *
  * There is also no server-side cap on this route, unlike the player heat map's
- * 5 000. The page has to state its own denominator; `domain/map/density.test`
- * pins what the layers can carry.
+ * 5 000. The page states its own denominator when binning raw world points.
  *
  * Serves: 回放与热力图.
  */
@@ -344,18 +339,7 @@ export interface MatchReviewRequest {
 export function useGenerateMatchReview() {
   const client = useDesktopClient();
   return useMutation({
-    mutationFn: async ({ demoId, request }: MatchReviewRequest) => {
-      const result = await client.reviewDemo(demoId, request);
-      return {
-        ...result,
-        evidence_ids: Array.isArray(result.evidence_ids)
-          ? result.evidence_ids.filter((item): item is string => typeof item === 'string')
-          : [],
-        highlight_ids: Array.isArray(result.highlight_ids)
-          ? result.highlight_ids.filter((item): item is string => typeof item === 'string')
-          : [],
-      };
-    },
+    mutationFn: ({ demoId, request }: MatchReviewRequest) => client.reviewDemo(demoId, request),
   });
 }
 
@@ -371,9 +355,4 @@ export function useGenerateMatchReview() {
  */
 export function invalidateMatch(client: QueryClient, demoId: string): Promise<void> {
   return client.invalidateQueries({ queryKey: qk.match.workspace(demoId) });
-}
-
-/** Every match. Use when something invalidates analyses in bulk. */
-export function invalidateMatches(client: QueryClient): Promise<void> {
-  return client.invalidateQueries({ queryKey: qk.match.all });
 }

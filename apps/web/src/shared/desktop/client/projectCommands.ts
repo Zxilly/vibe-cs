@@ -8,17 +8,10 @@ import type {
   AgentSession,
   AgentSessionEntry,
   AgentSessionEntryDraft,
-  AgentSessionExport,
   AgentSessionPage,
   AgentSessionPurge,
   AgentSessionQuery,
-  AgentSessionStorageStats,
   AgentStatus,
-  AgentWorkspaceSettings,
-  AudioAnalysis,
-  AudioAnalysisOptions,
-  BeatAlignmentDraft,
-  BeatAlignmentRequest,
   CreateMulticamRequest,
   CreateNestedSequenceRequest,
   CreateNestedSequenceResponse,
@@ -31,16 +24,13 @@ import type {
   ProjectCameraPreviewResponse,
   ProjectChangeGroup,
   ProjectDeliveryGate,
-  ProjectEditLease,
   ProjectPatch,
   ProjectPatchResult,
   ProjectRenderPreviewCleanup,
   RecordingExecutionResponse,
   RecordingJob,
-  RecordingPlanResponse,
   RefreshNestedSequenceResponse,
 } from '../dto';
-import { DEFAULT_AUDIO_ANALYSIS_OPTIONS } from './normalizers';
 import {
   DesktopError,
   REPLAY_PREPARATION_TIMEOUT_MS,
@@ -64,8 +54,6 @@ export const projectCommands = {
       throw new DesktopError(t`无法连接到本地服务，请确认服务正在运行。`, 0, 'AGENT_COMMAND_FAILED');
     }
   },
-  // --- Agent session layer (spec §4.6). Plain routes under the one desktop_call. ---
-  /** Session drawer list and search over session title, Demo and player. */
   listAgentSessions: (query: AgentSessionQuery = {}, signal?: AbortSignal) =>
     request<AgentSessionPage>(
       `/agent/sessions${queryString({ q: query.q ?? undefined, limit: query.limit ?? undefined })}`,
@@ -75,13 +63,6 @@ export const projectCommands = {
     request<AgentSession>('/agent/sessions', { method: 'POST', body: { title } }),
   getAgentSession: (sessionId: string, signal?: AbortSignal) =>
     request<AgentSession>(`/agent/sessions/${encodeURIComponent(sessionId)}`, { signal }),
-  renameAgentSession: (sessionId: string, title: string) =>
-    request<AgentSession>(`/agent/sessions/${encodeURIComponent(sessionId)}`, {
-      method: 'PATCH', body: { title },
-    }),
-  /** Removes the conversation only; referenced plans, tasks and outputs stay. */
-  deleteAgentSession: (sessionId: string) =>
-    request<void>(`/agent/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' }),
   appendAgentSessionEntry: (sessionId: string, draft: AgentSessionEntryDraft) =>
     request<AgentSessionEntry>(`/agent/sessions/${encodeURIComponent(sessionId)}/entries`, {
       method: 'POST', body: draft,
@@ -99,10 +80,34 @@ export const projectCommands = {
     request<Project>('/projects', { method: 'POST', body: requestBody }),
   deleteProject: (projectId: string) =>
     request<void>(`/projects/${encodeURIComponent(projectId)}`, { method: 'DELETE' }),
-  createProjectRecordingPlan: (projectId: string, expectedRevision: number, clipIds: string[] = []) =>
-    request<RecordingPlanResponse>(
-      `/projects/${encodeURIComponent(projectId)}/recording-plan`,
-      { method: 'POST', body: { expected_revision: expectedRevision, clip_ids: clipIds }, timeoutMs: null },
+  startProjectRecording: (
+    projectId: string,
+    options: {
+      readonly expected_revision: number;
+      readonly clip_ids?: readonly string[];
+      readonly auto_export?: {
+        readonly expected_revision: number;
+        readonly encoder: string;
+        readonly quality: number;
+        readonly range_start_seconds?: number | null;
+        readonly range_end_seconds?: number | null;
+      };
+    },
+  ) =>
+    request<RecordingExecutionResponse>(
+      `/projects/${encodeURIComponent(projectId)}/record`,
+      {
+        method: 'POST',
+        body: {
+          expected_revision: options.expected_revision,
+          ...(options.clip_ids === undefined ? {} : { clip_ids: options.clip_ids }),
+          offline_insecure_acknowledged: true,
+          ...(options.auto_export === undefined
+            ? {}
+            : { auto_export: { confirm: true, ...options.auto_export } }),
+        },
+        timeoutMs: null,
+      },
     ),
   exportProject: (
     projectId: string,
@@ -169,55 +174,8 @@ export const projectCommands = {
       `/projects/${encodeURIComponent(projectId)}/change-groups/${encodeURIComponent(changeGroupId)}/revert`,
       { method: 'POST', body: { expected_revision: expectedRevision } },
     ),
-  getProjectEditLease: (projectId: string, signal?: AbortSignal) =>
-    request<ProjectEditLease | null>(
-      `/projects/${encodeURIComponent(projectId)}/edit-lease`,
-      { signal },
-    ),
-  getAgentWorkspaceSettings: (signal?: AbortSignal) =>
-    request<AgentWorkspaceSettings>('/agent/workspace/settings', { signal }),
-  updateAgentWorkspaceSettings: (settings: AgentWorkspaceSettings) =>
-    request<AgentWorkspaceSettings>('/agent/workspace/settings', { method: 'PUT', body: settings }),
-  getAgentSessionStorage: (signal?: AbortSignal) =>
-    request<AgentSessionStorageStats>('/agent/workspace/storage', { signal }),
-  exportAgentSessions: () =>
-    request<AgentSessionExport>('/agent/workspace/storage/export', { timeoutMs: 60_000 }),
   clearAgentSessions: () =>
-    request<AgentSessionPurge>('/agent/workspace/storage', { method: 'DELETE', timeoutMs: null }),
-  applyAgentSessionRetention: () =>
-    request<AgentSessionPurge>('/agent/workspace/storage/retention', {
-      method: 'POST', timeoutMs: null,
-    }),
-  analyzeAudioAsset: (assetId: string, options?: AudioAnalysisOptions) =>
-    request<AudioAnalysis>(`/media/assets/${encodeURIComponent(assetId)}/audio-analysis${queryString(options ?? DEFAULT_AUDIO_ANALYSIS_OPTIONS)}`),
-  alignClipsToBeats: (body: BeatAlignmentRequest) =>
-    request<BeatAlignmentDraft>('/media/audio/align-clips', { method: 'POST', body }),
-  executeRecordingPlan: (
-    projectId: string,
-    planId: string,
-    options?: {
-      readonly auto_export?: {
-        readonly expected_revision: number;
-        readonly encoder: string;
-        readonly quality: number;
-        readonly range_start_seconds?: number | null;
-        readonly range_end_seconds?: number | null;
-      };
-    },
-  ) =>
-    request<RecordingExecutionResponse>(
-      `/projects/${encodeURIComponent(projectId)}/recording-plans/${encodeURIComponent(planId)}/execute`,
-      {
-        method: 'POST',
-        body: {
-          offline_insecure_acknowledged: true,
-          ...(options?.auto_export === undefined
-            ? {}
-            : { auto_export: { confirm: true, ...options.auto_export } }),
-        },
-        timeoutMs: null,
-      },
-    ),
+    request<AgentSessionPurge>('/agent/sessions', { method: 'DELETE', timeoutMs: null }),
   listProjectExportChains: (projectId: string, signal?: AbortSignal) =>
     request<PendingExportChain[]>(
       `/projects/${encodeURIComponent(projectId)}/export-chains`,
@@ -228,12 +186,9 @@ export const projectCommands = {
       `/projects/${encodeURIComponent(projectId)}/export-chains/${encodeURIComponent(recordingJobId)}`,
       { method: 'DELETE' },
     ),
-  getRecordingJob: (id: string, signal?: AbortSignal) =>
-    request<RecordingJob>(`/recording/jobs/${encodeURIComponent(id)}`, { signal }),
   cancelRecordingJob: (id: string) =>
     request<RecordingJob>(`/recording/jobs/${encodeURIComponent(id)}/cancel`, {
       method: 'POST',
       body: {},
     }),
-  abortRecording: () => request<void>('/recording/abort', { method: 'POST', body: {} }),
 };

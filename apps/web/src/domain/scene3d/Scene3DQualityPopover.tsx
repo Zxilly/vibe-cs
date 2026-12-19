@@ -1,6 +1,7 @@
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { SlidersHorizontal } from 'lucide-react';
+import { useState } from 'react';
 
 import { Popover } from '../../design/feedback';
 import { Button, Checkbox, Field, NativeSelect, Slider, cn } from '../../design/primitives';
@@ -10,16 +11,16 @@ import {
   detectScene3DQualityPreset,
   fsrRenderScale,
   isFsr3TemporalActive,
-  isScene3DFsrMode,
-  isScene3DMsaaSamples,
-  isScene3DQualityLevel,
-  isScene3DQualityPreset,
-  isScene3DShadowMode,
-  isScene3DUpscalerMethod,
   resetScene3DQuality,
   setScene3DQuality,
   useScene3DQuality,
   useScene3DUpscalerCapabilities,
+  type Scene3DFsrMode,
+  type Scene3DMsaaSamples,
+  type Scene3DQualityLevel,
+  type Scene3DQualityPreset,
+  type Scene3DShadowMode,
+  type Scene3DUpscalerMethod,
 } from './scene3dQuality';
 
 export interface Scene3DQualityPopoverProps {
@@ -33,8 +34,9 @@ export function Scene3DQualityPopover({
   side = 'bottom',
   className,
 }: Scene3DQualityPopoverProps) {
+  const [opened, setOpened] = useState(false);
   const quality = useScene3DQuality();
-  const caps = useScene3DUpscalerCapabilities();
+  const caps = useScene3DUpscalerCapabilities(opened);
   const preset = detectScene3DQualityPreset(quality);
   const isDefault = quality === DEFAULT_SCENE3D_QUALITY;
   const fsrActive = quality.fsr !== 'off';
@@ -55,7 +57,12 @@ export function Scene3DQualityPopover({
       width="panel"
       className="max-h-[75vh] space-y-3 overflow-y-auto"
       trigger={
-        <Button variant="secondary" size="sm" className={cn('gap-1.5', className)}>
+        <Button
+          variant="secondary"
+          size="sm"
+          className={cn('gap-1.5', className)}
+          onClick={() => setOpened(true)}
+        >
           <SlidersHorizontal className="size-3.5" aria-hidden="true" />
           <Trans>画质</Trans>
         </Button>
@@ -84,8 +91,8 @@ export function Scene3DQualityPopover({
               value={preset}
               onChange={(event) => {
                 const value = event.currentTarget.value;
-                if (isScene3DQualityPreset(value)) {
-                  setScene3DQuality(SCENE3D_QUALITY_PRESETS[value]);
+                if (value !== 'custom') {
+                  setScene3DQuality(SCENE3D_QUALITY_PRESETS[value as Scene3DQualityPreset]);
                 }
               }}
             >
@@ -105,10 +112,7 @@ export function Scene3DQualityPopover({
               size="sm"
               value={quality.fsr}
               onChange={(event) => {
-                const value = event.currentTarget.value;
-                if (isScene3DFsrMode(value)) {
-                  setScene3DQuality({ fsr: value });
-                }
+                setScene3DQuality({ fsr: event.currentTarget.value as Scene3DFsrMode });
               }}
             >
               <option value="off"><Trans>关闭</Trans></option>
@@ -129,10 +133,9 @@ export function Scene3DQualityPopover({
                 size="sm"
                 value={effectiveUpscaler}
                 onChange={(event) => {
-                  const value = event.currentTarget.value;
-                  if (isScene3DUpscalerMethod(value)) {
-                    setScene3DQuality({ upscalerMethod: value });
-                  }
+                  setScene3DQuality({
+                    upscalerMethod: event.currentTarget.value as Scene3DUpscalerMethod,
+                  });
                 }}
               >
                 <option value="dlss" disabled={!caps.dlssAvailable}>
@@ -202,10 +205,9 @@ export function Scene3DQualityPopover({
               disabled={temporalActive}
               value={String(temporalActive ? 1 : quality.msaaSamples)}
               onChange={(event) => {
-                const parsed = Number(event.currentTarget.value);
-                if (isScene3DMsaaSamples(parsed)) {
-                  setScene3DQuality({ msaaSamples: parsed });
-                }
+                setScene3DQuality({
+                  msaaSamples: Number(event.currentTarget.value) as Scene3DMsaaSamples,
+                });
               }}
             >
               <option value="1"><Trans>关闭</Trans></option>
@@ -222,10 +224,7 @@ export function Scene3DQualityPopover({
               size="sm"
               value={quality.aoLevel}
               onChange={(event) => {
-                const value = event.currentTarget.value;
-                if (isScene3DQualityLevel(value)) {
-                  setScene3DQuality({ aoLevel: value });
-                }
+                setScene3DQuality({ aoLevel: event.currentTarget.value as Scene3DQualityLevel });
               }}
             >
               <option value="off"><Trans>关闭</Trans></option>
@@ -242,10 +241,7 @@ export function Scene3DQualityPopover({
               size="sm"
               value={quality.shadowMode}
               onChange={(event) => {
-                const value = event.currentTarget.value;
-                if (isScene3DShadowMode(value)) {
-                  setScene3DQuality({ shadowMode: value });
-                }
+                setScene3DQuality({ shadowMode: event.currentTarget.value as Scene3DShadowMode });
               }}
             >
               <option value="sun"><Trans>仅太阳</Trans></option>
@@ -261,10 +257,7 @@ export function Scene3DQualityPopover({
               size="sm"
               value={quality.pomLevel}
               onChange={(event) => {
-                const value = event.currentTarget.value;
-                if (isScene3DQualityLevel(value)) {
-                  setScene3DQuality({ pomLevel: value });
-                }
+                setScene3DQuality({ pomLevel: event.currentTarget.value as Scene3DQualityLevel });
               }}
             >
               <option value="off"><Trans>关闭</Trans></option>

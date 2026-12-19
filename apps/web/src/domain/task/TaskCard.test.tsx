@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { recordingStages } from '../../design/feedback';
 import { renderMarkup } from '../../test/render';
 import { TaskCard, TaskCardSkeleton } from './TaskCard';
-import { taskStageStates } from './taskStages';
+import { taskStageStates } from './TaskDetailBody';
 import type { TaskSummary } from './types';
 
 const SECOND = 1000;

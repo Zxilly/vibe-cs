@@ -29,6 +29,7 @@ import hashlib
 import json
 import math
 import statistics
+import struct
 import sys
 from pathlib import Path
 from typing import Any
@@ -190,6 +191,91 @@ def percentile(values: list[int], fraction: float) -> int:
     return round(ordered[lower] + (ordered[upper] - ordered[lower]) * (index - lower))
 
 
+def exr_dimensions(path: Path) -> list[int] | None:
+    """Read an OpenEXR data-window size without requiring an EXR decoder.
+
+    Pillow builds in CI commonly omit OpenEXR support.  The header is still
+    useful for proving that two depth captures have the same extent, and the
+    encoded-byte fallback below can establish an exact match when their SHA256
+    digests are equal.  Malformed or non-EXR input deliberately returns None.
+    """
+    try:
+        with path.open("rb") as stream:
+            if stream.read(4) != b"\x76\x2f\x31\x01":
+                return None
+            stream.read(4)  # version and flags
+            while True:
+                name = bytearray()
+                while True:
+                    byte = stream.read(1)
+                    if not byte:
+                        return None
+                    if byte == b"\0":
+                        break
+                    name.extend(byte)
+                if not name:
+                    break
+                type_name = bytearray()
+                while True:
+                    byte = stream.read(1)
+                    if not byte:
+                        return None
+                    if byte == b"\0":
+                        break
+                    type_name.extend(byte)
+                size_bytes = stream.read(4)
+                if len(size_bytes) != 4:
+                    return None
+                size = struct.unpack("<I", size_bytes)[0]
+                value = stream.read(size)
+                if len(value) != size:
+                    return None
+                if name == b"dataWindow" and type_name == b"box2i" and size == 16:
+                    x_min, y_min, x_max, y_max = struct.unpack("<4i", value)
+                    width, height = x_max - x_min + 1, y_max - y_min + 1
+                    if width > 0 and height > 0:
+                        return [width, height]
+    except (OSError, struct.error):
+        return None
+    return None
+
+
+def encoded_only_result(reference: Path, candidate: Path) -> dict[str, Any]:
+    """Return a deterministic result when pixel decoding is unavailable."""
+    reference_hash = sha256(reference)
+    candidate_hash = sha256(candidate)
+    dimensions = exr_dimensions(reference) or exr_dimensions(candidate)
+    if reference_hash == candidate_hash:
+        result: dict[str, Any] = {
+            "status": "ok",
+            "comparisonMode": "encoded-bytes",
+            "exactEncodedBytes": True,
+            "referenceSha256": reference_hash,
+            "candidateSha256": candidate_hash,
+            "exactRatio": 1.0,
+            "changedRatio": 0.0,
+            "meanAbsoluteChannelError": 0.0,
+            "meanAbsoluteLinearRgbError": 0.0,
+            "rmseRgb": 0.0,
+            "edgeMeanAbsoluteError": 0.0,
+        }
+        if dimensions:
+            result["dimensions"] = dimensions
+            result["pixels"] = dimensions[0] * dimensions[1]
+        return result
+    result = {
+        "status": "unsupported-format",
+        "comparisonMode": "encoded-bytes",
+        "exactEncodedBytes": False,
+        "error": "EXR comparison requires an EXR-capable Pillow build or conversion to PNG/TGA before comparison",
+        "referenceSha256": reference_hash,
+        "candidateSha256": candidate_hash,
+    }
+    if dimensions:
+        result["dimensions"] = dimensions
+    return result
+
+
 def compare_images(
     reference: Path, candidate: Path, diff_path: Path | None, colour_space: str
 ) -> dict[str, Any]:
@@ -198,10 +284,7 @@ def compare_images(
         candidate_image = Image.open(candidate)
     except (OSError, ValueError) as exc:
         if reference.suffix.lower() == ".exr" or candidate.suffix.lower() == ".exr":
-            return {
-                "status": "unsupported-format",
-                "error": "EXR comparison requires an EXR-capable Pillow build or conversion to PNG/TGA before comparison",
-            }
+            return encoded_only_result(reference, candidate)
         raise
     with ref_image, candidate_image:
         ref = ref_image.convert("RGBA")

@@ -81,10 +81,6 @@ pub(super) async fn persist_completed_analysis(
         .unwrap();
     storage.mark_analysis_parser_started(run_id).await.unwrap();
     storage
-        .mark_analysis_input_revalidation_started(run_id)
-        .await
-        .unwrap();
-    storage
         .mark_analysis_projection_started(run_id)
         .await
         .unwrap();

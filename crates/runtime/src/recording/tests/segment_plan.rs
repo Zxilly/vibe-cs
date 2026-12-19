@@ -79,16 +79,6 @@ async fn segment_mapping_uses_analysis_rate_rolls_and_unique_safe_outputs() {
     assert_eq!(first.end_tick, 1_344);
     assert!((first.tick_rate - 128.0).abs() < f64::EPSILON);
     assert_eq!(first.metadata["tick_rate_source"], "persisted_analysis");
-    for retired in [
-        "show_keyboard_requested",
-        "show_kill_fx_requested",
-        "fade_requested",
-        "kill_track",
-        "input_track",
-        "input_state_bus",
-    ] {
-        assert!(first.metadata.get(retired).is_none());
-    }
     assert_eq!(first.spectator_slot, Some(7));
     assert_eq!(first.verified_total_ticks, Some(3_840));
     let mut ambiguous_analysis = analysis.clone();

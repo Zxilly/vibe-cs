@@ -10,8 +10,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 use vibe_cs_domain::{
     AGENT_SESSION_MAX_TITLE_CHARS, AgentSession, AgentSessionEntry, AgentSessionEntryDraft,
-    AgentSessionExport, AgentSessionPage, AgentSessionPurge, AgentSessionQuery,
-    AgentSessionStorageStats, AgentWorkspaceSettings,
+    AgentSessionPage, AgentSessionPurge, AgentSessionQuery,
 };
 
 use crate::{ApiError, ApiJson, ApiQuery, ApiResult, AppState};
@@ -20,7 +19,9 @@ pub(crate) fn router() -> Router<AppState> {
     Router::new()
         .route(
             "/api/agent/sessions",
-            get(list_sessions).post(create_session),
+            get(list_sessions)
+                .post(create_session)
+                .delete(clear_sessions),
         )
         .route(
             "/api/agent/sessions/{id}",
@@ -29,19 +30,6 @@ pub(crate) fn router() -> Router<AppState> {
                 .delete(delete_session),
         )
         .route("/api/agent/sessions/{id}/entries", post(append_entry))
-        .route(
-            "/api/agent/workspace/settings",
-            get(get_workspace_settings).put(set_workspace_settings),
-        )
-        .route(
-            "/api/agent/workspace/storage",
-            get(get_session_storage).delete(clear_sessions),
-        )
-        .route("/api/agent/workspace/storage/export", get(export_sessions))
-        .route(
-            "/api/agent/workspace/storage/retention",
-            post(apply_session_retention),
-        )
 }
 
 #[derive(Debug, Deserialize)]
@@ -120,40 +108,6 @@ async fn append_entry(
         .await?
         .ok_or_else(|| ApiError::not_found("agent session"))?;
     Ok((StatusCode::CREATED, Json(entry)))
-}
-
-async fn get_workspace_settings(
-    State(state): State<AppState>,
-) -> ApiResult<Json<AgentWorkspaceSettings>> {
-    Ok(Json(state.storage.get_agent_workspace_settings().await?))
-}
-
-async fn set_workspace_settings(
-    State(state): State<AppState>,
-    ApiJson(settings): ApiJson<AgentWorkspaceSettings>,
-) -> ApiResult<Json<AgentWorkspaceSettings>> {
-    settings.validate()?;
-    Ok(Json(
-        state.storage.set_agent_workspace_settings(settings).await?,
-    ))
-}
-
-async fn get_session_storage(
-    State(state): State<AppState>,
-) -> ApiResult<Json<AgentSessionStorageStats>> {
-    Ok(Json(state.storage.agent_session_storage_stats().await?))
-}
-
-async fn export_sessions(State(state): State<AppState>) -> ApiResult<Json<AgentSessionExport>> {
-    Ok(Json(state.storage.export_agent_sessions().await?))
-}
-
-async fn apply_session_retention(
-    State(state): State<AppState>,
-) -> ApiResult<Json<AgentSessionPurge>> {
-    Ok(Json(AgentSessionPurge {
-        removed_sessions: state.storage.apply_agent_session_retention().await?,
-    }))
 }
 
 async fn clear_sessions(State(state): State<AppState>) -> ApiResult<Json<AgentSessionPurge>> {

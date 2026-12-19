@@ -1,17 +1,15 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use chrono::Utc;
-use serde_json::{Value, json};
 use uuid::Uuid;
 use vibe_cs_application::IntegrationPort;
 use vibe_cs_domain::{
-    AppConfig, MatchDemoStatus, MatchDownloadJob, MatchDownloadStatus, MatchHistoryResult,
-    SteamMatchRecord,
+    AppConfig, MatchDemoStatus, MatchDownloadJob, MatchDownloadStatus, MatchHistoryQuery,
+    MatchHistoryResult, SteamMatchRecord,
 };
 use vibe_cs_storage::Storage;
 
-use super::{FakeSteamBackend, PanickingSteamBackend, sharing_code, steam_config};
-use crate::integration::RuntimeIntegrationPort;
+use super::{FakeSteamBackend, sharing_code, steam_config, test_port};
 
 #[tokio::test]
 async fn match_history_restores_only_the_configured_accounts_active_downloads() {
@@ -64,16 +62,16 @@ async fn match_history_restores_only_the_configured_accounts_active_downloads() 
             .await
             .expect("job");
     }
-    let port = RuntimeIntegrationPort::new(storage, PathBuf::from("unused"));
+    let port = test_port(storage, PathBuf::from("unused"));
 
     let jobs = port
-        .request("match_history_downloads_active", Value::Null)
+        .list_active_match_downloads()
         .await
         .expect("active jobs");
 
-    assert_eq!(jobs.as_array().map(Vec::len), Some(1));
-    assert_eq!(jobs[0]["match_record_id"], own_record.id);
-    assert_eq!(jobs[0]["status"], "downloading");
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].match_record_id, own_record.id);
+    assert_eq!(jobs[0].status, MatchDownloadStatus::Downloading);
 }
 
 #[tokio::test]
@@ -88,25 +86,28 @@ async fn fake_steam_download_can_be_cancelled_cooperatively() {
         })
         .await
         .expect("config");
-    let port = RuntimeIntegrationPort::new(storage.clone(), root.path().to_path_buf())
-        .with_steam_backend(Arc::new(FakeSteamBackend {
+    let port = test_port(storage.clone(), root.path().to_path_buf()).with_steam_backend(Arc::new(
+        FakeSteamBackend {
             history: Vec::new(),
             block_download: true,
-        }));
-    port.request("match_history_sync", Value::Null)
-        .await
-        .expect("sync history");
+        },
+    ));
+    port.sync_match_history().await.expect("sync history");
     let history = port
-        .request("match_history", json!({ "page": 1, "page_size": 10 }))
+        .list_match_history(MatchHistoryQuery {
+            page: Some(1),
+            page_size: Some(10),
+            ..MatchHistoryQuery::default()
+        })
         .await
         .expect("list history");
-    let record_id = history["items"][0]["id"].as_str().expect("record id");
+    let record_id = history.items[0].id.clone();
     let started = port
-        .request("match_history_download", json!({ "match_id": record_id }))
+        .start_match_download(record_id)
         .await
         .expect("start download");
-    let job_id = Uuid::parse_str(started["id"].as_str().expect("job id")).expect("UUID");
-    port.request("match_history_download_cancel", json!({ "job_id": job_id }))
+    let job_id = started.id;
+    port.cancel_match_download(job_id)
         .await
         .expect("cancel download");
 
@@ -127,131 +128,4 @@ async fn fake_steam_download_can_be_cancelled_cooperatively() {
     .expect("download cancellation completes");
     assert_eq!(cancelled.status, MatchDownloadStatus::Cancelled);
     assert!(cancelled.demo_id.is_none());
-}
-
-#[tokio::test]
-async fn terminal_persistence_failure_retries_until_the_download_is_durable() {
-    let root = tempfile::tempdir().expect("temporary directory");
-    let storage = Storage::open_in_memory().await.expect("storage");
-    let seed_code = sharing_code(33_000_000_000_000_001, 34_000_000_000_000_001, 203);
-    storage
-        .put_config(AppConfig {
-            steam: steam_config(seed_code),
-            ..AppConfig::default()
-        })
-        .await
-        .expect("config");
-    let port = RuntimeIntegrationPort::new(storage.clone(), root.path().to_path_buf())
-        .with_steam_backend(Arc::new(FakeSteamBackend {
-            history: Vec::new(),
-            block_download: false,
-        }))
-        .with_steam_terminal_failures(1);
-    port.request("match_history_sync", Value::Null)
-        .await
-        .expect("sync history");
-    let history = port
-        .request("match_history", json!({ "page": 1, "page_size": 10 }))
-        .await
-        .expect("list history");
-    let record_id = history["items"][0]["id"]
-        .as_str()
-        .expect("record id")
-        .to_owned();
-    let started = port
-        .request("match_history_download", json!({ "match_id": record_id }))
-        .await
-        .expect("start download");
-    let job_id = Uuid::parse_str(started["id"].as_str().expect("job id")).expect("UUID");
-
-    let completed = tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            let job = storage
-                .get_match_download_job(job_id)
-                .await
-                .expect("job")
-                .expect("job");
-            if job.status.is_terminal() && !port.steam_downloads.lock().await.contains_key(&job_id)
-            {
-                break job;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("terminal retry converges");
-    assert_eq!(completed.status, MatchDownloadStatus::Completed);
-
-    let duplicate = port
-        .request("match_history_download", json!({ "match_id": record_id }))
-        .await
-        .expect("duplicate observes completed truth");
-    assert_eq!(duplicate["status"], "completed");
-}
-
-#[tokio::test]
-async fn panicking_download_backend_is_supervised_to_a_failed_terminal_record() {
-    let root = tempfile::tempdir().expect("temporary directory");
-    let storage = Storage::open_in_memory().await.expect("storage");
-    let seed_code = sharing_code(35_000_000_000_000_001, 36_000_000_000_000_001, 204);
-    storage
-        .put_config(AppConfig {
-            steam: steam_config(seed_code),
-            ..AppConfig::default()
-        })
-        .await
-        .expect("config");
-    let port = RuntimeIntegrationPort::new(storage.clone(), root.path().to_path_buf())
-        .with_steam_backend(Arc::new(PanickingSteamBackend));
-    port.request("match_history_sync", Value::Null)
-        .await
-        .expect("sync history");
-    let history = port
-        .request("match_history", json!({ "page": 1, "page_size": 10 }))
-        .await
-        .expect("list history");
-    let record_id = history["items"][0]["id"]
-        .as_str()
-        .expect("record id")
-        .to_owned();
-    let started = port
-        .request("match_history_download", json!({ "match_id": record_id }))
-        .await
-        .expect("start download");
-    let job_id = Uuid::parse_str(started["id"].as_str().expect("job id")).expect("UUID");
-
-    let failed = tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            let job = storage
-                .get_match_download_job(job_id)
-                .await
-                .expect("job")
-                .expect("job");
-            if job.status.is_terminal() && !port.steam_downloads.lock().await.contains_key(&job_id)
-            {
-                break job;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("panic supervisor terminalizes");
-    assert_eq!(failed.status, MatchDownloadStatus::Failed);
-    assert!(
-        failed
-            .error
-            .as_deref()
-            .is_some_and(|error| error.contains("stopped unexpectedly"))
-    );
-    let record = storage
-        .get_steam_match(record_id)
-        .await
-        .expect("Steam match")
-        .expect("Steam match");
-    assert_eq!(record.demo_status, MatchDemoStatus::Failed);
-    let cancelled = port
-        .request("match_history_download_cancel", json!({ "job_id": job_id }))
-        .await
-        .expect("terminal cancellation is idempotent");
-    assert_eq!(cancelled["status"], "failed");
 }

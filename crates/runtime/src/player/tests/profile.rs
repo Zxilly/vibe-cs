@@ -14,34 +14,15 @@ use vibe_cs_domain::{AppConfig, DomainError};
 use super::{FakeBackend, PLAYER_ID, RuntimePlayerPort, fixture, put_player_match};
 
 #[tokio::test]
-async fn exact_player_absence_is_not_not_found_until_projection_coverage_is_complete() {
+async fn missing_player_returns_not_found() {
     let temporary = TempDir::new().expect("temp dir");
-    let database_path = temporary.path().join("players.sqlite");
-    let storage = vibe_cs_storage::Storage::open(&database_path)
+    let storage = vibe_cs_storage::Storage::open_in_memory()
         .await
-        .expect("storage");
-    put_player_match(
-        &storage,
-        Utc::now() - Duration::days(1),
-        PLAYER_ID,
-        "Stale Player",
-        10,
-    )
-    .await;
-    rusqlite::Connection::open(&database_path)
-        .expect("tamper connection")
-        .execute(
-            "UPDATE player_match_projection_state \
-             SET analysis_updated_at = '2000-01-01T00:00:00Z'",
-            [],
-        )
-        .expect("tamper projection state");
+        .expect("empty storage");
     let port = RuntimePlayerPort::new(storage, temporary.path().join("avatar-cache"));
-    let missing = "76561198000000999";
-
     assert!(matches!(
         port.get(PLAYER_ID.to_owned()).await,
-        Err(DomainError::DependencyUnavailable(_))
+        Err(DomainError::NotFound(resource)) if resource == "player"
     ));
     assert!(matches!(
         port.matches(
@@ -52,38 +33,6 @@ async fn exact_player_absence_is_not_not_found_until_projection_coverage_is_comp
             },
         )
         .await,
-        Err(DomainError::DependencyUnavailable(_))
-    ));
-    assert!(matches!(
-        port.compare(PlayerComparisonQuery {
-            left: PLAYER_ID.to_owned(),
-            right: missing.to_owned(),
-        })
-        .await,
-        Err(DomainError::DependencyUnavailable(_))
-    ));
-
-    let complete_storage = vibe_cs_storage::Storage::open_in_memory()
-        .await
-        .expect("complete empty storage");
-    let complete_port = RuntimePlayerPort::new(
-        complete_storage,
-        temporary.path().join("complete-avatar-cache"),
-    );
-    assert!(matches!(
-        complete_port.get(PLAYER_ID.to_owned()).await,
-        Err(DomainError::NotFound(resource)) if resource == "player"
-    ));
-    assert!(matches!(
-        complete_port
-            .matches(
-                PLAYER_ID.to_owned(),
-                PlayerMatchQuery {
-                    page: 1,
-                    page_size: 20,
-                },
-            )
-            .await,
         Err(DomainError::NotFound(resource)) if resource == "player"
     ));
 }

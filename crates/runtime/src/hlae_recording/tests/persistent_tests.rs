@@ -13,7 +13,6 @@ use crate::{
 };
 
 use super::super::backend::HlaeRecordingBackend;
-use super::super::lease::{ManagedHlaeArtifactLeaseDocument, ManagedHlaeArtifactLeaseState};
 use super::super::runner::{HlaeRecordingSessionResult, HlaeSessionJobContract, HlaeSessionRunner};
 use super::support::{FakeLaunchEnvironment, FakeSessionRunner, fixture, ignored_progress};
 
@@ -237,21 +236,10 @@ async fn session_takes_share_one_demo_session_and_advance_only_after_database_ac
             )
             .await
             .expect("capture one take in the shared session");
-        let lease_path = directory
-            .path()
-            .join(format!("hlae-leases/{}.json", item.job_id));
-        let lease: ManagedHlaeArtifactLeaseDocument =
-            serde_json::from_slice(&std::fs::read(&lease_path).expect("published take lease"))
-                .expect("published take lease document");
-        assert_eq!(
-            lease.state,
-            ManagedHlaeArtifactLeaseState::PublishedAwaitingCommit
-        );
         backend
             .commit_recorded_clip(item.job_id, item.item_index, &clip)
             .await
             .expect("database acknowledgement advances the session");
-        assert!(!lease_path.exists(), "exact take lease retires after ack");
     }
     backend
         .finish_job(first.job_id)
@@ -365,13 +353,6 @@ async fn second_take_failure_aborts_shared_session_without_rolling_back_first_ta
     assert!(
         !directory.path().join("recordings/fallen-r21.mp4").exists(),
         "failed take2 is never published"
-    );
-    assert!(
-        !directory
-            .path()
-            .join(format!("hlae-leases/{}.json", first.job_id))
-            .exists(),
-        "failed take2 lease is retired after fail-closed cleanup"
     );
     let state = runner.state.lock().expect("persistent tracer state");
     assert!(

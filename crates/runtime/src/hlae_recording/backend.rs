@@ -26,7 +26,7 @@ use super::runner::{
     PersistentRuntimeHlaeSessionRunner, SystemHlaeEncoderCapabilityProbe,
     SystemHlaeLaunchEnvironment,
 };
-use super::{MANAGED_HLAE_JOB_DIRECTORY, MANAGED_HLAE_LEASE_DIRECTORY, RECORDED_CLIP_DIRECTORY};
+use super::{MANAGED_HLAE_JOB_DIRECTORY, RECORDED_CLIP_DIRECTORY};
 
 /// Public recording queue backend using app-managed HLAE and native Windows
 /// Media Foundation. It never probes or launches OBS or an external encoder.
@@ -85,15 +85,6 @@ impl HlaeRecordingBackend {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn with_cancellation_grace(
-        mut self,
-        cancellation_grace: std::time::Duration,
-    ) -> Self {
-        self.session_timeouts.cancellation_grace = cancellation_grace;
-        self
-    }
-
     pub(super) async fn ensure_managed_roots(&self) -> Result<ManagedRecordingRoots, DomainError> {
         if !self.data_dir.is_absolute() {
             return Err(DomainError::InvalidInput(
@@ -110,9 +101,8 @@ impl HlaeRecordingBackend {
             })?;
         canonical_plain_directory(&self.data_dir, "recording data directory")?;
         let jobs = self.data_dir.join(MANAGED_HLAE_JOB_DIRECTORY);
-        let leases = self.data_dir.join(MANAGED_HLAE_LEASE_DIRECTORY);
         let outputs = self.data_dir.join(RECORDED_CLIP_DIRECTORY);
-        for path in [&jobs, &leases, &outputs] {
+        for path in [&jobs, &outputs] {
             match tokio::fs::create_dir(path).await {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -131,7 +121,6 @@ impl HlaeRecordingBackend {
         roots: &ManagedRecordingRoots,
         expected: &Path,
     ) -> Result<(), DomainError> {
-        roots.revalidate()?;
         validate_expected_output_location(roots, expected)?;
         let metadata = match fs::symlink_metadata(expected) {
             Ok(metadata) => metadata,

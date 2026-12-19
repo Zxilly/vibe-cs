@@ -9,9 +9,11 @@ pub use analysis::{
     ReviewPort, ReviewScope, ReviewTone,
 };
 pub use assets::{
-    DemoWatchPort, DemoWatchRootStatus, DemoWatchStatus, DisabledDemoWatchPort,
-    DisabledIntegrationPort, DisabledSourceAssetPort, IntegrationPort, MapGeometryCacheSummary,
-    RadarImageData, RadarOverviewData, RadarTransformData, SourceAssetPort,
+    DemoPlaybackLaunch, DemoPlaybackLaunchRequest, DemoPlaybackStop, DemoWatchPort,
+    DemoWatchRootStatus, DemoWatchStatus, DisabledDemoWatchPort, DisabledIntegrationPort,
+    DisabledSourceAssetPort, IntegrationPort, LlmCapabilities, LlmProtocol, LlmTestResult,
+    MapGeometryCacheSummary, MatchHistorySyncResult, RadarImageData, RadarOverviewData,
+    RadarTransformData, SourceAssetPort,
 };
 pub use media::{
     CosmeticCatalogDto, CosmeticCatalogItemDto, CosmeticImageOutput, CosmeticPaintKitDto,

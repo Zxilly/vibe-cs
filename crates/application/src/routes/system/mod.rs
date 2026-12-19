@@ -7,16 +7,10 @@ mod tests_config;
 #[cfg(test)]
 mod tests_diagnostics;
 
-use std::{convert::Infallible, io, path::Path};
+use std::{io, path::Path};
 
-use axum::{
-    Json, Router,
-    extract::State,
-    response::sse::{Event, KeepAlive, Sse},
-    routing::{get, post},
-};
+use axum::{Json, Router, extract::State, routing::get};
 use chrono::Utc;
-use futures_util::stream;
 use serde::Serialize;
 use ts_rs::TS;
 use walkdir::WalkDir;
@@ -34,11 +28,9 @@ pub(crate) fn router() -> Router<AppState> {
             "/api/config",
             get(config::get_config).put(config::put_config),
         )
-        .route("/api/config/detect-paths", post(diagnostics::detect_paths))
         .route("/api/config/quick-check", get(diagnostics::quick_check))
         .route("/api/hlae/status", get(hlae::hlae_status))
         .route("/api/storage/status", get(storage_status))
-        .route("/api/status/setup", get(diagnostics::setup_status))
 }
 
 #[derive(Debug, Serialize, TS)]
@@ -143,26 +135,4 @@ async fn runtime_state(State(state): State<AppState>) -> Json<RuntimeStateRespon
         active_recording_job,
         runtime_session,
     })
-}
-
-pub(crate) async fn events(
-    State(state): State<AppState>,
-) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
-    let receiver = state.events.subscribe();
-    let stream = stream::unfold(receiver, |mut receiver| async move {
-        loop {
-            match receiver.recv().await {
-                Ok(change) => {
-                    let event = Event::default()
-                        .event("changed")
-                        .json_data(change)
-                        .unwrap_or_else(|_| Event::default().event("changed"));
-                    return Some((Ok(event), receiver));
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
-            }
-        }
-    });
-    Sse::new(stream).keep_alive(KeepAlive::default())
 }

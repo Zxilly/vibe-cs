@@ -18,16 +18,12 @@ use tower::ServiceExt;
 
 pub(crate) use types::{DesktopCall, DesktopCommandError, DesktopMethod};
 
-use validation::{
-    copy_request_header, decode_hex, internal_uri, media_uri, multipart_body,
-    validate_media_method, validate_upload_path,
-};
+use validation::{copy_request_header, internal_uri, media_uri, validate_media_method};
 
 const MAXIMUM_COMMAND_RESPONSE_BYTES: usize = 128 * 1024 * 1024;
 const MAXIMUM_BINARY_RESPONSE_BYTES: usize = 128 * 1024 * 1024;
 const MAXIMUM_MEDIA_RESPONSE_BYTES: usize = 256 * 1024 * 1024;
 const COMMAND_NAMESPACE: &str = "/api/";
-const UPLOAD_BOUNDARY: &str = "vibe-cs-tauri-upload";
 
 #[derive(Clone)]
 pub(crate) struct DesktopBridge {
@@ -132,45 +128,6 @@ impl DesktopBridge {
         Ok(bytes.into())
     }
 
-    async fn dispatch_upload(
-        &self,
-        path: &str,
-        file_name: &str,
-        project_id: Option<&str>,
-        bytes: Vec<u8>,
-    ) -> Result<Value, DesktopCommandError> {
-        validate_upload_path(path)?;
-        let uri = internal_uri(path)?;
-        let router = self.router();
-        let body = multipart_body(file_name, project_id, &bytes);
-        let response = router
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri(uri)
-                    .header(header::HOST, "tauri.localhost")
-                    .header(header::ORIGIN, "tauri://localhost")
-                    .header(
-                        header::CONTENT_TYPE,
-                        format!("multipart/form-data; boundary={UPLOAD_BOUNDARY}"),
-                    )
-                    .body(Body::from(body))
-                    .map_err(|error| DesktopCommandError::internal(error.to_string()))?,
-            )
-            .await
-            .map_err(|error| DesktopCommandError::internal(error.to_string()))?;
-        let status = response.status();
-        let bytes = to_bytes(response.into_body(), MAXIMUM_COMMAND_RESPONSE_BYTES)
-            .await
-            .map_err(|error| DesktopCommandError::internal(error.to_string()))?;
-        if status.is_success() {
-            return serde_json::from_slice(&bytes)
-                .map_err(|error| DesktopCommandError::internal(error.to_string()));
-        }
-        let problem = serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null);
-        Err(DesktopCommandError::from_problem(status.as_u16(), &problem))
-    }
-
     async fn try_dispatch_media(
         &self,
         request: Request<Vec<u8>>,
@@ -237,36 +194,4 @@ pub(crate) async fn desktop_binary(
         .dispatch_binary(&path)
         .await
         .map(tauri::ipc::Response::new)
-}
-
-#[tauri::command]
-pub(crate) async fn desktop_upload(
-    state: State<'_, DesktopBridge>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<Value, DesktopCommandError> {
-    let path = request
-        .headers()
-        .get("x-vibe-upload-path")
-        .and_then(|value| value.to_str().ok())
-        .ok_or_else(|| DesktopCommandError::invalid("missing upload path"))?;
-    let file_name = request
-        .headers()
-        .get("x-vibe-filename-hex")
-        .and_then(|value| value.to_str().ok())
-        .ok_or_else(|| DesktopCommandError::invalid("missing upload file name"))?;
-    let project_id = request
-        .headers()
-        .get("x-vibe-project-id")
-        .and_then(|value| value.to_str().ok());
-    let bytes = match request.body() {
-        tauri::ipc::InvokeBody::Raw(bytes) => bytes.clone(),
-        tauri::ipc::InvokeBody::Json(_) => {
-            return Err(DesktopCommandError::invalid(
-                "upload body must be raw bytes",
-            ));
-        }
-    };
-    state
-        .dispatch_upload(path, &decode_hex(file_name)?, project_id, bytes)
-        .await
 }

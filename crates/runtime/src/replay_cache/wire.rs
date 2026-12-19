@@ -2,10 +2,10 @@ use std::{
     ffi::OsStr,
     future::Future,
     io::{ErrorKind, Read as _, Write as _},
+    path::Path,
 };
 
 use bytes::Bytes;
-use cap_std::fs::Dir;
 use vibe_cs_application::{REPLAY_WIRE_HEADER, ReplayPayload, encode_replay_binary};
 use vibe_cs_domain::{DemoRecord, DomainError, MatchAnalysis, ReplayArtifact};
 
@@ -14,9 +14,7 @@ use super::{
     disk::{cache_io_error, prune},
     identity::CacheIdentity,
 };
-use crate::cache_directory::{
-    capability_file_matches_name, open_verified_plain_file, remove_verified_file, write_atomic,
-};
+use crate::cache_directory::{open_verified_plain_file, remove_verified_file, write_atomic};
 
 const MAXIMUM_WIRE_CACHE_BYTES: u64 = 128 * 1024 * 1024;
 
@@ -95,7 +93,7 @@ async fn encode(payload: ReplayPayload) -> Result<(Option<String>, Bytes), Domai
     .map_err(|error| DomainError::Internal(format!("replay encoder task failed: {error}")))?
 }
 
-fn read_cached_wire(directory: &Dir, name: &str) -> Result<Option<Bytes>, DomainError> {
+fn read_cached_wire(directory: &Path, name: &str) -> Result<Option<Bytes>, DomainError> {
     let (file, metadata) = match open_verified_plain_file(directory, name) {
         Ok(value) => value,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
@@ -103,7 +101,8 @@ fn read_cached_wire(directory: &Dir, name: &str) -> Result<Option<Bytes>, Domain
     };
     let len = metadata.len();
     if !(16..=MAXIMUM_WIRE_CACHE_BYTES).contains(&len) {
-        let _ = remove_verified_file(directory, name, &file);
+        drop(file);
+        let _ = remove_verified_file(directory, name);
         return Ok(None);
     }
     // Detect growth after metadata inspection without an unbounded read.
@@ -112,15 +111,9 @@ fn read_cached_wire(directory: &Dir, name: &str) -> Result<Option<Bytes>, Domain
         || bytes.len() as u64 != len
         || !bytes.starts_with(REPLAY_WIRE_HEADER)
     {
-        let _ = remove_verified_file(directory, name, &file);
+        drop(file);
+        let _ = remove_verified_file(directory, name);
         return Ok(None);
-    }
-    if !capability_file_matches_name(directory, name, &file)
-        .map_err(|error| cache_io_error("verify wire entry", &error))?
-    {
-        return Err(DomainError::Conflict(
-            "replay wire entry changed while it was read".to_owned(),
-        ));
     }
     Ok(Some(Bytes::from(bytes)))
 }

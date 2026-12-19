@@ -150,7 +150,6 @@ pub(super) async fn patch_demo(
         .patch_demo(id, patch)
         .await?
         .ok_or_else(|| ApiError::not_found("demo"))?;
-    state.events.publish("demo", "updated", Some(id));
     Ok(Json(demo.into()))
 }
 
@@ -178,7 +177,6 @@ pub(super) async fn update_demo_metadata(
         .update_demo_metadata(id, update)
         .await?
         .ok_or_else(|| ApiError::not_found("demo"))?;
-    state.events.publish("demo", "metadata_updated", Some(id));
     Ok(Json(metadata))
 }
 
@@ -187,11 +185,6 @@ pub(super) async fn update_demo_metadata_batch(
     ApiJson(update): ApiJson<DemoMetadataBatchUpdate>,
 ) -> ApiResult<Json<Vec<DemoMetadata>>> {
     let metadata = state.storage.update_demo_metadata_batch(update).await?;
-    for item in &metadata {
-        state
-            .events
-            .publish("demo", "metadata_updated", Some(item.demo_id));
-    }
     Ok(Json(metadata))
 }
 
@@ -206,7 +199,6 @@ pub(super) async fn create_review_tag(
     ApiJson(input): ApiJson<ReviewTagCreate>,
 ) -> ApiResult<(StatusCode, Json<ReviewTag>)> {
     let tag = state.storage.create_review_tag(input).await?;
-    state.events.publish("review_tag", "created", Some(tag.id));
     Ok((StatusCode::CREATED, Json(tag)))
 }
 
@@ -221,7 +213,6 @@ pub(super) async fn update_review_tag(
         .update_review_tag(id, input)
         .await?
         .ok_or_else(|| ApiError::not_found("review tag"))?;
-    state.events.publish("review_tag", "updated", Some(id));
     Ok(Json(tag))
 }
 
@@ -233,7 +224,6 @@ pub(super) async fn delete_review_tag(
     if !state.storage.delete_review_tag(id).await? {
         return Err(ApiError::not_found("review tag"));
     }
-    state.events.publish("review_tag", "deleted", Some(id));
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -261,9 +251,6 @@ pub(super) async fn update_round_review_metadata(
         .update_round_review_metadata(id, round, update)
         .await?
         .ok_or_else(|| ApiError::not_found("round"))?;
-    state
-        .events
-        .publish("round", "review_metadata_updated", Some(id));
     Ok(Json(metadata))
 }
 
@@ -275,6 +262,5 @@ pub(super) async fn delete_demo(
     if !state.storage.delete_demo(id).await? {
         return Err(ApiError::not_found("demo"));
     }
-    state.events.publish("demo", "deleted", Some(id));
     Ok(StatusCode::NO_CONTENT)
 }

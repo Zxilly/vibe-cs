@@ -5,7 +5,7 @@ mod story;
 use uuid::Uuid;
 use vibe_cs_domain::HlaeCameraStyle;
 
-use super::story::{StoryCameraIntent, StoryClipInput};
+use super::story::StoryClipInput;
 
 pub(super) fn story_input() -> StoryClipInput {
     StoryClipInput {
@@ -19,9 +19,9 @@ pub(super) fn story_input() -> StoryClipInput {
         post_roll_seconds: 2.0,
         duration_seconds: 12.0,
         source_in_seconds: 0.0,
+        victim_pov: false,
         camera_style: HlaeCameraStyle::Pov,
-        camera_intent: StoryCameraIntent::PlayerPov,
-        rationale: "keep the verified action".to_owned(),
+        camera_keys: Vec::new(),
         presentation: None,
     }
 }

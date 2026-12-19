@@ -1,32 +1,11 @@
-use serde::{Deserialize, Serialize};
-use ts_rs::TS;
-use vibe_cs_domain::DomainError;
+use serde::Deserialize;
+use vibe_cs_domain::{
+    DomainError,
+    players::{PlayerDirectorySort, PlayerDirectorySortDirection, PlayerHeatmapKind},
+};
 
 pub const MAXIMUM_PLAYER_MATCH_PAGE: u32 = 10_000;
 pub const MAXIMUM_PLAYER_MATCH_PAGE_SIZE: u32 = 100;
-
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum PlayerDirectorySort {
-    Player,
-    Team,
-    Matches,
-    Kd,
-    Kills,
-    Deaths,
-    Assists,
-    Headshots,
-    Adr,
-    Damage,
-    LastMatch,
-}
-
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum PlayerDirectorySortDirection {
-    Asc,
-    Desc,
-}
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -59,15 +38,6 @@ pub struct PlayerMapQuery {
     pub page_size: u32,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
-#[serde(rename_all = "snake_case")]
-#[ts(export)]
-pub enum PlayerHeatmapKind {
-    All,
-    Kills,
-    Deaths,
-}
-
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct PlayerHeatmapQuery {
@@ -83,17 +53,7 @@ impl PlayerMatchQuery {
     /// Returns [`DomainError::InvalidInput`] when either pagination field is outside its
     /// supported range.
     pub fn validate(&self) -> Result<(), DomainError> {
-        if self.page == 0 || self.page > MAXIMUM_PLAYER_MATCH_PAGE {
-            return Err(DomainError::InvalidInput(format!(
-                "page must be between 1 and {MAXIMUM_PLAYER_MATCH_PAGE}"
-            )));
-        }
-        if self.page_size == 0 || self.page_size > MAXIMUM_PLAYER_MATCH_PAGE_SIZE {
-            return Err(DomainError::InvalidInput(format!(
-                "page_size must be between 1 and {MAXIMUM_PLAYER_MATCH_PAGE_SIZE}"
-            )));
-        }
-        Ok(())
+        validate_player_page(self.page, self.page_size)
     }
 }
 

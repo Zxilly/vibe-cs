@@ -1,7 +1,6 @@
 use std::{path::Path, sync::Arc};
 
 use chrono::Utc;
-use serde_json::{Value, json};
 use uuid::Uuid;
 use vibe_cs_domain::{
     AppConfig, DomainError, JobFailureCode, MatchDownloadJob, MatchDownloadStatus, SteamMatchRecord,
@@ -13,7 +12,7 @@ use vibe_cs_integrations::{
 use vibe_cs_storage::{DemoCatalogIdentity, DemoContentIdentity, MatchDownloadClaim};
 
 use super::{
-    RuntimeIntegrationPort, integration_error, io_error, json_error, parse_request_uuid,
+    RuntimeIntegrationPort, integration_error, io_error,
     steam_import::{
         JobDownloadObserver, demo_content_identity, import_downloaded_demo_replacing,
         reusable_downloaded_demo,
@@ -28,41 +27,8 @@ impl RuntimeIntegrationPort {
     pub(super) async fn start_steam_download(
         &self,
         config: &AppConfig,
-        request: &Value,
-    ) -> Result<Value, DomainError> {
-        let runtime = self.clone();
-        let config = config.clone();
-        let request = request.clone();
-        let (response, receiver) = tokio::sync::oneshot::channel();
-        tokio::spawn(async move {
-            runtime
-                .start_steam_download_owned(&config, &request, response)
-                .await;
-        });
-        receiver.await.map_err(|_| {
-            DomainError::Internal(
-                "Steam download owner stopped before reporting its claim".to_owned(),
-            )
-        })?
-    }
-
-    async fn start_steam_download_owned(
-        &self,
-        config: &AppConfig,
-        request: &Value,
-        response: tokio::sync::oneshot::Sender<Result<Value, DomainError>>,
-    ) {
-        let result = self.start_steam_download_inner(config, request).await;
-        if response.send(result).is_err() {
-            tracing::debug!("Steam download requester left after detached owner started");
-        }
-    }
-
-    async fn start_steam_download_inner(
-        &self,
-        config: &AppConfig,
-        request: &Value,
-    ) -> Result<Value, DomainError> {
+        match_id: &str,
+    ) -> Result<MatchDownloadJob, DomainError> {
         let steam_id = config.steam.steam_id.as_str();
         if !is_steam_id(steam_id) {
             return Err(DomainError::DependencyUnavailable(
@@ -81,11 +47,10 @@ impl RuntimeIntegrationPort {
                     .to_owned(),
             ));
         }
-        let match_record_id = request
-            .get("match_id")
-            .and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| DomainError::InvalidInput("match_id is required".to_owned()))?;
+        let match_record_id = match_id.trim();
+        if match_record_id.is_empty() {
+            return Err(DomainError::InvalidInput("match_id is required".to_owned()));
+        }
         let record = self
             .storage
             .get_steam_match(match_record_id)
@@ -131,7 +96,7 @@ impl RuntimeIntegrationPort {
             let job = match completed {
                 MatchDownloadClaim::Claimed { job, .. } | MatchDownloadClaim::Existing(job) => job,
             };
-            return serde_json::to_value(job).map_err(|error| json_error(&error));
+            return Ok(job);
         }
 
         let claim = self
@@ -142,7 +107,7 @@ impl RuntimeIntegrationPort {
             .ok_or_else(|| DomainError::NotFound("Steam match".to_owned()))?;
         let (job, record, linked_demo) = match claim {
             MatchDownloadClaim::Existing(job) => {
-                return serde_json::to_value(job).map_err(|error| json_error(&error));
+                return Ok(job);
             }
             MatchDownloadClaim::Claimed {
                 job,
@@ -161,34 +126,12 @@ impl RuntimeIntegrationPort {
         let api_key = web_api_key.to_owned();
         tokio::spawn(async move {
             let job_id = job.id;
-            let panic_job = job.clone();
-            let worker_runtime = runtime.clone();
-            let worker = tokio::spawn(async move {
-                worker_runtime
-                    .run_steam_download(job, record, linked_demo, api_key, cancellation)
-                    .await;
-            });
-            if let Err(error) = worker.await {
-                let mut terminal = panic_job;
-                terminal.status = MatchDownloadStatus::Failed;
-                // The worker task itself died — a panic or a cancelled join, not
-                // a download that failed on its own terms. Retrying is the right
-                // offer, which `Interrupted` makes and `Unknown` would not.
-                terminal.error_code = Some(JobFailureCode::Interrupted);
-                terminal.error = Some(format!(
-                    "Steam download worker stopped unexpectedly: {error}"
-                ));
-                terminal.updated_at = Utc::now();
-                if let Err(reconcile_error) = runtime
-                    .persist_match_download_terminal(terminal, None)
-                    .await
-                {
-                    tracing::error!(%reconcile_error, %job_id, "unable to reconcile panicked Steam download");
-                }
-            }
+            runtime
+                .run_steam_download(job, record, linked_demo, api_key, cancellation)
+                .await;
             runtime.steam_downloads.lock().await.remove(&job_id);
         });
-        serde_json::to_value(response_job).map_err(|error| json_error(&error))
+        Ok(response_job)
     }
 
     async fn run_steam_download(
@@ -386,26 +329,12 @@ impl RuntimeIntegrationPort {
         Ok(())
     }
 
-    pub(super) async fn steam_download_status(
-        &self,
-        request: &Value,
-    ) -> Result<Value, DomainError> {
-        let id = parse_request_uuid(request, "job_id")?;
-        let job = self
-            .storage
-            .get_match_download_job(id)
-            .await
-            .map_err(|error| storage_error(&error))?
-            .ok_or_else(|| DomainError::NotFound("Steam download job".to_owned()))?;
-        serde_json::to_value(job).map_err(|error| json_error(&error))
-    }
-
     pub(super) async fn list_active_steam_downloads(
         &self,
         config: &AppConfig,
-    ) -> Result<Value, DomainError> {
+    ) -> Result<Vec<MatchDownloadJob>, DomainError> {
         if config.steam.steam_id.trim().is_empty() {
-            return Ok(json!([]));
+            return Ok(Vec::new());
         }
         let jobs = self
             .storage
@@ -423,14 +352,13 @@ impl RuntimeIntegrationPort {
                 account_jobs.push(job);
             }
         }
-        serde_json::to_value(account_jobs).map_err(|error| json_error(&error))
+        Ok(account_jobs)
     }
 
     pub(super) async fn cancel_steam_download(
         &self,
-        request: &Value,
-    ) -> Result<Value, DomainError> {
-        let id = parse_request_uuid(request, "job_id")?;
+        id: Uuid,
+    ) -> Result<MatchDownloadJob, DomainError> {
         let mut job = self
             .storage
             .request_match_download_cancel(id)
@@ -438,7 +366,7 @@ impl RuntimeIntegrationPort {
             .map_err(|error| storage_error(&error))?
             .ok_or_else(|| DomainError::NotFound("Steam download job".to_owned()))?;
         if job.status.is_terminal() {
-            return serde_json::to_value(job).map_err(|error| json_error(&error));
+            return Ok(job);
         }
         if let Some(cancellation) = self.steam_downloads.lock().await.get(&id) {
             cancellation.cancel();
@@ -450,6 +378,6 @@ impl RuntimeIntegrationPort {
                 .persist_match_download_terminal(job.clone(), None)
                 .await?;
         }
-        serde_json::to_value(job).map_err(|error| json_error(&error))
+        Ok(job)
     }
 }

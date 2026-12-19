@@ -2,7 +2,6 @@ use std::path::PathBuf;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use ts_rs::TS;
 use uuid::Uuid;
 use vibe_cs_cosmetics::{CosmeticInspectionReport, RewriteReport, RewriteRequest};
 use vibe_cs_domain::{
@@ -16,8 +15,7 @@ pub struct CosmeticRewriteOutput {
     pub report: RewriteReport,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CosmeticCatalogItemDto {
     pub item_definition_index: u16,
     pub internal_name: String,
@@ -27,8 +25,7 @@ pub struct CosmeticCatalogItemDto {
     pub paint_kit_ids: Vec<u32>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CosmeticPaintKitDto {
     pub id: u32,
     pub internal_name: String,
@@ -38,8 +35,7 @@ pub struct CosmeticPaintKitDto {
     pub compatible_item_definition_indices: Vec<u16>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CosmeticCatalogDto {
     pub items: Vec<CosmeticCatalogItemDto>,
     pub paint_kits: Vec<CosmeticPaintKitDto>,

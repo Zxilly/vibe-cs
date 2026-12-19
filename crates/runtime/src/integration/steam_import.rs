@@ -1,5 +1,5 @@
 use std::{
-    path::{Path, PathBuf},
+    path::Path,
     sync::Mutex as StdMutex,
     time::{Duration, Instant},
 };
@@ -22,81 +22,34 @@ impl RuntimeIntegrationPort {
         mut desired: MatchDownloadJob,
         mut expected_demo: Option<DemoContentIdentity>,
     ) -> Result<MatchDownloadJob, DomainError> {
-        const INITIAL_RETRY_DELAY: Duration = Duration::from_millis(100);
-        const MAX_RETRY_DELAY: Duration = Duration::from_secs(5);
-        let mut attempt = 0_u64;
-        let mut retry_delay = INITIAL_RETRY_DELAY;
-        loop {
-            attempt = attempt.saturating_add(1);
-            let current = match self.storage.get_match_download_job(desired.id).await {
-                Ok(Some(current)) => current,
-                Ok(None) => return Err(DomainError::NotFound("Steam download job".to_owned())),
-                Err(error) => {
-                    tracing::warn!(
-                        %error,
-                        job_id = %desired.id,
-                        attempt,
-                        retry_delay_ms = retry_delay.as_millis(),
-                        "unable to inspect Steam download before terminal reconciliation"
-                    );
-                    tokio::time::sleep(retry_delay).await;
-                    retry_delay = retry_delay.saturating_mul(2).min(MAX_RETRY_DELAY);
-                    continue;
-                }
-            };
-            if current.status.is_terminal() {
-                return Ok(current);
-            }
-            desired.downloaded_bytes = desired.downloaded_bytes.max(current.downloaded_bytes);
-            desired.total_bytes = desired.total_bytes.or(current.total_bytes);
-            desired.progress = desired.progress.max(current.progress);
-            if current.status == MatchDownloadStatus::Cancelling {
-                desired.status = MatchDownloadStatus::Cancelled;
-                desired.demo_id = None;
-                desired.error = None;
-                expected_demo = None;
-            }
-            desired.updated_at = Utc::now();
-            #[cfg(test)]
-            if self
-                .steam_terminal_failure_budget
-                .try_update(
-                    std::sync::atomic::Ordering::SeqCst,
-                    std::sync::atomic::Ordering::SeqCst,
-                    |remaining| remaining.checked_sub(1),
-                )
-                .is_ok()
-            {
-                tracing::warn!(
-                    job_id = %desired.id,
-                    attempt,
-                    retry_delay_ms = retry_delay.as_millis(),
-                    "retrying injected Steam terminal persistence failure"
-                );
-                tokio::time::sleep(retry_delay).await;
-                retry_delay = retry_delay.saturating_mul(2).min(MAX_RETRY_DELAY);
-                continue;
-            }
-            match self
-                .storage
-                .finalize_match_download(desired.clone(), expected_demo.clone())
-                .await
-            {
-                Ok(Some(job)) => return Ok(job),
-                Ok(None) => return Err(DomainError::NotFound("Steam download job".to_owned())),
-                Err(StorageError::Domain(error)) => return Err(error),
-                Err(error) => {
-                    tracing::warn!(
-                        %error,
-                        job_id = %desired.id,
-                        attempt,
-                        retry_delay_ms = retry_delay.as_millis(),
-                        "retrying Steam download terminal persistence"
-                    );
-                }
-            }
-            tokio::time::sleep(retry_delay).await;
-            retry_delay = retry_delay.saturating_mul(2).min(MAX_RETRY_DELAY);
+        let current = self
+            .storage
+            .get_match_download_job(desired.id)
+            .await
+            .map_err(|error| storage_error(&error))?
+            .ok_or_else(|| DomainError::NotFound("Steam download job".to_owned()))?;
+        if current.status.is_terminal() {
+            return Ok(current);
+        }
+        desired.downloaded_bytes = desired.downloaded_bytes.max(current.downloaded_bytes);
+        desired.total_bytes = desired.total_bytes.or(current.total_bytes);
+        desired.progress = desired.progress.max(current.progress);
+        if current.status == MatchDownloadStatus::Cancelling {
+            desired.status = MatchDownloadStatus::Cancelled;
+            desired.demo_id = None;
+            desired.error = None;
+            expected_demo = None;
+        }
+        desired.updated_at = Utc::now();
+        match self
+            .storage
+            .finalize_match_download(desired, expected_demo)
+            .await
+        {
+            Ok(Some(job)) => Ok(job),
+            Ok(None) => Err(DomainError::NotFound("Steam download job".to_owned())),
+            Err(StorageError::Domain(error)) => Err(error),
+            Err(error) => Err(storage_error(&error)),
         }
     }
 
@@ -333,24 +286,7 @@ pub(super) async fn import_downloaded_demo_replacing(
 }
 
 pub(super) async fn reusable_downloaded_demo(demo: &DemoRecord) -> bool {
-    if demo.status == DemoStatus::Missing {
-        return false;
-    }
-    let Some(expected_hash) = demo.content_sha256.clone() else {
-        return false;
-    };
-    let expected_size = demo.file_size;
-    let path = PathBuf::from(&demo.path);
-    tokio::task::spawn_blocking(move || {
-        validate_demo(
-            &path,
-            ValidationLimits::default(),
-            &ParseCancellation::default(),
-        )
-        .is_ok_and(|validated| validated.size == expected_size && validated.sha256 == expected_hash)
-    })
-    .await
-    .unwrap_or(false)
+    vibe_cs_application::demo_file_matches_catalog(demo).await
 }
 
 pub(super) fn demo_content_identity(demo: &DemoRecord) -> Result<DemoContentIdentity, DomainError> {

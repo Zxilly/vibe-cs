@@ -1,11 +1,8 @@
-use std::{
-    collections::HashMap,
-    sync::{Arc, Weak},
-};
+use std::{collections::HashMap, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::Mutex;
 use uuid::Uuid;
 use vibe_cs_agent::Cancellation;
 use vibe_cs_domain::{
@@ -18,8 +15,7 @@ use crate::bridge::DesktopBridge;
 pub(crate) struct AgentBridge {
     pub(super) storage: vibe_cs_storage::Storage,
     pub(super) dispatcher: DesktopBridge,
-    pub(super) chat_gate: Arc<Semaphore>,
-    session_locks: Arc<Mutex<HashMap<Uuid, Weak<Mutex<()>>>>>,
+    pub(super) turn_gate: Arc<Mutex<()>>,
     pub(super) cancellations: Arc<Mutex<HashMap<Uuid, Arc<Cancellation>>>>,
 }
 
@@ -28,23 +24,9 @@ impl AgentBridge {
         Self {
             storage,
             dispatcher,
-            chat_gate: Arc::new(Semaphore::new(2)),
-            session_locks: Arc::new(Mutex::new(HashMap::new())),
+            turn_gate: Arc::new(Mutex::new(())),
             cancellations: Arc::new(Mutex::new(HashMap::new())),
         }
-    }
-
-    pub(super) async fn session_lock(&self, session_id: Uuid) -> Arc<Mutex<()>> {
-        let mut locks = self.session_locks.lock().await;
-        if let Some(lock) = locks.get(&session_id).and_then(Weak::upgrade) {
-            return lock;
-        }
-        if locks.len() >= 256 {
-            locks.retain(|_, lock| lock.strong_count() > 0);
-        }
-        let lock = Arc::new(Mutex::new(()));
-        locks.insert(session_id, Arc::downgrade(&lock));
-        lock
     }
 }
 
@@ -74,7 +56,8 @@ pub(crate) struct AgentToolCallStarted {
 pub(crate) struct AgentChatInput {
     pub(super) request_id: Uuid,
     pub(super) session_id: Uuid,
-    pub(super) project_id: Uuid,
+    #[serde(deserialize_with = "deserialize_required_nullable")]
+    pub(super) project_id: Option<Uuid>,
     #[serde(deserialize_with = "deserialize_required_nullable")]
     pub(super) retry_of: Option<Uuid>,
     pub(super) workspace_context: AgentWorkspaceContext,
@@ -85,7 +68,8 @@ pub(crate) struct AgentChatInput {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[ts(export, rename = "DesktopAgentWorkspaceContext")]
 pub(crate) struct AgentWorkspaceContext {
-    pub(crate) project_id: Uuid,
+    #[serde(deserialize_with = "deserialize_required_nullable")]
+    pub(crate) project_id: Option<Uuid>,
     pub(crate) lens: AgentEditingLens,
     #[serde(deserialize_with = "deserialize_required_nullable")]
     pub(crate) selected_clip_id: Option<Uuid>,
@@ -99,6 +83,15 @@ pub(crate) struct AgentWorkspaceContext {
     pub(crate) range_in_seconds: Option<f64>,
     #[serde(deserialize_with = "deserialize_required_nullable")]
     pub(crate) range_out_seconds: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub(crate) current_route: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub(crate) active_demo_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub(crate) active_player_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, ts_rs::TS)]
@@ -156,8 +149,7 @@ pub(crate) struct AgentChatResult {
     pub(super) turn: AgentSessionEntry,
 }
 
-#[derive(Debug, Serialize, ts_rs::TS)]
-#[ts(export, rename = "DesktopAgentCommandError")]
+#[derive(Debug, Serialize)]
 pub(crate) struct AgentCommandError {
     status: u16,
     code: String,

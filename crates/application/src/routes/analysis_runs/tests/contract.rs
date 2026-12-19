@@ -9,7 +9,7 @@ use axum::{
 use tower::ServiceExt as _;
 use uuid::Uuid;
 use vibe_cs_domain::{
-    AnalysisRun, AnalysisRunDetail, AnalysisRunStage, AnalysisRunStatus, DemoStatus, MatchAnalysis,
+    AnalysisRun, AnalysisRunDetail, AnalysisRunStage, AnalysisRunStatus, DemoStatus,
 };
 
 use crate::AppState;
@@ -95,7 +95,7 @@ async fn accepted_request_does_not_own_or_cancel_the_background_analysis() {
     let detail = wait_for_terminal(&storage, runs[0].id).await;
     assert_eq!(detail.run.status, AnalysisRunStatus::Completed);
     assert!(detail.result_available);
-    assert_eq!(analysis.validations.load(Ordering::SeqCst), 2);
+    assert_eq!(analysis.validations.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
@@ -170,20 +170,7 @@ async fn dispatcher_exposes_only_the_current_analysis_run_http_contract() {
         serde_json::from_slice(&to_bytes(detail.into_body(), 64 * 1024).await.unwrap()).unwrap();
     assert_eq!(detail.run.id, accepted.id);
 
-    let unavailable_result = dispatcher
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri(format!("/api/analysis-runs/{}/result", accepted.id))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(unavailable_result.status(), StatusCode::NOT_FOUND);
-
     let invalid = dispatcher
-        .clone()
         .oneshot(
             Request::builder()
                 .uri("/api/analysis-runs/not-a-uuid")
@@ -194,37 +181,9 @@ async fn dispatcher_exposes_only_the_current_analysis_run_http_contract() {
         .unwrap();
     assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
 
-    let retired = dispatcher
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri(format!("/api/demos/{demo_id}/analysis"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(retired.status(), StatusCode::METHOD_NOT_ALLOWED);
-
     analysis.release.notify_one();
     let terminal = wait_for_terminal(&storage, accepted.id).await;
     assert_eq!(terminal.run.status, AnalysisRunStatus::Completed);
-
-    let result = crate::build_dispatcher(
-        AppState::new(storage, directory.path().join("result-data")).with_analysis(analysis),
-    )
-    .oneshot(
-        Request::builder()
-            .uri(format!("/api/analysis-runs/{}/result", accepted.id))
-            .body(Body::empty())
-            .unwrap(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(result.status(), StatusCode::OK);
-    let result: MatchAnalysis =
-        serde_json::from_slice(&to_bytes(result.into_body(), 64 * 1024).await.unwrap()).unwrap();
-    assert_eq!(result.demo_id, demo_id);
 }
 
 #[tokio::test]

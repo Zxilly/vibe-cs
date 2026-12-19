@@ -107,26 +107,29 @@ impl ToolState {
                     .read_workspace(&input)
                     .await
                     .map_err(ToolExecutionError::other)?,
+                ToolKind::ManageDemos => self
+                    .tool_host
+                    .manage_demos(input.clone())
+                    .await
+                    .map_err(ToolExecutionError::other)?,
                 ToolKind::ReadDemoEvidence => self
                     .tool_host
                     .read_demo_evidence(&input)
                     .await
                     .map_err(ToolExecutionError::other)?,
-                ToolKind::ReadCinematicContext => {
-                    let ids = string_array(&input, "highlightIds", 64)?;
-                    self.tool_host
-                        .read_cinematic_context(&ids)
-                        .await
-                        .map_err(ToolExecutionError::other)?
-                }
-                ToolKind::ReadProjectDelivery => self
+                ToolKind::ManagePlayersAndReviews => self
                     .tool_host
-                    .read_project_delivery(&input)
+                    .manage_players_and_reviews(input.clone())
                     .await
                     .map_err(ToolExecutionError::other)?,
-                ToolKind::ApplyProjectPatch => self
+                ToolKind::ManageProjects => self
                     .tool_host
-                    .apply_project_patch(input.clone())
+                    .manage_projects(input.clone())
+                    .await
+                    .map_err(ToolExecutionError::other)?,
+                ToolKind::ManageMedia => self
+                    .tool_host
+                    .manage_media(input.clone())
                     .await
                     .map_err(ToolExecutionError::other)?,
                 ToolKind::ReplaceStoryTimeline => self
@@ -134,8 +137,17 @@ impl ToolState {
                     .replace_story_timeline(input.clone())
                     .await
                     .map_err(ToolExecutionError::other)?,
-                ToolKind::RequestRecording => confirmation_request("recording", &input)?,
-                ToolKind::RequestExport => confirmation_request("export", &input)?,
+                ToolKind::EditProject => self
+                    .tool_host
+                    .edit_project(input.clone())
+                    .await
+                    .map_err(ToolExecutionError::other)?,
+                ToolKind::ControlWorkspaceUi => self
+                    .tool_host
+                    .control_workspace_ui(input.clone())
+                    .await
+                    .map_err(ToolExecutionError::other)?,
+                ToolKind::RequestConfirmation => build_confirmation_request(&input)?,
             };
             Ok::<_, ToolExecutionError>(output)
         }
@@ -180,13 +192,15 @@ impl ToolState {
 #[derive(Debug, Clone, Copy)]
 enum ToolKind {
     ReadWorkspace,
+    ManageDemos,
     ReadDemoEvidence,
-    ReadCinematicContext,
-    ReadProjectDelivery,
-    ApplyProjectPatch,
+    ManagePlayersAndReviews,
+    ManageProjects,
+    ManageMedia,
     ReplaceStoryTimeline,
-    RequestRecording,
-    RequestExport,
+    EditProject,
+    ControlWorkspaceUi,
+    RequestConfirmation,
 }
 
 #[derive(Debug)]
@@ -220,48 +234,43 @@ pub(crate) fn create_tools(state: &ToolState) -> Vec<DynamicTool> {
         .collect()
 }
 
-fn confirmation_request(kind: &str, input: &Value) -> Result<Value, ToolExecutionError> {
-    let project_id = input
-        .get("projectId")
+fn build_confirmation_request(input: &Value) -> Result<Value, ToolExecutionError> {
+    let action = input
+        .get("action")
         .and_then(Value::as_str)
-        .ok_or_else(|| ToolExecutionError::invalid_args("projectId is required"))?;
-    let revision = input
-        .get("baseRevision")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| ToolExecutionError::invalid_args("baseRevision is required"))?;
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| ToolExecutionError::invalid_args("action is required"))?;
+    let summary = input
+        .get("summary")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| ToolExecutionError::invalid_args("summary is required"))?;
+    if matches!(action, "recording" | "export") {
+        let project_id = input
+            .get("projectId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ToolExecutionError::invalid_args("projectId is required"))?;
+        let revision = input
+            .get("baseRevision")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| ToolExecutionError::invalid_args("baseRevision is required"))?;
+        return Ok(json!({
+            "status":"requires_human_confirmation",
+            "action":action,
+            "summary":summary,
+            "projectId":project_id,
+            "baseRevision":revision,
+            "request":input,
+        }));
+    }
     Ok(json!({
         "status":"requires_human_confirmation",
-        "action":kind,
-        "projectId":project_id,
-        "baseRevision":revision,
+        "action":action,
+        "summary":summary,
+        "projectId":input.get("projectId").cloned().unwrap_or(Value::Null),
+        "baseRevision":input.get("baseRevision").cloned().unwrap_or(Value::Null),
         "request":input,
     }))
-}
-
-fn string_array(
-    input: &Value,
-    key: &str,
-    maximum: usize,
-) -> Result<Vec<String>, ToolExecutionError> {
-    let values = input
-        .get(key)
-        .and_then(Value::as_array)
-        .ok_or_else(|| ToolExecutionError::invalid_args(format!("{key} must be an array")))?;
-    if values.is_empty() || values.len() > maximum {
-        return Err(ToolExecutionError::invalid_args(format!(
-            "{key} must contain 1 to {maximum} values"
-        )));
-    }
-    values
-        .iter()
-        .map(|value| {
-            value
-                .as_str()
-                .filter(|value| !value.is_empty() && value.len() <= 200)
-                .map(ToOwned::to_owned)
-                .ok_or_else(|| ToolExecutionError::invalid_args(format!("invalid {key} value")))
-        })
-        .collect()
 }
 
 fn bounded_output(output: &Value) -> Value {

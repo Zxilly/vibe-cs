@@ -34,34 +34,13 @@ pub(super) struct ActivityQuery {
     #[ts(optional)]
     pub(super) search: Option<String>,
     #[ts(optional)]
-    pub(super) kind: Option<ActivityKindFilter>,
+    pub(super) kind: Option<ActivityKind>,
     #[ts(optional)]
     pub(super) state: Option<ActivityStateFilter>,
     #[ts(optional)]
     pub(super) page: Option<u32>,
     #[ts(optional)]
     pub(super) page_size: Option<u32>,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
-#[ts(export)]
-pub(super) enum ActivityKindFilter {
-    Recording,
-    Export,
-    Download,
-    Analysis,
-}
-
-impl ActivityKindFilter {
-    pub(super) const fn stored(self) -> StoredActivityKind {
-        match self {
-            Self::Recording => StoredActivityKind::Recording,
-            Self::Export => StoredActivityKind::Export,
-            Self::Download => StoredActivityKind::Download,
-            Self::Analysis => StoredActivityKind::Analysis,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, TS)]
@@ -85,24 +64,8 @@ impl ActivityStateFilter {
     }
 }
 
-/* ── response discriminators ──────────────────────────────────────────────────
- *
- * These four were `&'static str` written by `match` arms, so the generated
- * bindings said `string` and the web app kept its own union beside them with a
- * note that the server did not guarantee it. That note was accurate: adding an
- * arm here could not fail any check, and the client would have compared against
- * a set that no longer matched.
- *
- * The query side (`ActivityKindFilter`, `ActivityStateFilter`) was already
- * enums, which is the shape this brings the response side up to.
- */
-
 /// Which pipeline produced the row.
-///
-/// The same four values as `ActivityKindFilter`, kept separate because that one
-/// is the query and this is the answer: a filter may gain "all" without the
-/// response gaining a kind.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
 pub(super) enum ActivityKind {
@@ -110,6 +73,17 @@ pub(super) enum ActivityKind {
     Export,
     Download,
     Analysis,
+}
+
+impl ActivityKind {
+    pub(super) const fn stored(self) -> StoredActivityKind {
+        match self {
+            Self::Recording => StoredActivityKind::Recording,
+            Self::Export => StoredActivityKind::Export,
+            Self::Download => StoredActivityKind::Download,
+            Self::Analysis => StoredActivityKind::Analysis,
+        }
+    }
 }
 
 /// The row's state, flattened from the three pipelines' own status enums.
@@ -178,17 +152,14 @@ impl ClearableActivityState {
     }
 }
 
-#[derive(Debug, Default, Deserialize, TS)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[ts(export)]
 pub(super) struct ClearActivitiesRequest {
     #[serde(default)]
-    #[ts(optional)]
     pub(super) state: Option<ClearableActivityState>,
 }
 
-#[derive(Debug, Serialize, TS)]
-#[ts(export)]
+#[derive(Debug, Serialize)]
 pub(super) struct ClearActivitiesResponse {
     pub(super) cleared: u64,
 }

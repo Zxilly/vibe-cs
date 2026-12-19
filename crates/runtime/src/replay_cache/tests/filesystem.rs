@@ -68,31 +68,6 @@ async fn clear_rejects_invalid_managed_entries_without_recursive_deletion() {
     );
 }
 
-#[tokio::test]
-async fn an_ambient_ancestor_swap_is_rejected_before_cache_access() {
-    let temporary = TempDir::new().expect("temp dir");
-    let data = temporary.path().join("data");
-    let root = data.join("replay-cache");
-    let cache = ReplayCache::new(root.clone());
-    let displaced = temporary.path().join("bound-data");
-    if fs::rename(&data, &displaced).is_err() {
-        // Some Windows filesystem policies deny renaming an open directory.
-        // That denial itself prevents the tested ancestor/root swap.
-        return;
-    }
-    fs::create_dir_all(&root).expect("replacement root");
-    let sentinel = root.join("sentinel.txt");
-    fs::write(&sentinel, b"replacement").expect("replacement sentinel");
-
-    let error = cache.status().await.expect_err("identity swap must fail");
-
-    assert!(error.to_string().contains("identity changed"));
-    assert_eq!(
-        fs::read(sentinel).expect("sentinel remains"),
-        b"replacement"
-    );
-}
-
 #[cfg(unix)]
 #[tokio::test]
 async fn clear_does_not_follow_a_managed_symlink_to_an_external_sentinel() {

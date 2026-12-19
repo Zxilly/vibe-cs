@@ -4,70 +4,12 @@ use axum::{Json, extract::State};
 use chrono::Utc;
 use serde::Serialize;
 use ts_rs::TS;
-use vibe_cs_domain::{AppConfig, DependencyStatus, HlaeStatus, SetupStatus};
+use vibe_cs_domain::HlaeStatus;
 use vibe_cs_integrations::discover_paths;
 
 use crate::{ApiError, ApiResult, AppState};
 
 use super::current_hlae_status;
-
-#[derive(Debug, Serialize, TS)]
-#[allow(
-    clippy::struct_field_names,
-    reason = "the stable wire contract names each independently detected value with a _path suffix"
-)]
-#[ts(export)]
-pub(super) struct DetectedPathsResponse {
-    cs2_path: Option<String>,
-    steam_path: Option<String>,
-}
-
-pub(super) async fn detect_paths(
-    State(state): State<AppState>,
-) -> ApiResult<Json<DetectedPathsResponse>> {
-    let config = state.storage.get_config().await?.unwrap_or_default();
-    let discovery_config = config.clone();
-    let paths = tokio::task::spawn_blocking(move || discover_paths(&discovery_config))
-        .await
-        .map_err(|error| {
-            crate::ApiError::new(
-                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                "path_discovery_failed",
-                format!("dependency discovery task failed: {error}"),
-            )
-        })?;
-    Ok(Json(DetectedPathsResponse {
-        cs2_path: lossy_path(paths.cs2.as_deref()),
-        steam_path: lossy_path(paths.steam.as_deref()),
-    }))
-}
-
-fn lossy_path(path: Option<&Path>) -> Option<String> {
-    path.map(|path| dunce::simplified(path).to_string_lossy().into_owned())
-}
-
-pub(super) async fn setup_status(State(state): State<AppState>) -> ApiResult<Json<SetupStatus>> {
-    let config = state.storage.get_config().await?.unwrap_or_default();
-    let discovery_config = config.clone();
-    let paths = tokio::task::spawn_blocking(move || discover_paths(&discovery_config))
-        .await
-        .map_err(|error| {
-            ApiError::new(
-                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                "path_discovery_failed",
-                format!("dependency discovery task failed: {error}"),
-            )
-        })?;
-    let dependencies = dependency_statuses(&config, &paths);
-    let ready = dependencies
-        .iter()
-        .filter(|dependency| dependency.name != "llm")
-        .all(|dependency| dependency.available);
-    Ok(Json(SetupStatus {
-        ready,
-        dependencies,
-    }))
-}
 
 #[derive(Debug, Serialize, TS)]
 #[ts(export)]
@@ -212,34 +154,5 @@ fn check_discovered_path(
             |path| dunce::simplified(path).to_string_lossy().into_owned(),
         ),
         action_path,
-    }
-}
-
-fn dependency_statuses(
-    config: &AppConfig,
-    paths: &vibe_cs_integrations::DiscoveredPaths,
-) -> Vec<DependencyStatus> {
-    vec![
-        dependency("game", paths.cs2.as_deref()),
-        DependencyStatus {
-            name: "llm".to_owned(),
-            available: !config.llm.provider.is_empty()
-                && !config.llm.model.is_empty()
-                && !config.llm.api_key.is_empty(),
-            version: None,
-            path: None,
-            message: Some("Credentials are never included in status responses".to_owned()),
-        },
-    ]
-}
-
-fn dependency(name: &str, path: Option<&Path>) -> DependencyStatus {
-    let available = path.is_some_and(Path::is_file);
-    DependencyStatus {
-        name: name.to_owned(),
-        available,
-        version: None,
-        path: path.map(|path| dunce::simplified(path).to_string_lossy().into_owned()),
-        message: (!available).then(|| format!("{name} executable was not found")),
     }
 }

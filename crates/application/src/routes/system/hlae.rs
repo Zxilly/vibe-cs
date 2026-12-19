@@ -5,7 +5,7 @@ use serde::Serialize;
 use ts_rs::TS;
 use vibe_cs_domain::{AppConfig, HlaeStatus, ManagedHlaeReleaseStatus};
 use vibe_cs_hlae::{
-    HlaeBundleLaunchInputs, LaunchResolution, ManagedHlaeRelease, build_hlae_launch_profile,
+    HlaeLaunchInputs, LaunchResolution, ManagedHlaeRelease, build_hlae_launch_profile,
     verify_managed_hlae_installation,
 };
 use vibe_cs_integrations::discover_paths;
@@ -99,10 +99,7 @@ pub(super) fn apply_discovered_game_paths(
     config
 }
 
-fn resolve_hlae_launch_inputs(
-    config: &AppConfig,
-    managed_root: &Path,
-) -> Option<HlaeBundleLaunchInputs> {
+fn resolve_hlae_launch_inputs(config: &AppConfig, managed_root: &Path) -> Option<HlaeLaunchInputs> {
     let installation = verify_managed_hlae_installation(managed_root).ok()?;
     let game_executable = PathBuf::from(&config.cs2_path);
     let steam_executable = discover_paths(config).steam?;
@@ -114,7 +111,7 @@ fn resolve_hlae_launch_inputs(
     {
         return None;
     }
-    Some(HlaeBundleLaunchInputs {
+    Some(HlaeLaunchInputs {
         installation,
         game_executable,
         steam_executable,

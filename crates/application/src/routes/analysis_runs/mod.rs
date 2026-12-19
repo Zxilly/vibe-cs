@@ -9,7 +9,7 @@ use axum::{
 use uuid::Uuid;
 use vibe_cs_domain::{AnalysisRunDetail, AnalysisRunStatus};
 
-use crate::{ApiError, ApiResult, AppState, analysis_tasks::AnalysisTaskError};
+use crate::{ApiError, ApiResult, AppState};
 
 mod runner;
 
@@ -28,10 +28,6 @@ pub(crate) fn router() -> Router<AppState> {
         .route("/api/analysis-runs/{id}", get(get_analysis_run))
         .route("/api/analysis-runs/{id}/cancel", post(cancel_analysis_run))
         .route(
-            "/api/analysis-runs/{id}/result",
-            get(get_analysis_run_result),
-        )
-        .route(
             "/api/analysis-runs/{id}/replay/rounds/{round}/replay.bin",
             get(get_analysis_run_round_replay),
         )
@@ -48,7 +44,7 @@ async fn cancel_analysis_run(
         .await?
         .ok_or_else(|| ApiError::not_found("analysis run"))?;
     if detail.run.status == AnalysisRunStatus::Cancelled {
-        return Ok(Json(detail));
+        return Ok(Json(sanitize_analysis_run_detail(detail)));
     }
     if detail.run.status.is_terminal() {
         return Err(ApiError::new(
@@ -57,41 +53,41 @@ async fn cancel_analysis_run(
             "The analysis run is already terminal",
         ));
     }
-    let waiter = state
-        .analysis_tasks
-        .request_cancel(run_id)
-        .map_err(|error| {
-            let (code, message) = match error {
-                AnalysisTaskError::CommitInProgress => (
-                    "analysis_commit_in_progress",
-                    "The analysis result is already being committed",
-                ),
-                _ => (
-                    "analysis_owner_unavailable",
-                    "The active analysis run has no live owner",
-                ),
-            };
-            ApiError::new(StatusCode::CONFLICT, code, message)
-        })?;
-    waiter.wait().await.map_err(|error| match error {
-        AnalysisTaskError::CancellationCleanupFailed => ApiError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "analysis_cancellation_cleanup_failed",
-            "The analysis worker stopped with unresolved cleanup debt",
-        ),
-        _ => ApiError::new(
+    let mut settled = state.analysis_tasks.cancel(run_id).ok_or_else(|| {
+        ApiError::new(
             StatusCode::CONFLICT,
             "analysis_owner_unavailable",
-            "The analysis owner stopped before cancellation completed",
-        ),
+            "The active analysis run has no live owner",
+        )
     })?;
-    state
+    let _ = settled.wait_for(|done| *done).await;
+    let detail = state
         .storage
         .get_analysis_run(run_id)
         .await?
         .map(sanitize_analysis_run_detail)
-        .map(Json)
-        .ok_or_else(|| ApiError::not_found("analysis run"))
+        .ok_or_else(|| ApiError::not_found("analysis run"))?;
+    match detail.run.status {
+        AnalysisRunStatus::Cancelled => Ok(Json(detail)),
+        AnalysisRunStatus::Failed
+            if detail
+                .run
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("cancellation cleanup failed")) =>
+        {
+            Err(ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "analysis_cancellation_cleanup_failed",
+                "The analysis worker stopped with unresolved cleanup debt",
+            ))
+        }
+        _ => Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "analysis_run_not_cancellable",
+            "The analysis run reached another terminal state before cancellation completed",
+        )),
+    }
 }
 
 fn sanitize_analysis_run_detail(mut detail: AnalysisRunDetail) -> AnalysisRunDetail {
@@ -132,19 +128,6 @@ async fn get_active_analysis_run(
         .map(sanitize_analysis_run_detail)
         .map(Json)
         .ok_or_else(|| ApiError::not_found("active analysis run"))
-}
-
-async fn get_analysis_run_result(
-    State(state): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-) -> ApiResult<Json<vibe_cs_domain::MatchAnalysis>> {
-    let run_id = parse_id(&id, "analysis run id")?;
-    state
-        .storage
-        .get_analysis_for_run(run_id)
-        .await?
-        .map(Json)
-        .ok_or_else(|| ApiError::not_found("analysis run result"))
 }
 
 async fn get_analysis_run_round_replay(

@@ -24,7 +24,6 @@ pub(super) async fn generate_asset_proxy(
     Path(id): Path<String>,
 ) -> ApiResult<Json<MediaAsset>> {
     let id = parse_id(&id)?;
-    recover_expired_proxy_leases(&state).await?;
     let existing = state
         .storage
         .get_asset(id)
@@ -44,11 +43,9 @@ pub(super) async fn generate_asset_proxy(
             )
         })?;
     let started_at = Utc::now();
-    let lease_id = Uuid::new_v4();
-    let expires_at = started_at + chrono::Duration::hours(6);
     let mut asset = match state
         .storage
-        .begin_media_proxy_generation(id, lease_id, started_at, expires_at)
+        .begin_media_proxy_generation(id, started_at)
         .await?
     {
         MediaAssetUpdate::Updated(asset) => *asset,
@@ -74,13 +71,12 @@ pub(super) async fn generate_asset_proxy(
         persist_proxy_failure(
             &state,
             asset,
-            lease_id,
             format!("cannot create proxy directory: {error}"),
         )
         .await;
         return Err(error.into());
     }
-    let output = proxy_dir.join(format!("{id}-{lease_id}.mp4"));
+    let output = proxy_dir.join(format!("{id}-{}.mp4", Uuid::new_v4()));
     let request = crate::MediaProxyRequest {
         duration_seconds,
         width: 1280,
@@ -94,7 +90,7 @@ pub(super) async fn generate_asset_proxy(
         .generate_proxy(PathBuf::from(&asset.path), output.clone(), request)
         .await
     {
-        persist_proxy_failure(&state, asset, lease_id, error.to_string()).await;
+        persist_proxy_failure(&state, asset, error.to_string()).await;
         let _ = tokio::fs::remove_file(&output).await;
         return Err(error.into());
     }
@@ -104,7 +100,6 @@ pub(super) async fn generate_asset_proxy(
         persist_proxy_failure(
             &state,
             asset,
-            lease_id,
             "proxy adapter did not publish a non-empty file".to_owned(),
         )
         .await;
@@ -120,11 +115,7 @@ pub(super) async fn generate_asset_proxy(
     asset.proxy_status = MediaProxyStatus::Ready {
         generated_at: Utc::now(),
     };
-    let asset = match state
-        .storage
-        .finish_media_proxy_generation(asset, lease_id)
-        .await?
-    {
+    let asset = match state.storage.finish_media_proxy_generation(asset).await? {
         MediaAssetUpdate::Updated(asset) => *asset,
         MediaAssetUpdate::NotFound => {
             let _ = tokio::fs::remove_file(&output).await;
@@ -139,47 +130,16 @@ pub(super) async fn generate_asset_proxy(
             ));
         }
     };
-    state
-        .events
-        .publish("media_asset", "proxy_ready", Some(asset.id));
     remove_managed_proxy(&state, previous_proxy.as_deref()).await;
     Ok(Json(asset))
 }
 
-async fn persist_proxy_failure(
-    state: &AppState,
-    mut asset: MediaAsset,
-    lease_id: Uuid,
-    message: String,
-) {
+async fn persist_proxy_failure(state: &AppState, mut asset: MediaAsset, message: String) {
     asset.proxy_status = MediaProxyStatus::Failed {
         message: message.chars().take(500).collect(),
         failed_at: Utc::now(),
     };
-    if matches!(
-        state
-            .storage
-            .finish_media_proxy_generation(asset.clone(), lease_id)
-            .await,
-        Ok(MediaAssetUpdate::Updated(_))
-    ) {
-        state
-            .events
-            .publish("media_asset", "proxy_failed", Some(asset.id));
-    }
-}
-
-async fn recover_expired_proxy_leases(state: &AppState) -> ApiResult<usize> {
-    let recovered = state
-        .storage
-        .recover_expired_media_proxy_generations(Utc::now())
-        .await?;
-    for asset in &recovered {
-        state
-            .events
-            .publish("media_asset", "proxy_expired", Some(asset.id));
-    }
-    Ok(recovered.len())
+    let _ = state.storage.finish_media_proxy_generation(asset).await;
 }
 
 pub(super) async fn remove_managed_proxy(state: &AppState, path: Option<&str>) {
@@ -210,7 +170,6 @@ pub(super) struct ProxyCleanupResponse {
 pub(super) async fn cleanup_asset_proxies(
     State(state): State<AppState>,
 ) -> ApiResult<Json<ProxyCleanupResponse>> {
-    let _ = recover_expired_proxy_leases(&state).await?;
     let plan = state.storage.prepare_media_proxy_cleanup().await?;
     let proxy_root = state.data_dir().join("proxies");
     let mut generating = plan
@@ -307,6 +266,5 @@ pub(super) async fn cleanup_asset_proxies(
             }
         }
     }
-    state.events.publish("media_proxy", "cleaned", None);
     Ok(Json(response))
 }

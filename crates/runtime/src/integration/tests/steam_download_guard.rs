@@ -1,17 +1,15 @@
 use std::{path::PathBuf, sync::Arc};
 
 use chrono::{DateTime, Utc};
-use serde_json::json;
-use uuid::Uuid;
 use vibe_cs_application::IntegrationPort;
 use vibe_cs_demo::{ParseCancellation, ValidationLimits, validate_demo};
 use vibe_cs_domain::{
-    AppConfig, DomainError, MatchDemoStatus, MatchHistoryResult, SteamMatchRecord,
+    AppConfig, DomainError, MatchDemoStatus, MatchDownloadStatus, MatchHistoryQuery,
+    MatchHistoryResult, SteamMatchRecord,
 };
 use vibe_cs_storage::Storage;
 
-use super::{FakeSteamBackend, cataloged_demo, sharing_code, steam_config};
-use crate::integration::RuntimeIntegrationPort;
+use super::{FakeSteamBackend, cataloged_demo, sharing_code, steam_config, test_port};
 
 #[tokio::test]
 async fn already_downloaded_match_backfills_its_trusted_date_before_returning_completed() {
@@ -60,15 +58,15 @@ async fn already_downloaded_match_backfills_its_trusted_date_before_returning_co
         .put_steam_match(record.clone())
         .await
         .expect("Steam match");
-    let port = RuntimeIntegrationPort::new(storage.clone(), PathBuf::from("unused"));
+    let port = test_port(storage.clone(), PathBuf::from("unused"));
 
     let completed = port
-        .request("match_history_download", json!({ "match_id": record.id }))
+        .start_match_download(record.id.clone())
         .await
         .expect("completed download");
 
-    assert_eq!(completed["status"], "completed");
-    assert_eq!(completed["demo_id"], demo.id.to_string());
+    assert_eq!(completed.status, MatchDownloadStatus::Completed);
+    assert_eq!(completed.demo_id, Some(demo.id));
     assert_eq!(
         storage
             .get_demo(demo.id)
@@ -137,10 +135,10 @@ async fn already_downloaded_match_rejects_a_conflicting_trusted_date_without_a_j
         .put_steam_match(record.clone())
         .await
         .expect("Steam match");
-    let port = RuntimeIntegrationPort::new(storage.clone(), PathBuf::from("unused"));
+    let port = test_port(storage.clone(), PathBuf::from("unused"));
 
     let error = port
-        .request("match_history_download", json!({ "match_id": record.id }))
+        .start_match_download(record.id)
         .await
         .expect_err("conflicting trusted dates must reject the completed fast path");
 
@@ -207,20 +205,20 @@ async fn same_size_tampering_never_fast_completes_an_already_linked_demo() {
         .put_steam_match(record.clone())
         .await
         .expect("Steam match");
-    let port = RuntimeIntegrationPort::new(storage.clone(), root.path().join("data"))
-        .with_steam_backend(Arc::new(FakeSteamBackend {
+    let port = test_port(storage.clone(), root.path().join("data")).with_steam_backend(Arc::new(
+        FakeSteamBackend {
             history: Vec::new(),
             block_download: true,
-        }));
+        },
+    ));
 
     let started = port
-        .request("match_history_download", json!({ "match_id": record.id }))
+        .start_match_download(record.id)
         .await
         .expect("repair download starts");
 
-    assert_eq!(started["status"], "queued");
-    let job_id = Uuid::parse_str(started["id"].as_str().expect("job id")).expect("UUID");
-    port.request("match_history_download_cancel", json!({ "job_id": job_id }))
+    assert_eq!(started.status, MatchDownloadStatus::Queued);
+    port.cancel_match_download(started.id)
         .await
         .expect("cancel repair download");
 }
@@ -252,18 +250,20 @@ async fn match_history_search_is_applied_before_runtime_pagination() {
         .put_steam_matches(vec![record(1, "de_mirage"), record(2, "de_nuke")])
         .await
         .expect("matches");
-    let port = RuntimeIntegrationPort::new(storage, PathBuf::from("unused"));
+    let port = test_port(storage, PathBuf::from("unused"));
 
     let history = port
-        .request(
-            "match_history",
-            json!({ "search": "NUKE", "page": 1, "page_size": 1 }),
-        )
+        .list_match_history(MatchHistoryQuery {
+            search: Some("NUKE".to_owned()),
+            page: Some(1),
+            page_size: Some(1),
+            ..MatchHistoryQuery::default()
+        })
         .await
         .expect("filtered history");
 
-    assert_eq!(history["total"], 1);
-    assert_eq!(history["items"][0]["map_name"], "de_nuke");
+    assert_eq!(history.total, 1);
+    assert_eq!(history.items[0].map_name.as_deref(), Some("de_nuke"));
 }
 
 #[tokio::test]
@@ -290,10 +290,10 @@ async fn match_download_rejects_missing_credentials_without_persisting_a_job() {
         .put_steam_matches(vec![record.clone()])
         .await
         .expect("match");
-    let port = RuntimeIntegrationPort::new(storage.clone(), PathBuf::from("unused"));
+    let port = test_port(storage.clone(), PathBuf::from("unused"));
 
     let error = port
-        .request("match_history_download", json!({ "match_id": record.id }))
+        .start_match_download(record.id.clone())
         .await
         .expect_err("missing Steam credentials must reject download");
 
@@ -341,10 +341,10 @@ async fn match_download_rejects_a_missing_web_api_key_without_persisting_or_muta
         .put_steam_matches(vec![record.clone()])
         .await
         .expect("match");
-    let port = RuntimeIntegrationPort::new(storage.clone(), PathBuf::from("unused"));
+    let port = test_port(storage.clone(), PathBuf::from("unused"));
 
     let error = port
-        .request("match_history_download", json!({ "match_id": record.id }))
+        .start_match_download(record.id.clone())
         .await
         .expect_err("missing Web API key must reject download");
 
@@ -393,10 +393,10 @@ async fn match_download_rejects_a_previous_accounts_record_without_persisting_a_
         .put_steam_matches(vec![record.clone()])
         .await
         .expect("match");
-    let port = RuntimeIntegrationPort::new(storage.clone(), PathBuf::from("unused"));
+    let port = test_port(storage.clone(), PathBuf::from("unused"));
 
     let error = port
-        .request("match_history_download", json!({ "match_id": record.id }))
+        .start_match_download(record.id.clone())
         .await
         .expect_err("previous account match must not be downloadable");
 

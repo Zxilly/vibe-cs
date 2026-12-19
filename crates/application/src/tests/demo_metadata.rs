@@ -387,15 +387,4 @@ async fn player_and_source_bound_round_review_metadata_share_public_tags() {
     assert_eq!(round.source_sha256, "d".repeat(64));
     assert_eq!(round.round, 13);
     assert_eq!(round.tags, vec![tag]);
-
-    let retired = dispatcher
-        .oneshot(
-            Request::builder()
-                .uri("/api/demo-tags")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-    assert_eq!(retired.status(), axum::http::StatusCode::NOT_FOUND);
 }

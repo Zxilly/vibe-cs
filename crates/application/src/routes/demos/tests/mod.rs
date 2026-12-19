@@ -8,7 +8,7 @@ use vibe_cs_domain::{DemoRecord, DemoStatus, MatchAnalysis};
 
 use crate::AppState;
 
-use super::catalog::{DemoListQuery, DemoSummaryDto, list_demo_map_names};
+use super::catalog::{DemoSummaryDto, list_demo_map_names};
 use super::playback::DemoPlaybackRequest;
 use super::scan::build_demo_record;
 use super::{parse_demo_sort, parse_status, validate_demo_window};
@@ -37,10 +37,6 @@ pub(super) async fn persist_completed_analysis(
         .unwrap();
     storage.mark_analysis_parser_started(run_id).await.unwrap();
     storage
-        .mark_analysis_input_revalidation_started(run_id)
-        .await
-        .unwrap();
-    storage
         .mark_analysis_projection_started(run_id)
         .await
         .unwrap();
@@ -67,10 +63,6 @@ pub(super) fn demo_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
 
 #[test]
 fn demo_list_query_parses_exact_statuses_and_whitelisted_sorts() {
-    assert!(
-        serde_json::from_value::<DemoListQuery>(json!({ "map": "de_mirage" })).is_err(),
-        "the retired map alias must not deserialize"
-    );
     assert_eq!(
         parse_status("indexing").expect("indexing"),
         DemoStatus::Indexing
@@ -112,13 +104,6 @@ fn demo_list_query_parses_exact_statuses_and_whitelisted_sorts() {
     assert_eq!(
         parse_demo_sort(Some("updated_at; DROP TABLE demos"))
             .expect_err("unknown sort must be rejected")
-            .into_response()
-            .status(),
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        parse_demo_sort(Some("newest"))
-            .expect_err("retired sort alias must be rejected")
             .into_response()
             .status(),
         StatusCode::BAD_REQUEST

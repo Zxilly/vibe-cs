@@ -48,10 +48,6 @@ pub(super) fn session_error(error: RuntimeHlaeSessionError) -> DomainError {
         | RuntimeHlaeSessionError::Bridge(RuntimeHlaeBridgeError::Platform(
             vibe_cs_platform_windows::PlatformError::InvalidInput(_),
         )) => DomainError::InvalidInput(error.to_string()),
-        RuntimeHlaeSessionError::Hlae(
-            vibe_cs_hlae::HlaeError::ArtifactBundleExists(_)
-            | vibe_cs_hlae::HlaeError::ArtifactBundleConflict { .. },
-        ) => DomainError::Conflict(error.to_string()),
         RuntimeHlaeSessionError::Stability(HlaeTakeStabilityError::Cancelled)
         | RuntimeHlaeSessionError::Encode(HlaeTakeMp4EncodeError::Platform(
             vibe_cs_platform_windows::PlatformError::Cancelled { .. },

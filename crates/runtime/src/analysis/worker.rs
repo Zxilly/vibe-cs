@@ -154,18 +154,16 @@ impl DemoWorkerSidecar {
     #[cfg(windows)]
     fn spawn(&self, input: PipeReader, output: PipeWriter) -> Result<WorkerProcess, DomainError> {
         let spec = || -> vibe_cs_platform_windows::PlatformResult<WorkerProcess> {
-            let mut spec = ProcessTreeSpec::new(&self.path)?;
-            if let Some(backend) = std::env::var_os("VIBE_CS_DEMO_BACKEND") {
-                spec = spec.environment_override("VIBE_CS_DEMO_BACKEND", backend)?;
-            }
+            let spec = ProcessTreeSpec::new(&self.path)?;
             #[cfg(test)]
-            if let Some(script) = &self.script {
-                spec = spec
-                    .current_dir(script.parent().expect("script directory"))?
+            let spec = if let Some(script) = &self.script {
+                spec.current_dir(script.parent().expect("script directory"))?
                     .arg("/D")?
                     .arg("/C")?
-                    .arg(script.file_name().expect("script name"))?;
-            }
+                    .arg(script.file_name().expect("script name"))?
+            } else {
+                spec
+            };
             WorkerProcess::spawn(&spec, input, output)
         };
         spec()
@@ -300,16 +298,7 @@ fn verify_demo_worker_sync(worker: &DemoWorkerSidecar) -> Result<VerifiedDemoWor
             "demo worker failed its integrity check".to_owned(),
         ));
     }
-    let open_handle = same_file::Handle::from_file(file.try_clone().map_err(|error| {
-        DomainError::DependencyUnavailable(format!("unable to clone demo worker handle: {error}"))
-    })?)
-    .map_err(|error| {
-        DomainError::DependencyUnavailable(format!("unable to identify demo worker: {error}"))
-    })?;
-    let named_handle = same_file::Handle::from_path(&worker.path).map_err(|error| {
-        DomainError::DependencyUnavailable(format!("unable to re-open demo worker: {error}"))
-    })?;
-    if open_handle != named_handle || linked_or_reparse(&worker.path)? {
+    if linked_or_reparse(&worker.path)? {
         return Err(DomainError::DependencyUnavailable(
             "demo worker changed during integrity verification".to_owned(),
         ));

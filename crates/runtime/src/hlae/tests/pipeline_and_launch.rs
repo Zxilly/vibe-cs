@@ -11,7 +11,7 @@ use vibe_cs_hlae::LaunchResolution;
 use vibe_cs_platform_windows::{PlatformError, ProcessCancellation};
 
 use super::super::{
-    HlaeTakeMp4EncodeError, RuntimeHlaePort, RuntimeManagedHlaeProcess,
+    HlaeTakeMp4EncodeError, RuntimeManagedHlaeProcess,
     encoder::{decode_hlae_frames_ordered, take_frame_rate},
     process::managed_hlae_process_tree_spec,
 };
@@ -284,7 +284,7 @@ fn managed_launch_fixture() -> ManagedLaunchFixture {
         source2_hook: hook_library,
         source: vibe_cs_hlae::HlaeDiscoverySource::Managed,
     };
-    let profile = RuntimeHlaePort::launch_profile(
+    let profile = vibe_cs_hlae::build_hlae_launch_profile(
         &installation,
         &cs2_executable,
         &steam_executable,

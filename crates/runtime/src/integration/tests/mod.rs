@@ -1,5 +1,3 @@
-mod llm_and_gsi;
-mod playback_cache;
 mod playback_stop;
 mod steam_download_guard;
 mod steam_download_lifecycle;
@@ -23,9 +21,34 @@ use vibe_cs_integrations::{
 };
 
 use super::{
-    RuntimeIntegrationPort, playback_tracking::TrackedPlaybackState,
+    RuntimeIntegrationPort,
+    playback_tracking::{ActivePlayback, TrackedPlaybackState},
     steam_history::RuntimeSteamBackend,
 };
+
+#[test]
+fn llm_connection_tests_use_ephemeral_fields_and_preserve_saved_secrets() {
+    let mut saved = vibe_cs_domain::AppConfig::default();
+    saved.llm.api_key = "saved-llm-secret".to_owned();
+
+    let llm = RuntimeIntegrationPort::llm_test_config(
+        saved,
+        vibe_cs_domain::LlmConfig {
+            provider: "openai-compatible".to_owned(),
+            model: "test-model".to_owned(),
+            base_url: "https://example.test/v1".to_owned(),
+            api_key: "********".to_owned(),
+            ..vibe_cs_domain::LlmConfig::default()
+        },
+    );
+    assert_eq!(llm.llm.model, "test-model");
+    assert_eq!(llm.llm.api_key, "saved-llm-secret");
+}
+
+fn test_port(storage: vibe_cs_storage::Storage, data_dir: PathBuf) -> RuntimeIntegrationPort {
+    let hlae_root = data_dir.join("runtimes").join("hlae");
+    RuntimeIntegrationPort::new(storage, data_dir, hlae_root)
+}
 
 #[derive(Debug)]
 struct FakeSteamBackend {
@@ -93,31 +116,6 @@ impl RuntimeSteamBackend for FakeSteamBackend {
     }
 }
 
-#[derive(Debug)]
-struct PanickingSteamBackend;
-
-#[async_trait]
-impl RuntimeSteamBackend for PanickingSteamBackend {
-    async fn history(
-        &self,
-        _api_key: SecretString,
-        request: MatchHistoryRequest,
-    ) -> Result<Vec<SteamMatchReference>, IntegrationError> {
-        request.validate()?;
-        Ok(Vec::new())
-    }
-
-    async fn download(
-        &self,
-        _api_key: SecretString,
-        _request: DemoDownloadRequest,
-        _cancellation: DownloadCancellation,
-        _observer: Arc<dyn DemoDownloadObserver>,
-    ) -> Result<PathBuf, IntegrationError> {
-        panic!("injected Steam backend panic");
-    }
-}
-
 fn same_path_for_test(left: &Path, right: &Path) -> bool {
     let normalize = |path: &Path| {
         std::fs::canonicalize(path)
@@ -165,12 +163,6 @@ fn steam_config(known_share_code: String) -> SteamConfig {
     }
 }
 
-fn steam_executable(directory: &Path) -> PathBuf {
-    let executable = directory.join(if cfg!(windows) { "steam.exe" } else { "steam" });
-    std::fs::write(&executable, b"steam stub").expect("Steam stub");
-    executable
-}
-
 fn cataloged_demo(path: &str, match_date: Option<DateTime<Utc>>) -> DemoRecord {
     let now = Utc::now();
     DemoRecord {
@@ -195,16 +187,6 @@ fn cataloged_demo(path: &str, match_date: Option<DateTime<Utc>>) -> DemoRecord {
         created_at: now - chrono::Duration::days(10),
         updated_at: now - chrono::Duration::days(1),
     }
-}
-
-#[cfg(unix)]
-fn create_directory_link(original: &Path, link: &Path) -> std::io::Result<()> {
-    std::os::unix::fs::symlink(original, link)
-}
-
-#[cfg(windows)]
-fn create_directory_link(original: &Path, link: &Path) -> std::io::Result<()> {
-    std::os::windows::fs::symlink_dir(original, link)
 }
 
 fn spawn_running_playback_test_child() -> tokio::process::Child {
@@ -249,21 +231,19 @@ fn spawn_exiting_playback_test_child() -> tokio::process::Child {
     process.spawn().expect("exiting test child")
 }
 
-fn assert_tracked_playback_is_running(
+async fn assert_tracked_playback_is_running(
     port: &RuntimeIntegrationPort,
     expected_token: Uuid,
     expected_process_id: u32,
 ) {
-    let mut tracked = port
-        .tracked_playback
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut tracked = port.tracked_playback.lock().await;
     match &mut *tracked {
-        TrackedPlaybackState::Active {
+        TrackedPlaybackState::Active(ActivePlayback {
             token,
             process_id,
             child,
-        } => {
+            ..
+        }) => {
             assert_eq!(*token, expected_token);
             assert_eq!(*process_id, expected_process_id);
             assert!(
@@ -278,15 +258,12 @@ fn assert_tracked_playback_is_running(
     }
 }
 
-fn assert_tracked_playback_is_stopped(
+async fn assert_tracked_playback_is_stopped(
     port: &RuntimeIntegrationPort,
     expected_token: Uuid,
     expected_process_id: u32,
 ) {
-    let tracked = port
-        .tracked_playback
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let tracked = port.tracked_playback.lock().await;
     assert!(matches!(
         &*tracked,
         TrackedPlaybackState::Stopped { token, process_id }

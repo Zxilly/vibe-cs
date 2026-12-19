@@ -124,20 +124,6 @@ pub(super) enum StoredOutput {
 }
 
 impl StoredOutput {
-    pub(super) fn id(&self) -> Uuid {
-        match self {
-            Self::Recording(clip) => clip.id,
-            Self::Export(record) => record.job.id,
-        }
-    }
-
-    pub(super) fn kind(&self) -> OutputKind {
-        match self {
-            Self::Recording(_) => OutputKind::Recording,
-            Self::Export(_) => OutputKind::Export,
-        }
-    }
-
     pub(super) fn path(&self) -> &str {
         match self {
             Self::Recording(clip) => &clip.path,
@@ -154,16 +140,6 @@ impl StoredOutput {
 
     pub(super) fn is_terminal(&self) -> bool {
         matches!(self, Self::Recording(_)) || self.status().is_terminal()
-    }
-
-    pub(super) fn set_path(&mut self, path: String) {
-        match self {
-            Self::Recording(clip) => clip.path = path,
-            Self::Export(record) => {
-                record.job.output_path = path;
-                record.job.updated_at = Utc::now();
-            }
-        }
     }
 
     pub(super) async fn into_dto(self, roots: &ManagedRoots) -> OutputItemDto {

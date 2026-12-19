@@ -8,15 +8,15 @@ use chrono::Utc;
 use serde_json::Value;
 use sha2::Digest as _;
 use uuid::Uuid;
+use vibe_cs_domain::SegmentPlan;
 use vibe_cs_domain::{
     AppConfig, DemoRecord, DemoStatus, DomainError, HlaeCameraStyle, JobStatus, RecordingJob,
     RecordingRequest, ReplayFrame, ReplayPlayer,
 };
 use vibe_cs_hlae::{
-    CaptureLayers, CaptureSettings, HlaeBundleLaunchInputs, HlaeDiscoverySource, HlaeInstallation,
+    CaptureLayers, CaptureSettings, HlaeDiscoverySource, HlaeInstallation, HlaeLaunchInputs,
     LaunchResolution,
 };
-use vibe_cs_recording::SegmentPlan;
 
 use crate::{
     PreparedRecording, RecordingCancellation, RecordingProgressSink, RuntimeHlaeCaptureProgram,
@@ -158,7 +158,6 @@ pub(super) fn orphaned_recording_job(item: &PreparedRecording) -> RecordingJob {
     let now = Utc::now();
     RecordingJob {
         id: item.job_id,
-        retry_of: None,
         status: JobStatus::Running,
         items: vec![item.request.clone()],
         current_index: item.item_index,
@@ -255,8 +254,8 @@ impl HlaeLaunchEnvironment for FakeLaunchEnvironment {
         &self,
         _config: &AppConfig,
         resolution: LaunchResolution,
-    ) -> Result<HlaeBundleLaunchInputs, DomainError> {
-        Ok(HlaeBundleLaunchInputs {
+    ) -> Result<HlaeLaunchInputs, DomainError> {
+        Ok(HlaeLaunchInputs {
             installation: HlaeInstallation {
                 root: self.root.join("hlae"),
                 executable: self.root.join("hlae/HLAE.exe"),

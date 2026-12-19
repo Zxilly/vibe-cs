@@ -8,9 +8,7 @@ use vibe_cs_domain::{
 
 use super::story_input;
 use crate::agent::{
-    story::{
-        StoryCameraIntent, StoryClipInput, StoryPresentationInput, reuse_compatible_story_take,
-    },
+    story::{StoryClipInput, StoryPresentationInput, reuse_compatible_story_take},
     types::{AgentChatInput, validate_workspace_context},
 };
 
@@ -19,8 +17,7 @@ fn story_source_offset_is_explicit_and_does_not_change_timeline_duration() {
     let input: StoryClipInput = serde_json::from_value(json!({
         "name":"Winning shot", "demoId":Uuid::new_v4(), "playerId":"76561198041683378",
         "startTick":173_150, "endTick":173_950, "preRollSeconds":2.0, "postRollSeconds":0.5,
-        "sourceInSeconds":0.75, "durationSeconds":14.0, "cameraStyle":"pov",
-        "cameraIntent":"player_pov", "rationale":"retain the winning kill in the visible slice"
+        "sourceInSeconds":0.75, "durationSeconds":14.0, "cameraStyle":"pov"
     }))
     .expect("explicit source offset");
     let clip = input.into_timeline_clip(30.0);
@@ -139,12 +136,9 @@ fn workspace_context_preserves_timeline_selection_and_validates_time_positions()
 }
 
 #[test]
-fn agent_story_clip_preserves_complex_hlae_camera_design() {
+fn agent_story_clip_preserves_complex_hlae_camera_design_and_requires_keys_for_free_camera() {
     let mut input = story_input();
     input.camera_style = HlaeCameraStyle::Crane;
-    input.camera_intent = StoryCameraIntent::RiseAfterClimax;
-    input.rationale =
-        "Rise above the verified final engagement after the last elimination.".to_owned();
     input.presentation = Some(StoryPresentationInput {
         camera_fov: 90.0,
         viewmodel_fov: 68.0,
@@ -167,26 +161,15 @@ fn agent_story_clip_preserves_complex_hlae_camera_design() {
             .flash_alpha,
         96
     );
-    assert_eq!(clip.metadata["camera_intent"], "rise_after_climax");
+
+    let mut free_input = story_input();
+    free_input.camera_style = HlaeCameraStyle::Free;
     assert!(
-        clip.metadata["camera_rationale"]
-            .as_str()
-            .is_some_and(|value| value.contains("final engagement"))
+        free_input
+            .validate_camera_design()
+            .expect_err("free camera requires >= 2 cameraKeys")
+            .contains("cameraKeys")
     );
-}
-
-#[test]
-fn agent_story_clip_rejects_a_camera_style_that_does_not_match_its_intent() {
-    let mut input = story_input();
-    input.camera_style = HlaeCameraStyle::Flyby;
-    input.camera_intent = StoryCameraIntent::HoldCrossfire;
-
-    let error = input
-        .validate_camera_design()
-        .expect_err("a flyby cannot hold a readable crossfire");
-    assert!(error.contains("does not express its camera intent"));
-    assert!(error.contains("hold_crossfire"));
-    assert!(error.contains("[\"static\"]"));
 }
 
 #[test]

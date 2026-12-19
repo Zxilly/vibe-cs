@@ -18,8 +18,8 @@ use uuid::Uuid;
 use vibe_cs_application::AnalysisPort;
 use vibe_cs_domain::{
     AppConfig, DemoRecord, DomainError, RecordedClip, RecordingJob, RecordingRequest, ReplayFrame,
+    SegmentPlan,
 };
-use vibe_cs_recording::SegmentPlan;
 use vibe_cs_storage::Storage;
 
 use crate::recording_progress::RecordingProgressSink;
@@ -31,15 +31,6 @@ pub(crate) use segment_plan::{authoritative_tick_rate, build_segment_plan};
 use demo_guard::VerifiedRecordingDemo;
 
 pub type RecordingCancellation = vibe_cs_media::ProcessCancellation;
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum OrphanedRecordingRecovery {
-    NoPublishedClip,
-    PublishedClip {
-        item_index: usize,
-        clip: Box<RecordedClip>,
-    },
-}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PreparedRecording {
@@ -118,18 +109,9 @@ pub trait RecordingBackend: Send + Sync + std::fmt::Debug {
         progress: &RecordingProgressSink,
     ) -> Result<RecordedClip, DomainError>;
 
-    /// Removes only artifacts durably leased to one persisted non-terminal job.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when a present lease cannot be authenticated or its
-    /// exact artifacts cannot be removed safely. The default backend owns no
-    /// recoverable artifacts.
-    async fn recover_orphaned_job(
-        &self,
-        _job: &RecordingJob,
-    ) -> Result<OrphanedRecordingRecovery, DomainError> {
-        Ok(OrphanedRecordingRecovery::NoPublishedClip)
+    /// Cleans up temporary staging artifacts left behind by an interrupted job.
+    async fn recover_orphaned_job(&self, _job: &RecordingJob) -> Result<(), DomainError> {
+        Ok(())
     }
 
     /// Retires backend-owned publication evidence only after the clip and its
@@ -197,12 +179,5 @@ fn truncate_message(message: &str) -> String {
 }
 
 fn storage_error(error: &vibe_cs_storage::StorageError) -> DomainError {
-    match error {
-        vibe_cs_storage::StorageError::RecordingRetryAlreadyClaimed(parent_id) => {
-            DomainError::Conflict(format!(
-                "recording retry for {parent_id} was already claimed by another durable job"
-            ))
-        }
-        _ => DomainError::Internal(format!("storage operation failed: {error}")),
-    }
+    DomainError::Internal(format!("storage operation failed: {error}"))
 }

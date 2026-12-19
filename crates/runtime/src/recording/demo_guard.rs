@@ -153,22 +153,16 @@ impl VerifiedRecordingDemo {
 
     fn verify_path_identity(&self) -> Result<(), DomainError> {
         reject_link_or_reparse(&self.path)?;
-        let open_handle = same_file::Handle::from_file(self.file.try_clone().map_err(|error| {
-            DomainError::Conflict(format!("unable to clone verified Demo handle: {error}"))
-        })?)
-        .map_err(|error| {
-            DomainError::Conflict(format!("unable to identify verified Demo handle: {error}"))
-        })?;
-        let named_handle = same_file::Handle::from_path(&self.path).map_err(|error| {
+        let path_metadata = std::fs::metadata(&self.path).map_err(|error| {
             DomainError::Conflict(format!(
                 "recording Demo path is no longer available: {error}"
             ))
         })?;
-        reject_link_or_reparse(&self.path)?;
         let metadata = self.file.metadata().map_err(|error| {
             DomainError::Conflict(format!("unable to re-inspect verified Demo: {error}"))
         })?;
-        if open_handle != named_handle
+        if path_metadata.len() != self.length
+            || path_metadata.modified().ok() != self.modified
             || metadata.len() != self.length
             || metadata.modified().ok() != self.modified
         {

@@ -17,7 +17,6 @@ use tokio::sync::OnceCell;
 use tracing_subscriber::fmt::writer::MakeWriterExt;
 
 const LOG_RETENTION_DAYS: usize = 14;
-const GSI_RECEIVER_ADDRESS: &str = "127.0.0.1:47831";
 /// Passing any argument replaces wry's own, so they are repeated here. The last
 /// one is ours: Chromium blocklists some graphics drivers, virtual machines'
 /// among them, and then draws the 3D preview with the CPU, too slowly to use.
@@ -63,7 +62,6 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             bridge::desktop_call,
             bridge::desktop_binary,
-            bridge::desktop_upload,
             agent::agent_status,
             agent::agent_chat,
             agent::agent_cancel,
@@ -150,13 +148,6 @@ pub fn run() {
             setup_router
                 .set(application.dispatcher)
                 .map_err(|_| io::Error::other("desktop application state was initialized twice"))?;
-            tauri::async_runtime::spawn(async move {
-                if let Err(error) =
-                    axum::serve(application.gsi_listener, application.gsi_receiver).await
-                {
-                    tracing::error!(%error, "CS2 GSI receiver stopped");
-                }
-            });
             create_main_window(app)?;
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -210,8 +201,6 @@ fn create_main_window(app: &mut tauri::App) -> tauri::Result<()> {
 
 struct DesktopApplication {
     dispatcher: axum::Router,
-    gsi_receiver: axum::Router,
-    gsi_listener: tokio::net::TcpListener,
     agent_bridge: agent::AgentBridge,
     source_assets: Arc<vibe_cs_runtime::RuntimeSourceAssetPort>,
     replay_source: ReplayBytesSource,
@@ -274,36 +263,18 @@ async fn build_application(
     tokio::fs::create_dir_all(&data_dir).await?;
     let storage = vibe_cs_storage::Storage::open(data_dir.join("vibe-cs.db")).await?;
     let agent_bridge = agent::AgentBridge::new(storage.clone(), agent_dispatcher);
-    let source_assets = Arc::new(vibe_cs_runtime::RuntimeSourceAssetPort::new(
-        storage.clone(),
-        data_dir.join("map-geometry"),
-    ));
     let demo_worker = bundled_demo_worker()?;
+    let bundled =
+        vibe_cs_runtime::build_bundled_runtime(storage.clone(), data_dir, hlae_root, demo_worker)
+            .await?;
     let replay_source = ReplayBytesSource {
-        storage: storage.clone(),
-        analysis: Arc::new(vibe_cs_runtime::RuntimeAnalysisPort::new_with_worker(
-            storage.clone(),
-            data_dir.join("worker-tasks"),
-            data_dir.join("replay-cache"),
-            demo_worker.clone(),
-        )),
-    };
-    let state = vibe_cs_runtime::build_app_state_with_bundled_runtime(
         storage,
-        data_dir,
-        hlae_root,
-        demo_worker,
-    )
-    .await?
-    .with_analysis(replay_source.analysis.clone());
-    let gsi_listener = tokio::net::TcpListener::bind(GSI_RECEIVER_ADDRESS).await?;
-    tracing::info!(address = GSI_RECEIVER_ADDRESS, "CS2 GSI receiver ready");
+        analysis: bundled.analysis,
+    };
     Ok(DesktopApplication {
-        dispatcher: vibe_cs_application::build_dispatcher(state.clone()),
-        gsi_receiver: vibe_cs_application::build_gsi_receiver(state),
-        gsi_listener,
+        dispatcher: vibe_cs_application::build_dispatcher(bundled.state),
         agent_bridge,
-        source_assets,
+        source_assets: bundled.source_assets,
         replay_source,
     })
 }
@@ -332,7 +303,7 @@ fn bundled_demo_worker()
     if expected_sha256.is_empty() {
         if cfg!(debug_assertions) {
             tracing::warn!(
-                "demo worker integrity manifest is unavailable; using the cooperative parser in-process"
+                "demo worker integrity manifest is unavailable; using the in-process parser"
             );
             return Ok(None);
         }

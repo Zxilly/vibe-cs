@@ -11,7 +11,6 @@ async fn activity_feed_exposes_recording_stage_ordinal_without_claiming_percenta
     storage
         .put_recording_job(RecordingJob {
             id: job_id,
-            retry_of: None,
             status: JobStatus::Running,
             items: vec![],
             current_index: 0,
@@ -71,7 +70,6 @@ async fn activity_feed_pages_the_globally_ordered_cross_workflow_projection() {
     storage
         .put_recording_job(RecordingJob {
             id: recording_id,
-            retry_of: None,
             status: JobStatus::Running,
             items: vec![],
             current_index: 0,
@@ -170,7 +168,6 @@ async fn activity_feed_filters_before_paging_without_changing_global_summary() {
     storage
         .put_recording_job(RecordingJob {
             id: recording_id,
-            retry_of: None,
             status: JobStatus::Running,
             items: vec![],
             current_index: 0,

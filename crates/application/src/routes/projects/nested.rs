@@ -15,7 +15,6 @@ use crate::project_delivery::{
 };
 use crate::{ApiError, ApiJson, ApiResult, AppState};
 
-use super::PROJECT_RESOURCE;
 use super::types::{
     CreateNestedSequenceRequest, CreateNestedSequenceResponse, RefreshNestedSequenceRequest,
     RefreshNestedSequenceResponse,
@@ -78,10 +77,7 @@ async fn start_nested_preview(state: &AppState, nested: &Project) -> Option<Uuid
         )
         .await
     {
-        Ok(job) => {
-            state.events.publish("export_job", "created", Some(job.id));
-            Some(job.id)
-        }
+        Ok(job) => Some(job.id),
         Err(error) => {
             tracing::warn!(%error, project_id = %nested.id, "nested sequence preview was not started");
             None
@@ -161,7 +157,6 @@ pub(super) async fn refresh_nested_sequence(
         .storage
         .apply_project_patch(patch, Uuid::new_v4(), Utc::now())
         .await?;
-    state.events.publish(PROJECT_RESOURCE, "edited", Some(id));
     let preview_job_id = start_nested_preview(&state, &nested).await;
     Ok(Json(RefreshNestedSequenceResponse {
         parent_project,
@@ -352,10 +347,6 @@ pub(super) async fn create_nested_sequence(
         .storage
         .create_nested_project(nested_project, patch, Uuid::new_v4(), now)
         .await?;
-    state
-        .events
-        .publish(PROJECT_RESOURCE, "created", Some(nested_project.id));
-    state.events.publish(PROJECT_RESOURCE, "edited", Some(id));
     let preview_job_id = start_nested_preview(&state, &nested_project).await;
     Ok(Json(CreateNestedSequenceResponse {
         parent_project,

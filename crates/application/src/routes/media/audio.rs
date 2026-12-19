@@ -6,7 +6,6 @@ use axum::{
     http::StatusCode,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use ts_rs::TS;
 use uuid::Uuid;
 use vibe_cs_domain::{
@@ -70,7 +69,6 @@ pub(super) async fn asset_waveform(
     let waveform = generate_waveform(&state, &asset.path).await?;
     asset.waveform = Some(waveform.clone());
     state.storage.put_asset(asset).await?;
-    state.events.publish("media_asset", "updated", Some(id));
     Ok(Json(WaveformResponse {
         waveform: rebucket_peaks(&waveform, query.buckets),
         cached: false,
@@ -163,9 +161,6 @@ pub(super) async fn extract_asset_audio(
             return Err(error.into());
         }
     };
-    state
-        .events
-        .publish("media_asset", "audio_extracted", Some(asset.id));
     Ok((StatusCode::CREATED, Json(asset)))
 }
 
@@ -187,21 +182,6 @@ pub(super) async fn generate_waveform(state: &AppState, path: &str) -> ApiResult
         ));
     }
     Ok(waveform)
-}
-
-pub(super) fn cached_recorded_waveform(metadata: &Value) -> Option<Vec<f32>> {
-    let value = metadata.get("waveform")?;
-    let values = value.as_array()?;
-    if values.is_empty() || values.len() > WAVEFORM_CACHE_BUCKETS {
-        return None;
-    }
-    serde_json::from_value::<Vec<f32>>(value.clone())
-        .ok()
-        .filter(|points| {
-            points
-                .iter()
-                .all(|point| point.is_finite() && (0.0..=1.0).contains(point))
-        })
 }
 
 pub(super) fn rebucket_peaks(points: &[f32], buckets: usize) -> Vec<f32> {

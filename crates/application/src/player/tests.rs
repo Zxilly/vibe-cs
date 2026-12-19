@@ -109,40 +109,12 @@ fn player_profile_uses_only_the_current_identity_shape() {
     });
 
     serde_json::from_value::<PlayerProfile>(current.clone()).expect("current player profile");
-    let mut missing_alias_count = current.clone();
+    let mut missing_alias_count = current;
     missing_alias_count["player"]
         .as_object_mut()
         .expect("player object")
         .remove("aliases_total");
     assert!(serde_json::from_value::<PlayerProfile>(missing_alias_count).is_err());
-    let mut retired = current;
-    retired["scanned_demos"] = serde_json::json!(2);
-    assert!(serde_json::from_value::<PlayerProfile>(retired).is_err());
-}
-
-#[test]
-fn player_match_uses_nullable_match_truth_and_explicit_catalog_time_only() {
-    let current = serde_json::json!({
-        "demo_id": "ee98d419-cf81-4a3a-831f-e0e19882d3b0",
-        "demo_name": "M1 Mirage",
-        "map_name": "de_mirage",
-        "match_date": null,
-        "cataloged_at": "2026-08-13T16:51:52.817524300Z",
-        "team": "FURIA",
-        "kills": 9,
-        "deaths": 14,
-        "assists": 6,
-        "headshots": 6,
-        "damage": 1638,
-        "adr": 78.0,
-        "kill_death_ratio": 0.642_857_142_857_142_9
-    });
-    serde_json::from_value::<PlayerMatch>(current.clone()).expect("current player match");
-
-    let mut retired = current;
-    retired["played_at"] = retired["cataloged_at"].take();
-    retired.as_object_mut().unwrap().remove("cataloged_at");
-    assert!(serde_json::from_value::<PlayerMatch>(retired).is_err());
 }
 
 #[test]
@@ -166,27 +138,4 @@ fn player_match_page_requires_the_exact_requested_steam_identity() {
         .expect("match page object")
         .remove("steam_id");
     assert!(serde_json::from_value::<PlayerMatchPage>(missing_identity).is_err());
-}
-
-#[test]
-fn player_directory_metrics_use_only_explicit_kill_death_ratio_names() {
-    let aggregate = serde_json::json!({
-        "matches": 2,
-        "kills": 30,
-        "deaths": 20,
-        "assists": 7,
-        "headshots": 12,
-        "damage": 2_800,
-        "average_adr": 70.0,
-        "average_kill_death_ratio": 1.5
-    });
-    assert!(serde_json::from_value::<PlayerAggregateStats>(aggregate.clone()).is_ok());
-
-    let mut retired = aggregate;
-    retired["average_rating"] = retired["average_kill_death_ratio"].take();
-    retired
-        .as_object_mut()
-        .unwrap()
-        .remove("average_kill_death_ratio");
-    assert!(serde_json::from_value::<PlayerAggregateStats>(retired).is_err());
 }

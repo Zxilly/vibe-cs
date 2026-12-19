@@ -124,7 +124,7 @@ fn use_native_resolution(video: &mut [u8]) {
     }
 }
 
-pub(super) fn snapshot_cs2_user_config(
+pub(crate) fn snapshot_cs2_user_config(
     source: &Path,
     destination: &Path,
 ) -> Result<(), RuntimeHlaeSessionError> {

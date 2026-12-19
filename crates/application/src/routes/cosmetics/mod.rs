@@ -215,9 +215,6 @@ async fn rewrite_cosmetics(
             },
         )
         .await?;
-    state
-        .events
-        .publish("demo", "created", Some(output.demo.id));
     Ok((
         StatusCode::CREATED,
         Json(CosmeticRewriteResponse {

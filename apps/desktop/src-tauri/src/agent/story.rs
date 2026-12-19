@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use chrono::Utc;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 use vibe_cs_domain::{
@@ -15,18 +15,23 @@ use super::cinematic::canonical_highlight_id;
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct AgentProjectPatchInput {
-    pub(super) project_id: Uuid,
-    pub(super) base_revision: u64,
+    #[serde(default, rename = "projectId")]
+    pub(super) _project_id: Option<Uuid>,
+    #[serde(default)]
+    pub(super) base_revision: Option<u64>,
     pub(super) summary: String,
-    pub(super) scope: ProjectPatchScope,
+    #[serde(default)]
+    pub(super) scope: Option<ProjectPatchScope>,
     pub(super) operations: Vec<ProjectEditOperation>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct ReplaceStoryTimelineInput {
-    pub(super) project_id: Uuid,
-    pub(super) base_revision: u64,
+    #[serde(default, rename = "projectId")]
+    pub(super) _project_id: Option<Uuid>,
+    #[serde(default)]
+    pub(super) base_revision: Option<u64>,
     pub(super) summary: String,
     pub(super) clips: Vec<StoryClipInput>,
 }
@@ -48,27 +53,20 @@ pub(super) struct StoryClipInput {
     pub(super) duration_seconds: f64,
     #[serde(default)]
     pub(super) source_in_seconds: f64,
+    #[serde(default)]
+    pub(super) victim_pov: bool,
     pub(super) camera_style: HlaeCameraStyle,
-    pub(super) camera_intent: StoryCameraIntent,
-    pub(super) rationale: String,
+    #[serde(default)]
+    pub(super) camera_keys: Vec<vibe_cs_domain::FreeCameraKey>,
     #[serde(default)]
     pub(super) presentation: Option<StoryPresentationInput>,
 }
 
 impl StoryClipInput {
     pub(super) fn validate_camera_design(&self) -> Result<(), String> {
-        if !self.camera_intent.supports(self.camera_style) {
+        if matches!(self.camera_style, HlaeCameraStyle::Free) && self.camera_keys.len() < 2 {
             return Err(format!(
-                "clip '{}' camera style does not express its camera intent: {} allows styles {}, received {}",
-                self.name,
-                json!(self.camera_intent),
-                json!(self.camera_intent.allowed_styles()),
-                json!(self.camera_style)
-            ));
-        }
-        if self.rationale.trim().chars().count() < 8 {
-            return Err(format!(
-                "clip '{}' camera rationale must explain a concrete map-space purpose",
+                "clip '{}' uses free camera style and requires at least 2 cameraKeys",
                 self.name
             ));
         }
@@ -87,9 +85,9 @@ impl StoryClipInput {
             end_tick: self.end_tick,
             pre_roll_seconds: self.pre_roll_seconds,
             post_roll_seconds: self.post_roll_seconds,
-            victim_pov: false,
+            victim_pov: self.victim_pov,
             camera_style: self.camera_style,
-            camera_keys: Vec::new(),
+            camera_keys: self.camera_keys.clone(),
             presentation: self.presentation.map(Into::into),
         }
     }
@@ -117,71 +115,11 @@ impl StoryClipInput {
             effects: Vec::new(),
             transitions: TimelineClipTransitions::default(),
             text: None,
-            metadata: json!({
-                "camera_intent": self.camera_intent,
-                "camera_rationale": self.rationale,
-            }),
+            metadata: json!({}),
             group_id: None,
             link_group_id: None,
             keyframes: Vec::new(),
             speed_segments: Vec::new(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum StoryCameraIntent {
-    PlayerPov,
-    EstablishLocation,
-    FollowEntry,
-    RevealDuel,
-    HoldCrossfire,
-    RiseAfterClimax,
-    TransitionThroughSpace,
-}
-
-impl StoryCameraIntent {
-    pub(super) const ALL: [Self; 7] = [
-        Self::PlayerPov,
-        Self::EstablishLocation,
-        Self::FollowEntry,
-        Self::RevealDuel,
-        Self::HoldCrossfire,
-        Self::RiseAfterClimax,
-        Self::TransitionThroughSpace,
-    ];
-
-    fn allowed_styles(self) -> Vec<HlaeCameraStyle> {
-        [
-            HlaeCameraStyle::Pov,
-            HlaeCameraStyle::Orbit,
-            HlaeCameraStyle::Dolly,
-            HlaeCameraStyle::Static,
-            HlaeCameraStyle::Tracking,
-            HlaeCameraStyle::Crane,
-            HlaeCameraStyle::Flyby,
-        ]
-        .into_iter()
-        .filter(|style| self.supports(*style))
-        .collect()
-    }
-
-    pub(super) const fn supports(self, style: HlaeCameraStyle) -> bool {
-        match self {
-            Self::PlayerPov => matches!(style, HlaeCameraStyle::Pov),
-            Self::EstablishLocation => {
-                matches!(style, HlaeCameraStyle::Static | HlaeCameraStyle::Crane)
-            }
-            Self::FollowEntry => {
-                matches!(style, HlaeCameraStyle::Tracking | HlaeCameraStyle::Dolly)
-            }
-            Self::RevealDuel => {
-                matches!(style, HlaeCameraStyle::Dolly | HlaeCameraStyle::Orbit)
-            }
-            Self::HoldCrossfire => matches!(style, HlaeCameraStyle::Static),
-            Self::RiseAfterClimax => matches!(style, HlaeCameraStyle::Crane),
-            Self::TransitionThroughSpace => matches!(style, HlaeCameraStyle::Flyby),
         }
     }
 }
@@ -288,15 +226,7 @@ pub(super) fn reuse_compatible_story_take(
     clip.link_group_id = existing.link_group_id;
     clip.keyframes = existing.keyframes;
     clip.speed_segments = existing.speed_segments;
-    if let (Some(existing), Some(replanned)) =
-        (existing.metadata.as_object(), clip.metadata.as_object_mut())
-    {
-        for (key, value) in existing {
-            if key != "rationale" {
-                replanned.insert(key.clone(), value.clone());
-            }
-        }
-    }
+    clip.metadata = existing.metadata;
     clip.with_recorded_take(
         take_id,
         asset_id,

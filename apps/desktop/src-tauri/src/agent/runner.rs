@@ -1,21 +1,26 @@
-use std::{sync::Arc, time::Duration};
+use std::{
+    future::Future,
+    panic::{AssertUnwindSafe, catch_unwind},
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll},
+};
 
-use chrono::Utc;
-use serde_json::json;
+use serde_json::{Value, json};
 use tauri::ipc::Channel;
+use tokio::sync::Mutex;
 use uuid::Uuid;
 use vibe_cs_agent::{
     AgentConfig as EmbeddedAgentConfig, AgentProviderProtocol as EmbeddedAgentProviderProtocol,
     AgentRequest as EmbeddedAgentRequest, AgentStreamEvent as EmbeddedAgentStreamEvent,
     AgentToolHost, Cancellation,
 };
-use vibe_cs_domain::{AgentTurnMetadata, LlmParameterStyle, ProjectEditLease};
-use vibe_cs_storage::ProjectLeaseAcquire;
+use vibe_cs_domain::{AgentTurnMetadata, LlmParameterStyle};
 
-use crate::agent_context::{model_history, turn_context};
+use crate::agent_context::{app_overview_context, app_turn_context, model_history, turn_context};
 
 use super::{
-    evidence::load_project_evidence,
+    evidence::{load_demos_evidence, load_project_evidence},
     stream::{AgentTurnStream, CancelAgentOnDrop},
     tool_host::DesktopAgentToolHost,
     types::{
@@ -103,11 +108,10 @@ pub(super) async fn chat(
     }
     let _waiter = CancelAgentOnDrop(Arc::clone(&cancellation));
     let owned_state = state.clone();
-    // The supervisor outlives a dropped IPC waiter. It always owns terminal persistence.
+    // Single detached task so terminal turn state is persisted even if the IPC caller drops.
     tokio::spawn(async move {
         let stream = Arc::new(AgentTurnStream::new(on_event, Arc::clone(&cancellation)));
-        let result = run_owned_agent_chat(&owned_state, input.clone(), Arc::clone(&stream)).await;
-        stream.stop_heartbeat();
+        let result = run_turn(&owned_state, input.clone(), &stream).await;
         owned_state
             .cancellations
             .lock()
@@ -116,13 +120,13 @@ pub(super) async fn chat(
         result
     })
     .await
-    .map_err(|error| AgentCommandError::internal(format!("Agent supervisor failed: {error}")))?
+    .map_err(|error| AgentCommandError::internal(format!("Agent task failed: {error}")))?
 }
 
-async fn run_owned_agent_chat(
+async fn run_turn(
     state: &AgentBridge,
     input: AgentChatInput,
-    stream: Arc<AgentTurnStream>,
+    stream: &AgentTurnStream,
 ) -> Result<AgentChatResult, AgentCommandError> {
     let turn = state
         .storage
@@ -139,75 +143,44 @@ async fn run_owned_agent_chat(
     stream.send(AgentEvent::Started {
         session_id: input.session_id,
     });
-    let runner_state = state.clone();
-    let runner_input = input.clone();
-    let runner_stream = Arc::clone(&stream);
-    let session_lock = state.session_lock(input.session_id).await;
-    let session_guard = tokio::select! {
-        guard = session_lock.lock() => Some(guard),
+
+    let gate_guard = tokio::select! {
+        guard = state.turn_gate.lock() => Some(guard),
         () = stream.cancellation.cancelled() => None,
     };
-    let result = if session_guard.is_some() {
-        tokio::spawn(async move {
-            run_scheduled_agent_chat(
-                &runner_state,
-                &runner_input,
-                &runner_stream,
-                runner_input.session_id,
-                &runner_stream.cancellation,
-            )
-            .await
-        })
+
+    let result = if let Some(_guard) = gate_guard {
+        catch_unwind_future(execute_agent_request(
+            state,
+            &input,
+            stream,
+            input.session_id,
+            &stream.cancellation,
+        ))
         .await
-        .unwrap_or_else(|error| {
-            Err(AgentCommandError::internal(format!(
-                "Agent runner failed: {error}"
-            )))
+        .unwrap_or_else(|()| {
+            Err(AgentCommandError::internal(
+                "Agent execution panicked before completing the turn",
+            ))
         })
     } else {
         Err(AgentCommandError::unavailable(
             "agent request was cancelled",
         ))
     };
+
     stream.flush();
     let update = stream.build_terminal_update(result);
-    let mut retry_delay = Duration::from_millis(25);
-    let terminal = loop {
-        match state
-            .storage
-            .finish_agent_turn(
-                input.session_id,
-                input.request_id,
-                turn.id(),
-                update.clone(),
-            )
-            .await
-        {
-            Ok(Some(turn)) => break turn,
-            Ok(None) => {
-                return Err(AgentCommandError::internal(
-                    "Agent session disappeared before its turn finished",
-                ));
-            }
-            Err(error) if error.is_transient() => {
-                tokio::time::sleep(retry_delay).await;
-                retry_delay = (retry_delay * 2).min(Duration::from_secs(1));
-            }
-            Err(error) => {
-                if let Err(cleanup) = state
-                    .storage
-                    .release_agent_turn_lease(input.session_id, input.request_id)
-                    .await
-                {
-                    tracing::error!(%cleanup, "unable to release failed Agent turn lease");
-                }
-                return Err(AgentCommandError::internal(format!(
-                    "unable to save terminal Agent turn: {error}"
-                )));
-            }
-        }
-    };
-    stream.stop_heartbeat();
+    let terminal = state
+        .storage
+        .finish_agent_turn(input.session_id, input.request_id, turn.id(), update)
+        .await
+        .map_err(|error| {
+            AgentCommandError::internal(format!("unable to save terminal Agent turn: {error}"))
+        })?
+        .ok_or_else(|| {
+            AgentCommandError::internal("Agent session disappeared before its turn finished")
+        })?;
     stream.send(AgentEvent::Complete {
         turn: terminal.clone(),
     });
@@ -217,22 +190,11 @@ async fn run_owned_agent_chat(
     })
 }
 
-async fn run_scheduled_agent_chat(
-    state: &AgentBridge,
-    input: &AgentChatInput,
-    on_event: &AgentTurnStream,
-    session_id: Uuid,
-    cancellation: &Cancellation,
-) -> Result<AgentTurnMetadata, AgentCommandError> {
-    let _chat_permit = tokio::select! {
-        permit = state.chat_gate.acquire() => permit
-            .map_err(|_| AgentCommandError::unavailable("agent scheduler is closed"))?,
-        () = cancellation.cancelled() => return Err(AgentCommandError::unavailable("agent request was cancelled")),
-    };
-    run_agent_chat(state, input, on_event, session_id, cancellation).await
-}
-
-async fn run_agent_chat(
+#[expect(
+    clippy::too_many_lines,
+    reason = "single cohesive host turn setup supporting both Project-bound and App-wide turns"
+)]
+async fn execute_agent_request(
     state: &AgentBridge,
     input: &AgentChatInput,
     on_event: &AgentTurnStream,
@@ -249,69 +211,66 @@ async fn run_agent_chat(
         })?
         .ok_or_else(|| AgentCommandError::invalid("Agent session does not exist"))?;
     let history = model_history(&session, input.request_id).map_err(AgentCommandError::invalid)?;
-    let history_bytes = history
-        .iter()
-        .map(|message| message.role.len() + message.content.len())
-        .sum::<usize>();
     let (config, api_key) = resolved_agent_config(state).await?;
     if api_key.is_empty() || config.llm.model.is_empty() || config.llm.base_url.is_empty() {
         return Err(AgentCommandError::unavailable(
             "configure an AI provider in Vibe CS settings first",
         ));
     }
-    let project = state
-        .storage
-        .get_project(input.project_id)
-        .await
-        .map_err(|error| AgentCommandError::internal(format!("unable to read Project: {error}")))?
-        .ok_or_else(|| AgentCommandError::invalid("Project does not exist"))?;
-    let bundle = load_project_evidence(state, &project).await?;
     let mut workspace = serde_json::to_value(&input.workspace_context)
         .map_err(|error| AgentCommandError::internal(error.to_string()))?;
-    if let Some(object) = workspace.as_object_mut() {
-        object.insert(
-            "resources".to_owned(),
-            json!({
-                "demoIds": bundle.demo_ids,
-                "projectId": project.id,
-                "projectRevision": project.revision,
-            }),
-        );
-    }
+
+    let (context, cinematic, evidence) = if let Some(project_id) = input.project_id {
+        let project = state
+            .storage
+            .get_project(project_id)
+            .await
+            .map_err(|error| {
+                AgentCommandError::internal(format!("unable to read Project: {error}"))
+            })?
+            .ok_or_else(|| AgentCommandError::invalid("Project does not exist"))?;
+        let bundle = load_project_evidence(state, &project).await?;
+        if let Some(object) = workspace.as_object_mut() {
+            object.insert(
+                "resources".to_owned(),
+                json!({
+                    "demoIds": bundle.demo_ids,
+                    "projectId": project.id,
+                    "projectRevision": project.revision,
+                }),
+            );
+        }
+        let ctx = turn_context(&workspace, &project);
+        (ctx, bundle.cinematic, bundle.evidence)
+    } else {
+        let overview = app_overview_context(&state.storage)
+            .await
+            .map_err(AgentCommandError::internal)?;
+        let (cinematic, evidence) =
+            if let Some(active_demo_id) = input.workspace_context.active_demo_id {
+                match load_demos_evidence(state, &[active_demo_id]).await {
+                    Ok(bundle) => (bundle.cinematic, bundle.evidence),
+                    Err(_) => (Vec::new(), Value::Null),
+                }
+            } else {
+                (Vec::new(), Value::Null)
+            };
+        let ctx = app_turn_context(&workspace, overview);
+        (ctx, cinematic, evidence)
+    };
+
     let tool_host = Arc::new(DesktopAgentToolHost {
-        cinematic: bundle.cinematic,
-        evidence: bundle.evidence,
-        workspace: workspace.clone(),
+        cinematic,
+        evidence,
+        workspace,
         bridge: state.clone(),
-        project_id: project.id,
+        active_project_id: Mutex::new(input.project_id),
         session_id,
         turn_id: input.request_id,
     }) as Arc<dyn AgentToolHost>;
+
     let provider = config.llm.provider.clone();
     let model = config.llm.model.clone();
-    let context = turn_context(&workspace, &project);
-    let context_bytes = serde_json::to_vec(&json!({
-        "workspace": workspace,
-        "project": context.project,
-    }))
-    .map_err(|error| AgentCommandError::internal(error.to_string()))?
-    .len();
-    tracing::info!(
-        request_id = %input.request_id,
-        project_id = %project.id,
-        host_context_bytes = context_bytes,
-        model_history_messages = history.len(),
-        model_history_bytes = history_bytes,
-        "Agent context assembled"
-    );
-    let lease = acquire_project_lease(state, &project, session_id, input.request_id).await?;
-    let lease_heartbeat = spawn_lease_heartbeat(
-        state.storage.clone(),
-        project.id,
-        lease.id,
-        Arc::clone(&on_event.cancellation),
-    );
-    *on_event.heartbeat.lock().expect("Agent heartbeat lock") = Some(lease_heartbeat);
     let request = EmbeddedAgentRequest {
         request_id: input.request_id.to_string(),
         message: message.to_owned(),
@@ -325,7 +284,7 @@ async fn run_agent_chat(
                 LlmParameterStyle::OpenAi => EmbeddedAgentProviderProtocol::OpenAi,
                 LlmParameterStyle::Anthropic => EmbeddedAgentProviderProtocol::Anthropic,
             },
-            custom_instructions: config.llm.prompt,
+            custom_instructions: config.llm.prompt.trim().to_owned(),
             provider_parameters: config.llm.parameters,
         },
         context,
@@ -354,8 +313,9 @@ async fn run_agent_chat(
         vibe_cs_agent::AgentError::Stalled { timeout_seconds } => AgentCommandError::unavailable(
             format!("Agent 在 {timeout_seconds} 秒内没有产生新进展。"),
         ),
-    });
-    let usage = response?.usage;
+    })?;
+
+    let usage = response.usage;
     Ok(AgentTurnMetadata {
         provider,
         model,
@@ -364,62 +324,18 @@ async fn run_agent_chat(
         total_tokens: usage.map(|item| item.total_tokens),
         cached_input_tokens: usage.map(|item| item.cached_input_tokens),
         reasoning_tokens: usage.map(|item| item.reasoning_tokens),
-        // No provider pricing table is configured. Unknown is honest; zero
-        // would claim the call was free.
         estimated_cost_usd: None,
     })
 }
 
-async fn acquire_project_lease(
-    state: &AgentBridge,
-    project: &vibe_cs_domain::Project,
-    session_id: Uuid,
-    turn_id: Uuid,
-) -> Result<ProjectEditLease, AgentCommandError> {
-    let lease = ProjectEditLease {
-        id: Uuid::new_v4(),
-        project_id: project.id,
-        session_id,
-        turn_id,
-        base_revision: project.revision,
-        acquired_at: Utc::now(),
-        heartbeat_at: Utc::now(),
-    };
-    match state
-        .storage
-        .acquire_project_edit_lease(lease)
-        .await
-        .map_err(|error| {
-            AgentCommandError::internal(format!("unable to acquire Project edit lease: {error}"))
-        })? {
-        ProjectLeaseAcquire::Acquired(lease) => Ok(lease),
-        ProjectLeaseAcquire::Held(lease) => Err(AgentCommandError::unavailable(format!(
-            "Project is already being edited by Agent turn {}",
-            lease.turn_id
-        ))),
-    }
-}
-
-fn spawn_lease_heartbeat(
-    storage: vibe_cs_storage::Storage,
-    project_id: Uuid,
-    lease_id: Uuid,
-    cancellation: Arc<Cancellation>,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(10));
-        interval.tick().await;
-        loop {
-            interval.tick().await;
-            if !matches!(
-                storage
-                    .heartbeat_project_edit_lease(project_id, lease_id)
-                    .await,
-                Ok(true)
-            ) {
-                cancellation.cancel();
-                break;
-            }
+async fn catch_unwind_future<F: Future>(future: F) -> Result<F::Output, ()> {
+    let mut pinned = Box::pin(future);
+    std::future::poll_fn(move |cx: &mut Context<'_>| {
+        match catch_unwind(AssertUnwindSafe(|| Pin::as_mut(&mut pinned).poll(cx))) {
+            Ok(Poll::Ready(output)) => Poll::Ready(Ok(output)),
+            Ok(Poll::Pending) => Poll::Pending,
+            Err(_) => Poll::Ready(Err(())),
         }
     })
+    .await
 }

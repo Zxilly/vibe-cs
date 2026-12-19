@@ -33,15 +33,7 @@ impl AgentToolHost for TestToolHost {
         Ok(json!({"players":[],"rounds":[],"highlights":[]}))
     }
 
-    async fn read_cinematic_context(&self, _highlight_ids: &[String]) -> Result<Value, String> {
-        Ok(json!({"scenes":[]}))
-    }
-
-    async fn read_project_delivery(&self, _input: &Value) -> Result<Value, String> {
-        Ok(json!({"deliveryGate":{"ready":false},"latestExport":null}))
-    }
-
-    async fn apply_project_patch(&self, _input: Value) -> Result<Value, String> {
+    async fn edit_project(&self, _input: Value) -> Result<Value, String> {
         Err("not used by this test host".to_owned())
     }
 
@@ -94,9 +86,9 @@ fn current_turn_checkpoint_overrides_stale_project_facts() {
 
     let prompt = current_turn_prompt("How many clips are recorded?", &context);
 
-    assert!(prompt.contains("authoritative over every older project fact"));
-    assert!(prompt.contains("Marker-only edits use the checkpoint marker list"));
-    assert!(prompt.contains("When an exact clipId is known"));
+    assert!(prompt.contains("authoritative over older project facts"));
+    assert!(prompt.contains("Marker-only edits use the state marker list"));
+    assert!(prompt.contains("when an exact clipId is known"));
     assert!(prompt.contains("\"selectedClipIds\":[\"a\",\"b\"]"));
     assert!(prompt.contains("\"playheadSeconds\":12.5"));
     assert!(prompt.contains("\"rangeInSeconds\":10.0"));
@@ -112,12 +104,12 @@ fn current_turn_checkpoint_overrides_stale_project_facts() {
 fn hlae_marker_edits_do_not_require_story_context() {
     let prompt = system_prompt("");
 
-    assert!(prompt.contains("Marker-only edits use the Current Turn Checkpoint"));
-    assert!(prompt.contains("Never read a track for marker-only edits"));
+    assert!(prompt.contains("Marker-only edits use the live state marker list"));
+    assert!(prompt.contains("never read a track for marker-only edits"));
     assert!(prompt.contains("with the narrowest known clipIds"));
     assert!(prompt.contains("only when the requested scope is the whole Story"));
     assert!(prompt.contains("Apply reversible Project edits directly"));
-    assert!(!prompt.contains("Auto mode"));
+    assert!(!prompt.contains("cameraIntent"));
 }
 
 #[test]

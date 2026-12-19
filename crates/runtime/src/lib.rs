@@ -23,13 +23,9 @@ mod recording;
 mod recording_progress;
 mod replay_cache;
 mod round_replay_cache;
-mod session_retention;
 mod source_assets;
 
 use std::{path::PathBuf, sync::Arc};
-
-use tokio::sync::RwLock;
-use vibe_cs_integrations::GsiState;
 
 pub use analysis::{DemoWorkerSidecar, RuntimeAnalysisPort};
 pub use camera_geometry::CameraGeometry;
@@ -39,7 +35,7 @@ pub use demo_watch::RuntimeDemoWatchPort;
 pub use export::RuntimeExportPort;
 pub use hlae::{
     HlaeTakeMp4EncodeError, HlaeTakeMp4EncodeEvidence, HlaeTakeMp4EncodeRequest,
-    HlaeTakeStabilityError, HlaeTakeStabilityPolicy, RuntimeHlaePort, RuntimeHlaeSequenceEncoder,
+    HlaeTakeStabilityError, HlaeTakeStabilityPolicy, RuntimeHlaeSequenceEncoder,
     RuntimeManagedHlaeProcess, wait_for_stable_hlae_take,
 };
 pub use hlae_bridge_listener::{
@@ -56,11 +52,18 @@ pub use log_retention::prune_daily_logs;
 pub use media::RuntimeMediaPort;
 pub use player::RuntimePlayerPort;
 pub use recording::{
-    OrphanedRecordingRecovery, PreparedRecording, RecordingBackend, RecordingCancellation,
-    RuntimeRecordingPort,
+    PreparedRecording, RecordingBackend, RecordingCancellation, RuntimeRecordingPort,
 };
 pub use recording_progress::{RecordingProgressSink, RecordingStage};
 pub use source_assets::RuntimeSourceAssetPort;
+
+/// Bundled desktop runtime handles shared across HTTP routes and native renderers.
+#[derive(Debug)]
+pub struct BundledRuntime {
+    pub state: vibe_cs_application::AppState,
+    pub analysis: Arc<RuntimeAnalysisPort>,
+    pub source_assets: Arc<RuntimeSourceAssetPort>,
+}
 
 /// Composes the concrete local adapters used by the desktop host.
 ///
@@ -88,6 +91,23 @@ pub async fn build_app_state_with_bundled_runtime(
     hlae_root: PathBuf,
     demo_worker: Option<DemoWorkerSidecar>,
 ) -> vibe_cs_storage::Result<vibe_cs_application::AppState> {
+    build_bundled_runtime(storage, data_dir, hlae_root, demo_worker)
+        .await
+        .map(|bundled| bundled.state)
+}
+
+/// Composes the desktop runtime and returns the shared analysis and source-asset handles
+/// alongside [`vibe_cs_application::AppState`].
+///
+/// # Errors
+///
+/// Returns a storage error when durable analysis or download recovery fails.
+pub async fn build_bundled_runtime(
+    storage: vibe_cs_storage::Storage,
+    data_dir: PathBuf,
+    hlae_root: PathBuf,
+    demo_worker: Option<DemoWorkerSidecar>,
+) -> vibe_cs_storage::Result<BundledRuntime> {
     if let Err(error) = tokio::fs::create_dir_all(&data_dir).await {
         tracing::error!(%error, path = %data_dir.display(), "unable to create runtime data directory");
     }
@@ -147,17 +167,27 @@ pub async fn build_app_state_with_bundled_runtime(
         RuntimeCameraPreviewPort::new(storage.clone(), analysis.clone(), source_assets.clone())
             .with_thumbnail_cache_dir(data_dir.join("demo-preview-thumbnails")),
     );
-    let gsi_state = Arc::new(RwLock::new(GsiState::default()));
-    let integrations = Arc::new(RuntimeIntegrationPort::new_with_state(
+    let integrations = Arc::new(RuntimeIntegrationPort::new(
         storage.clone(),
         data_dir.clone(),
-        Arc::clone(&gsi_state),
+        hlae_root.clone(),
     ));
     match integrations.recover_orphaned_downloads().await? {
         0 => {}
         recovered => tracing::warn!(
             recovered,
             "recovered Steam downloads without a durable runtime owner"
+        ),
+    }
+    match storage
+        .recover_interrupted_media_proxy_generations(chrono::Utc::now())
+        .await?
+        .len()
+    {
+        0 => {}
+        recovered => tracing::warn!(
+            recovered,
+            "recovered interrupted media proxy generations after restart"
         ),
     }
     let recording = Arc::new(
@@ -174,24 +204,23 @@ pub async fn build_app_state_with_bundled_runtime(
     recording.recover_orphaned_jobs().await;
     let state = vibe_cs_application::AppState::new(storage.clone(), data_dir)
         .with_hlae_root(hlae_root)
-        .with_analysis(analysis)
+        .with_analysis(analysis.clone())
         .with_review(review)
         .with_cosmetics(cosmetics)
         .with_exports(exports)
         .with_media(media)
         .with_players(players)
-        .with_source_assets(source_assets)
+        .with_source_assets(source_assets.clone())
         .with_camera_preview(camera_preview)
         .with_integrations(integrations)
         .with_recording(recording);
     state.recover_recording_materializations().await?;
-    // §10.1 gap 2 / §10.5: retention is enforced by the runtime on a clock, not
-    // by the renderer at startup. See `session_retention`.
-    session_retention::start(storage.clone(), state.event_hub());
-    let demo_watch = Arc::new(
-        RuntimeDemoWatchPort::start(storage, state.event_hub(), config.demo_watch_paths).await,
-    );
-    Ok(state.with_demo_watch(demo_watch))
+    let demo_watch = Arc::new(RuntimeDemoWatchPort::start(storage, config.demo_watch_paths).await);
+    Ok(BundledRuntime {
+        state: state.with_demo_watch(demo_watch),
+        analysis,
+        source_assets,
+    })
 }
 
 #[cfg(test)]

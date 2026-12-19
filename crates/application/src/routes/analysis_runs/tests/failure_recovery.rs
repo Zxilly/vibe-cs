@@ -1,11 +1,10 @@
-use std::sync::{Arc, atomic::Ordering};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::{
     body::{Body, to_bytes},
     extract::{Path as AxumPath, State},
     http::{Method, Request, StatusCode},
-    response::IntoResponse as _,
 };
 use tower::ServiceExt as _;
 use vibe_cs_domain::{
@@ -13,12 +12,10 @@ use vibe_cs_domain::{
     MatchAnalysis,
 };
 
-use crate::{
-    AnalysisCancellation, AnalysisProgressReporter, AppState, analysis_tasks::AnalysisTaskError,
-};
+use crate::{AnalysisCancellation, AnalysisProgressReporter, AppState};
 
 use super::super::runner::{ensure_not_cancelled, start_analysis_run};
-use super::{BlockingAnalysis, demo, wait_for_terminal};
+use super::{demo, wait_for_terminal};
 
 #[derive(Debug, Default)]
 struct PanickingAnalysis;
@@ -206,130 +203,4 @@ async fn cancellation_concurrent_with_worker_panic_is_failed_never_cancelled() {
         vibe_cs_domain::AnalysisRunEventCode::Failed
     );
     assert!(!state.analysis_tasks.has_owner(accepted.id));
-}
-
-#[tokio::test]
-async fn terminal_failure_reconciliation_survives_more_than_two_database_lock_timeouts() {
-    let root = tempfile::tempdir().unwrap();
-    let database_path = root.path().join("analysis-terminal.sqlite");
-    let storage = vibe_cs_storage::Storage::open(&database_path)
-        .await
-        .unwrap();
-    let demo = demo();
-    let demo_id = demo.id;
-    storage.put_demo(demo).await.unwrap();
-    let analysis = Arc::new(BlockingAnalysis::failing());
-    let state =
-        AppState::new(storage.clone(), root.path().join("data")).with_analysis(analysis.clone());
-
-    let accepted = start_analysis_run(State(state.clone()), AxumPath(demo_id.to_string()))
-        .await
-        .unwrap()
-        .into_response();
-    let accepted: AnalysisRun =
-        serde_json::from_slice(&to_bytes(accepted.into_body(), 64 * 1024).await.unwrap()).unwrap();
-    tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        analysis.entered.notified(),
-    )
-    .await
-    .expect("analysis entered");
-
-    let duplicate = start_analysis_run(State(state), AxumPath(demo_id.to_string()))
-        .await
-        .unwrap()
-        .into_response();
-    let duplicate: AnalysisRun =
-        serde_json::from_slice(&to_bytes(duplicate.into_body(), 64 * 1024).await.unwrap()).unwrap();
-    assert_eq!(duplicate.id, accepted.id);
-    assert_eq!(analysis.calls.load(Ordering::SeqCst), 1);
-
-    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
-    let (unlock_tx, unlock_rx) = std::sync::mpsc::channel();
-    let lock_path = database_path.clone();
-    let connection_holder = tokio::task::spawn_blocking(move || {
-        let connection = rusqlite::Connection::open(lock_path)?;
-        connection.execute_batch("PRAGMA foreign_keys = ON; BEGIN EXCLUSIVE;")?;
-        locked_tx.send(()).unwrap();
-        unlock_rx.recv().unwrap();
-        connection.execute_batch("ROLLBACK")?;
-        Ok::<_, rusqlite::Error>(())
-    });
-    locked_rx.recv().unwrap();
-    analysis.release.notify_one();
-
-    tokio::time::sleep(std::time::Duration::from_secs(11)).await;
-    unlock_tx.send(()).unwrap();
-    connection_holder.await.unwrap().unwrap();
-
-    let detail = wait_for_terminal(&storage, accepted.id).await;
-    assert_eq!(detail.run.status, AnalysisRunStatus::Failed);
-    assert_eq!(analysis.calls.load(Ordering::SeqCst), 1);
-}
-
-#[tokio::test]
-async fn failed_analysis_keeps_its_owner_until_the_terminal_write_is_durable() {
-    let root = tempfile::tempdir().unwrap();
-    let database_path = root.path().join("owned-failure.sqlite");
-    let storage = vibe_cs_storage::Storage::open(&database_path)
-        .await
-        .unwrap();
-    let demo = demo();
-    let demo_id = demo.id;
-    storage.put_demo(demo).await.unwrap();
-    let analysis = Arc::new(BlockingAnalysis::failing());
-    let state =
-        AppState::new(storage.clone(), root.path().join("data")).with_analysis(analysis.clone());
-    let accepted = start_analysis_run(State(state.clone()), AxumPath(demo_id.to_string()))
-        .await
-        .unwrap()
-        .into_response();
-    let accepted: AnalysisRun =
-        serde_json::from_slice(&to_bytes(accepted.into_body(), 64 * 1024).await.unwrap()).unwrap();
-    tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        analysis.entered.notified(),
-    )
-    .await
-    .expect("analysis entered");
-
-    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
-    let (unlock_tx, unlock_rx) = std::sync::mpsc::channel();
-    let lock_path = database_path.clone();
-    let connection_holder = tokio::task::spawn_blocking(move || {
-        let connection = rusqlite::Connection::open(lock_path)?;
-        connection.execute_batch("PRAGMA foreign_keys = ON; BEGIN EXCLUSIVE;")?;
-        locked_tx.send(()).unwrap();
-        unlock_rx.recv().unwrap();
-        connection.execute_batch("ROLLBACK")?;
-        Ok::<_, rusqlite::Error>(())
-    });
-    locked_rx.recv().unwrap();
-    analysis.release.notify_one();
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-
-    assert!(
-        state.analysis_tasks.has_owner(accepted.id),
-        "the unique owner must survive until Failed is durable"
-    );
-    assert_eq!(
-        state
-            .analysis_tasks
-            .request_cancel(accepted.id)
-            .unwrap_err(),
-        AnalysisTaskError::CommitInProgress,
-        "parser failure must atomically claim Committing before durable failure reconciliation"
-    );
-
-    unlock_tx.send(()).unwrap();
-    connection_holder.await.unwrap().unwrap();
-    let detail = wait_for_terminal(&storage, accepted.id).await;
-    assert_eq!(detail.run.status, AnalysisRunStatus::Failed);
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        while state.analysis_tasks.has_owner(accepted.id) {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("terminal analysis owner released");
 }

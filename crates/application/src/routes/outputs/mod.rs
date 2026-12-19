@@ -12,7 +12,7 @@ mod tests_recovery;
 use axum::{
     Router,
     http::StatusCode,
-    routing::{get, patch, post},
+    routing::{delete, get, post},
 };
 use uuid::Uuid;
 
@@ -21,7 +21,6 @@ use crate::{ApiError, ApiResult, AppState};
 pub(crate) use self::types::OutputMediaInfo;
 use self::types::{OutputKind, StoredOutput};
 
-const MAXIMUM_BATCH_SIZE: usize = 200;
 const MAXIMUM_OUTPUT_SCAN_PER_KIND: u32 = 2_000;
 const MAXIMUM_STAGED_CLEANUP: usize = 200;
 const RECORDINGS_DIRECTORY: &str = "recordings";
@@ -32,17 +31,10 @@ const TRASH_DIRECTORY: &str = ".output-trash";
 pub(crate) fn router() -> Router<AppState> {
     Router::new()
         .route("/api/outputs", get(listing::list_outputs))
-        .route(
-            "/api/outputs/{kind}/{id}",
-            patch(mutations::rename_output).delete(mutations::delete_output),
-        )
+        .route("/api/outputs/{kind}/{id}", delete(mutations::delete_output))
         .route(
             "/api/outputs/{kind}/{id}/stream",
             get(listing::stream_output).head(listing::head_output),
-        )
-        .route(
-            "/api/outputs/batch-delete",
-            post(mutations::batch_delete_outputs),
         )
         .route(
             "/api/outputs/cleanup-missing",
@@ -75,18 +67,6 @@ async fn load_output(state: &AppState, kind: OutputKind, id: Uuid) -> ApiResult<
     }
 }
 
-async fn persist_output(state: &AppState, output: StoredOutput) -> ApiResult<()> {
-    match output {
-        StoredOutput::Recording(clip) => {
-            state.storage.put_recorded_clip(clip).await?;
-        }
-        StoredOutput::Export(record) => {
-            state.storage.put_export_job(record).await?;
-        }
-    }
-    Ok(())
-}
-
 async fn delete_output_record(state: &AppState, output: &StoredOutput) -> ApiResult<bool> {
     let deleted = match output {
         StoredOutput::Recording(clip) => state.storage.delete_recorded_clip(clip.id).await?,
@@ -97,14 +77,6 @@ async fn delete_output_record(state: &AppState, output: &StoredOutput) -> ApiRes
     } else {
         Err(ApiError::not_found("output record"))
     }
-}
-
-fn publish_output_change(state: &AppState, kind: OutputKind, id: Uuid, action: &str) {
-    let topic = match kind {
-        OutputKind::Recording => "recorded_clip",
-        OutputKind::Export => "export_job",
-    };
-    state.events.publish(topic, action, Some(id));
 }
 
 fn parse_id(id: &str) -> ApiResult<Uuid> {

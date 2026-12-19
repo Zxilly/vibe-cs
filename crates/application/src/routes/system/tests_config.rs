@@ -1,38 +1,9 @@
-use axum::extract::State;
 use vibe_cs_domain::AppConfig;
 
-use crate::{ApiJson, AppState};
-
 use super::{
-    config::{ConfigDto, merge_llm_api_key, put_config, validate_config},
+    config::{ConfigDto, merge_llm_api_key, validate_config},
     directory_usage,
 };
-
-#[test]
-fn public_config_uses_only_canonical_current_fields() {
-    let config = AppConfig {
-        locale: "en-US".to_owned(),
-        cs2_path: "C:/Game/game.exe".to_owned(),
-        ..AppConfig::default()
-    };
-    let dto = ConfigDto::from(config);
-    assert_eq!(dto.locale, "en-US");
-    assert_eq!(dto.cs2_path, "C:/Game/game.exe");
-    let json = serde_json::to_string(&dto).expect("serialize public config");
-    for retired in [
-        "language",
-        "game_path",
-        "output_directory",
-        "analysis_mode",
-        "obs",
-        "ffmpeg_path",
-        "ffprobe_path",
-        "preferred_encoder",
-        "hlae_path",
-    ] {
-        assert!(!json.contains(&format!("\"{retired}\"")));
-    }
-}
 
 #[test]
 fn config_response_exposes_only_native_hlae_recording_controls() {
@@ -72,14 +43,6 @@ fn serialized_config_never_contains_credentials() {
     config.steam.known_share_code = "steam-share-private-value".to_owned();
     let dto = ConfigDto::from(config);
     let json = serde_json::to_string(&dto).expect("serialize config response");
-    assert!(!json.contains("\"obs\""));
-    assert!(!json.contains("obs_host"));
-    assert!(!json.contains("obs_port"));
-    assert!(!json.contains("obs_has_password"));
-    assert!(!json.contains("ffmpeg_path"));
-    assert!(!json.contains("ffprobe_path"));
-    assert!(!json.contains("preferred_encoder"));
-    assert!(!json.contains("hlae_path"));
     assert!(!json.contains("llm-private-value"));
     assert!(!json.contains("steam-api-private-value"));
     assert!(!json.contains("steam-auth-private-value"));
@@ -89,39 +52,6 @@ fn serialized_config_never_contains_credentials() {
     assert!(json.contains("\"steam_has_authentication_code\":true"));
     assert!(json.contains("\"steam_has_share_code\":true"));
     assert!(json.contains("\"clear_llm_api_key\":false"));
-}
-
-#[tokio::test]
-async fn retired_configuration_fields_are_rejected() {
-    let directory = tempfile::tempdir().expect("temporary directory");
-    let storage = vibe_cs_storage::Storage::open_in_memory()
-        .await
-        .expect("storage");
-    let state = AppState::new(storage, directory.path().to_path_buf());
-    let canonical = serde_json::to_value(ConfigDto::from(AppConfig::default()))
-        .expect("serialize public configuration");
-    for (path, value) in [
-        ("obs", serde_json::json!({ "host": "127.0.0.1" })),
-        ("ffmpeg_path", serde_json::json!("C:\\Tools\\ffmpeg.exe")),
-        ("ffprobe_path", serde_json::json!("C:\\Tools\\ffprobe.exe")),
-        ("preferred_encoder", serde_json::json!("h264_nvenc")),
-        ("hlae_path", serde_json::json!("C:\\Tools\\HLAE.exe")),
-    ] {
-        let mut payload = canonical.clone();
-        payload[path] = value;
-        assert!(
-            put_config(State(state.clone()), ApiJson(payload))
-                .await
-                .is_err()
-        );
-    }
-    let mut recording_payload = canonical;
-    recording_payload["recording"]["capture_delay_ms"] = serde_json::json!(250);
-    assert!(
-        put_config(State(state), ApiJson(recording_payload))
-            .await
-            .is_err()
-    );
 }
 
 #[test]

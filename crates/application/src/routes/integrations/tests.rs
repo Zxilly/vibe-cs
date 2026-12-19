@@ -4,39 +4,136 @@ use std::sync::{
 };
 
 use async_trait::async_trait;
-use axum::response::IntoResponse;
+use chrono::Utc;
 use tokio::sync::Mutex;
-use vibe_cs_domain::DomainError;
+use uuid::Uuid;
+use vibe_cs_domain::{
+    DomainError, LlmConfig, MatchDownloadJob, MatchDownloadStatus,
+    MatchHistoryQuery as DomainQuery, Page, SteamMatchRecord,
+};
 
 use super::*;
-use crate::IntegrationPort;
+use crate::{
+    DemoPlaybackLaunch, DemoPlaybackLaunchRequest, DemoPlaybackStop, IntegrationPort,
+    LlmCapabilities, LlmProtocol, LlmTestResult, MatchHistorySyncResult,
+};
 
 #[derive(Debug, Default)]
 struct CapturingIntegrations {
     calls: AtomicUsize,
-    requests: Mutex<Vec<(String, Value)>>,
+    events: Mutex<Vec<String>>,
+    last_history: Mutex<Option<DomainQuery>>,
+    last_llm: Mutex<Option<LlmConfig>>,
+    last_download: Mutex<Option<String>>,
+    last_cancel: Mutex<Option<Uuid>>,
+}
+
+fn stub_download_job(id: Uuid, match_record_id: String) -> MatchDownloadJob {
+    let now = Utc::now();
+    MatchDownloadJob {
+        id,
+        match_record_id,
+        status: MatchDownloadStatus::Queued,
+        downloaded_bytes: 0,
+        total_bytes: None,
+        progress: 0.0,
+        demo_id: None,
+        error: None,
+        error_code: None,
+        created_at: now,
+        updated_at: now,
+    }
 }
 
 #[async_trait]
 impl IntegrationPort for CapturingIntegrations {
-    async fn request(&self, capability: &str, request: Value) -> Result<Value, DomainError> {
+    async fn llm_test(&self, config: LlmConfig) -> Result<LlmTestResult, DomainError> {
         self.calls.fetch_add(1, Ordering::Relaxed);
-        self.requests
+        self.events.lock().await.push("llm_test".to_owned());
+        *self.last_llm.lock().await = Some(config.clone());
+        Ok(LlmTestResult {
+            ok: true,
+            provider: config.provider,
+            model: config.model,
+            capabilities: LlmCapabilities {
+                protocol: LlmProtocol::OpenaiChatCompletions,
+                chat: true,
+                stream: true,
+                tools: true,
+            },
+        })
+    }
+
+    async fn play_demo(
+        &self,
+        _request: DemoPlaybackLaunchRequest,
+    ) -> Result<DemoPlaybackLaunch, DomainError> {
+        Err(DomainError::DependencyUnavailable("demo_play".to_owned()))
+    }
+
+    async fn stop_demo(&self, _session_token: Uuid) -> Result<DemoPlaybackStop, DomainError> {
+        Err(DomainError::DependencyUnavailable("demo_stop".to_owned()))
+    }
+
+    async fn list_match_history(
+        &self,
+        query: DomainQuery,
+    ) -> Result<Page<SteamMatchRecord>, DomainError> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        self.events.lock().await.push("match_history".to_owned());
+        *self.last_history.lock().await = Some(query);
+        Ok(Page {
+            items: Vec::new(),
+            total: 0,
+            page: 1,
+            page_size: 50,
+        })
+    }
+
+    async fn sync_match_history(&self) -> Result<MatchHistorySyncResult, DomainError> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        self.events
             .lock()
             .await
-            .push((capability.to_owned(), request));
-        if capability == "llm_test" {
-            return Ok(json!({
-                "ok": true,
-                "capabilities": {
-                    "protocol": "openai_chat_completions",
-                    "chat": true,
-                    "stream": true,
-                    "tools": true
-                }
-            }));
-        }
-        Ok(json!({ "accepted": true }))
+            .push("match_history_sync".to_owned());
+        Ok(MatchHistorySyncResult {
+            synced: 0,
+            created: 0,
+            total: 0,
+            cursor_advanced: false,
+        })
+    }
+
+    async fn start_match_download(
+        &self,
+        match_id: String,
+    ) -> Result<MatchDownloadJob, DomainError> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        self.events
+            .lock()
+            .await
+            .push("match_history_download".to_owned());
+        *self.last_download.lock().await = Some(match_id.clone());
+        Ok(stub_download_job(Uuid::new_v4(), match_id))
+    }
+
+    async fn list_active_match_downloads(&self) -> Result<Vec<MatchDownloadJob>, DomainError> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        self.events
+            .lock()
+            .await
+            .push("match_history_downloads_active".to_owned());
+        Ok(Vec::new())
+    }
+
+    async fn cancel_match_download(&self, job_id: Uuid) -> Result<MatchDownloadJob, DomainError> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        self.events
+            .lock()
+            .await
+            .push("match_history_download_cancel".to_owned());
+        *self.last_cancel.lock().await = Some(job_id);
+        Ok(stub_download_job(job_id, "account:match".to_owned()))
     }
 }
 
@@ -51,146 +148,33 @@ async fn test_state(integrations: Arc<CapturingIntegrations>) -> (tempfile::Temp
 }
 
 #[tokio::test]
-async fn playback_status_is_a_read_only_integration_capability() {
-    let integrations = Arc::new(CapturingIntegrations::default());
-    let (_directory, state) = test_state(Arc::clone(&integrations)).await;
-
-    let response = playback_status(State(state)).await.expect("status");
-
-    assert_eq!(response.0["accepted"], true);
-    let requests = integrations.requests.lock().await;
-    assert_eq!(
-        requests.as_slice(),
-        &[("demo_playback_status".to_owned(), Value::Null)]
-    );
-}
-
-#[tokio::test]
-async fn recovery_status_does_not_require_a_persisted_game_path() {
-    let integrations = Arc::new(CapturingIntegrations::default());
-    let (_directory, state) = test_state(Arc::clone(&integrations)).await;
-
-    let response = recovery_status(State(state))
-        .await
-        .expect("recovery status");
-
-    assert_eq!(response.0["accepted"], true);
-    let requests = integrations.requests.lock().await;
-    assert_eq!(
-        requests.as_slice(),
-        &[("config_backup_status".to_owned(), Value::Null)]
-    );
-}
-
-#[tokio::test]
-async fn gsi_ingest_authenticates_strips_secret_and_rejects_stale_payloads() {
-    let integrations = Arc::new(CapturingIntegrations::default());
-    let (_directory, state) = test_state(Arc::clone(&integrations)).await;
-
-    let error = gsi_ingest(
-        State(state.clone()),
-        ApiJson(json!({
-            "auth": { "token": "wrong" },
-            "provider": { "appid": 730, "timestamp": 10 }
-        })),
-    )
-    .await
-    .expect_err("wrong token must fail");
-    assert_eq!(error.into_response().status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(integrations.calls.load(Ordering::Relaxed), 0);
-
-    let token = state.gsi_token().to_owned();
-    let accepted = gsi_ingest(
-        State(state.clone()),
-        ApiJson(json!({
-            "auth": { "token": token },
-            "provider": { "appid": 730, "timestamp": 10 },
-            "map": { "name": "de_mirage" }
-        })),
-    )
-    .await
-    .expect("valid payload");
-    assert_eq!(accepted.0["accepted"], true);
-    let requests = integrations.requests.lock().await;
-    assert_eq!(requests.len(), 1);
-    assert!(requests[0].1.get("auth").is_none());
-    drop(requests);
-
-    let stale_response = gsi_ingest(
-        State(state.clone()),
-        ApiJson(json!({
-            "auth": { "token": state.gsi_token() },
-            "provider": { "appid": 730, "timestamp": 9 }
-        })),
-    )
-    .await
-    .expect("stale payload response");
-    assert_eq!(stale_response.0["accepted"], false);
-    assert_eq!(stale_response.0["stale"], true);
-    assert_eq!(integrations.calls.load(Ordering::Relaxed), 1);
-}
-
-#[tokio::test]
-async fn gsi_install_overrides_client_token_with_server_secret() {
-    let integrations = Arc::new(CapturingIntegrations::default());
-    let (_directory, state) = test_state(Arc::clone(&integrations)).await;
-    state
-        .storage
-        .put_config(vibe_cs_domain::AppConfig {
-            cs2_path: "configured".to_owned(),
-            ..vibe_cs_domain::AppConfig::default()
-        })
-        .await
-        .expect("config");
-    let _response = gsi_install(
-        State(state.clone()),
-        ApiJson(json!({
-            "uri": "http://127.0.0.1:47831/api/gsi/cs2",
-            "token": "client-controlled"
-        })),
-    )
-    .await
-    .expect("install request");
-    let requests = integrations.requests.lock().await;
-    assert_eq!(requests[0].0, "gsi_install");
-    assert_eq!(requests[0].1["token"], state.gsi_token());
-    assert_ne!(requests[0].1["token"], "client-controlled");
-}
-
-#[tokio::test]
 async fn llm_connection_test_forwards_unsaved_form_configuration() {
     let integrations = Arc::new(CapturingIntegrations::default());
     let (_directory, state) = test_state(Arc::clone(&integrations)).await;
-    let llm_request = json!({
-        "provider": "openai-compatible",
-        "model": "test-model",
-        "base_url": "https://example.test/v1",
-        "api_key": "temporary",
-        "prompt": ""
-    });
+    let llm_config = LlmConfig {
+        provider: "openai-compatible".to_owned(),
+        model: "test-model".to_owned(),
+        base_url: "https://example.test/v1".to_owned(),
+        api_key: "temporary".to_owned(),
+        ..LlmConfig::default()
+    };
 
-    let llm_response = llm_test(State(state), ApiJson(llm_request.clone()))
+    let llm_response = llm_test(State(state), ApiJson(llm_config.clone()))
         .await
         .expect("LLM test request");
-    assert_eq!(llm_response.0["capabilities"]["chat"], true);
-    assert_eq!(llm_response.0["capabilities"]["stream"], true);
-    assert_eq!(llm_response.0["capabilities"]["tools"], true);
-
-    let requests = integrations.requests.lock().await;
-    assert_eq!(requests[0], ("llm_test".to_owned(), llm_request));
+    assert!(llm_response.0.capabilities.chat);
+    assert!(llm_response.0.capabilities.stream);
+    assert!(llm_response.0.capabilities.tools);
+    assert_eq!(
+        integrations.last_llm.lock().await.as_ref(),
+        Some(&llm_config)
+    );
 }
 
 #[tokio::test]
 async fn match_history_routes_forward_paging_sync_and_job_controls() {
     let integrations = Arc::new(CapturingIntegrations::default());
     let (_directory, state) = test_state(Arc::clone(&integrations)).await;
-    let steam_request = json!({
-        "steam_id": "76561198000000000",
-        "web_api_key": "ephemeral-key",
-        "authentication_code": "ABCD-EFGHI-JKLM",
-        "known_share_code": "CSGO-ABCDE-ABCDE-ABCDE-ABCDE-ABCDE",
-        "maximum_results": 20
-    });
 
     let _ = match_history(
         State(state.clone()),
@@ -206,38 +190,43 @@ async fn match_history_routes_forward_paging_sync_and_job_controls() {
     let _ = match_history_sync(State(state.clone()))
         .await
         .expect("sync history");
-    let _ = match_history_test(State(state.clone()), ApiJson(steam_request.clone()))
-        .await
-        .expect("test history");
     let _ = match_history_download(
         State(state.clone()),
-        ApiJson(json!({ "match_id": "account:match" })),
+        ApiJson(MatchHistoryDownloadRequest {
+            match_id: "account:match".to_owned(),
+        }),
     )
     .await
     .expect("start download");
     let _ = match_history_active_downloads(State(state.clone()))
         .await
         .expect("list active downloads");
-    let job_id = uuid::Uuid::new_v4().to_string();
-    let _ = match_history_download_status(State(state.clone()), AxumPath(job_id.clone()))
-        .await
-        .expect("download status");
-    let _ = match_history_download_cancel(State(state), AxumPath(job_id.clone()))
+    let job_id = Uuid::new_v4();
+    let _ = match_history_download_cancel(State(state), AxumPath(job_id.to_string()))
         .await
         .expect("cancel download");
 
-    let requests = integrations.requests.lock().await;
-    assert_eq!(requests[0].0, "match_history");
-    assert_eq!(requests[0].1["page"], 2);
-    assert_eq!(requests[0].1["page_size"], 25);
-    assert_eq!(requests[0].1["search"], "nuke");
-    assert_eq!(requests[1].0, "match_history_sync");
+    let events = integrations.events.lock().await;
     assert_eq!(
-        requests[2],
-        ("match_history_test".to_owned(), steam_request)
+        *events,
+        vec![
+            "match_history",
+            "match_history_sync",
+            "match_history_download",
+            "match_history_downloads_active",
+            "match_history_download_cancel",
+        ]
     );
-    assert_eq!(requests[3].1["match_id"], "account:match");
-    assert_eq!(requests[4].0, "match_history_downloads_active");
-    assert_eq!(requests[5].1["job_id"], job_id);
-    assert_eq!(requests[6].0, "match_history_download_cancel");
+    let history = integrations.last_history.lock().await;
+    assert_eq!(history.as_ref().and_then(|q| q.page), Some(2));
+    assert_eq!(history.as_ref().and_then(|q| q.page_size), Some(25));
+    assert_eq!(
+        history.as_ref().and_then(|q| q.search.as_deref()),
+        Some("nuke")
+    );
+    assert_eq!(
+        integrations.last_download.lock().await.as_deref(),
+        Some("account:match")
+    );
+    assert_eq!(*integrations.last_cancel.lock().await, Some(job_id));
 }

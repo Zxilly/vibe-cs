@@ -9,7 +9,6 @@ use super::story_input;
 use crate::agent::{
     cinematic::{CinematicHighlight, canonical_highlight_id, cinematic_scene_from_replay},
     evidence::series_evidence_analysis,
-    story::StoryCameraIntent,
 };
 
 fn replay_artifact(frame_count: usize) -> RoundReplayArtifact {
@@ -113,18 +112,11 @@ fn cinematic_context_reports_non_pov_camera_feasibility() {
         let camera = &recommendation["cameraFeasibility"];
         let style: HlaeCameraStyle =
             serde_json::from_value(camera["recommendedCameraStyle"].clone()).unwrap();
-        let intents: Vec<StoryCameraIntent> =
-            serde_json::from_value(camera["recommendedCameraIntents"].clone())
-                .expect("recommended style must disclose legal intents");
-        assert_ne!(intents.len(), 0);
-        for intent in intents {
-            let mut input = story_input();
-            input.camera_style = style;
-            input.camera_intent = intent;
-            input
-                .validate_camera_design()
-                .expect("recommended pair must pass the actual validator");
-        }
+        let mut input = story_input();
+        input.camera_style = style;
+        input
+            .validate_camera_design()
+            .expect("recommended style must pass camera validation");
     }
 }
 

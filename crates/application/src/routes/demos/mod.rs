@@ -30,9 +30,10 @@ use self::catalog::{
 use self::export::export_demos;
 use self::import::import_paths;
 use self::playback::{
-    clear_replay_cache, get_analysis, get_heatmap, get_preview_thumbnail, get_replay_binary,
-    get_replay_cache_status, get_timeline_events, play_demo, preflight_demo, stop_playback,
+    get_analysis, get_heatmap, get_preview_thumbnail, get_replay_binary, get_timeline_events,
+    play_demo, stop_playback,
 };
+pub use self::scan::demo_file_matches_catalog;
 use self::scan::scan_demos;
 
 const MAXIMUM_PLAYBACK_REQUEST_BYTES: usize = 1024;
@@ -77,15 +78,7 @@ pub(crate) fn router() -> Router<AppState> {
             get(get_preview_thumbnail),
         )
         .route("/api/demos/{id}/replay.bin", get(get_replay_binary))
-        .route(
-            "/api/replay-cache",
-            get(get_replay_cache_status).delete(clear_replay_cache),
-        )
         .route("/api/demos/{id}/heatmap", get(get_heatmap))
-        .route(
-            "/api/demos/{id}/playback/preflight",
-            post(preflight_demo).layer(DefaultBodyLimit::max(MAXIMUM_PLAYBACK_REQUEST_BYTES)),
-        )
         .route(
             "/api/demos/{id}/play",
             post(play_demo).layer(DefaultBodyLimit::max(MAXIMUM_PLAYBACK_REQUEST_BYTES)),

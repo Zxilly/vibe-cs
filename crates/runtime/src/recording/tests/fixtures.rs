@@ -45,9 +45,6 @@ pub(super) async fn persist_completed_analysis(
         .bind_analysis_run_input(run_id, fingerprint.clone())
         .await?;
     storage.mark_analysis_parser_started(run_id).await?;
-    storage
-        .mark_analysis_input_revalidation_started(run_id)
-        .await?;
     storage.mark_analysis_projection_started(run_id).await?;
     storage
         .complete_analysis_run(run_id, analysis, fingerprint)
@@ -293,7 +290,6 @@ pub(super) async fn fixture(
     .expect("analysis");
     let job = RecordingJob {
         id: Uuid::new_v4(),
-        retry_of: None,
         status: JobStatus::Queued,
         items: vec![RecordingRequest {
             id: Some(Uuid::new_v4()),

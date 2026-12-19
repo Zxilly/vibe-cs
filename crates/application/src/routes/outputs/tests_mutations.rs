@@ -1,42 +1,24 @@
 use std::path::PathBuf;
 
-use axum::{
-    extract::{Path, State},
-    http::StatusCode,
-};
+use axum::http::StatusCode;
 use chrono::Utc;
 use tempfile::TempDir;
 use tokio::fs;
 use uuid::Uuid;
 use vibe_cs_domain::RecordedClip;
 
-use crate::{ApiError, ApiJson, AppState};
+use crate::{ApiError, AppState};
 
 use super::{
     EXPORTS_DIRECTORY, RECORDINGS_DIRECTORY,
     cleanup::CleanupMissingRequest,
-    filesystem::{
-        ManagedRoots, delete_managed_file_with_rollback, inspect_output_path,
-        move_file_without_overwrite, validate_output_file_name,
-    },
-    load_output,
-    mutations::{
-        BatchDeleteRequest, DeleteOutputQuery, RenameOutputRequest, delete_stored_output,
-        rename_output,
-    },
-    persist_output,
+    filesystem::{ManagedRoots, delete_managed_file_with_rollback, move_file_without_overwrite},
+    mutations::{DeleteOutputQuery, delete_stored_output},
     types::{OutputKind, OutputListQuery},
 };
 
 #[test]
 fn output_requests_reject_fields_outside_the_current_contract() {
-    assert!(
-        serde_json::from_value::<RenameOutputRequest>(serde_json::json!({
-            "file_name": "renamed.mp4",
-            "unexpected": true
-        }))
-        .is_err()
-    );
     assert!(
         serde_json::from_value::<OutputListQuery>(serde_json::json!({
             "page": 1,
@@ -53,82 +35,12 @@ fn output_requests_reject_fields_outside_the_current_contract() {
     );
     assert!(serde_json::from_value::<DeleteOutputQuery>(serde_json::json!({})).is_err());
     assert!(
-        serde_json::from_value::<BatchDeleteRequest>(serde_json::json!({
-            "items": [],
-            "delete_files": false,
-            "unexpected": true
-        }))
-        .is_err()
-    );
-    assert!(
-        serde_json::from_value::<BatchDeleteRequest>(serde_json::json!({
-            "items": []
-        }))
-        .is_err()
-    );
-    assert!(
         serde_json::from_value::<CleanupMissingRequest>(serde_json::json!({
             "kind": null,
             "unexpected": true
         }))
         .is_err()
     );
-}
-
-#[test]
-fn output_file_names_reject_escape_and_reserved_names() {
-    for unsafe_name in [
-        "../round.mp4",
-        "folder/round.mp4",
-        r"folder\round.mp4",
-        "CON.mp4",
-        "round.mp4.",
-        "round?.mp4",
-    ] {
-        assert!(
-            validate_output_file_name(unsafe_name).is_err(),
-            "{unsafe_name}"
-        );
-    }
-    assert!(validate_output_file_name("round-12 ace.mp4").is_ok());
-}
-
-#[tokio::test]
-async fn managed_rename_updates_file_and_record() {
-    let fixture = Fixture::new().await;
-    let clip = fixture.recorded_clip("opening.mp4").await;
-    let roots = ManagedRoots::discover(fixture.root.path())
-        .await
-        .expect("managed roots");
-    let mut output = load_output(&fixture.state, OutputKind::Recording, clip.id)
-        .await
-        .expect("load output");
-    let source = inspect_output_path(output.path(), &roots)
-        .await
-        .canonical_path
-        .expect("source path");
-    let destination = source.parent().expect("parent").join("renamed.mp4");
-    move_file_without_overwrite(&source, &destination)
-        .await
-        .expect("rename file");
-    output.set_path(destination.to_string_lossy().into_owned());
-    persist_output(&fixture.state, output)
-        .await
-        .expect("persist rename");
-
-    assert!(!source.exists());
-    assert_eq!(
-        std::fs::read(&destination).expect("renamed bytes"),
-        b"video"
-    );
-    let stored = fixture
-        .state
-        .storage
-        .get_recorded_clip(clip.id)
-        .await
-        .expect("storage")
-        .expect("stored clip");
-    assert_eq!(PathBuf::from(stored.path), destination);
 }
 
 #[tokio::test]
@@ -184,7 +96,7 @@ async fn physical_delete_removes_only_a_managed_regular_file() {
 }
 
 #[tokio::test]
-async fn rename_refuses_overwrite_and_preserves_both_files() {
+async fn move_without_overwrite_preserves_both_files_on_conflict() {
     let fixture = Fixture::new().await;
     let clip = fixture.recorded_clip("source.mp4").await;
     let source = PathBuf::from(&clip.path);
@@ -234,54 +146,6 @@ async fn managed_delete_restores_the_file_when_record_deletion_fails() {
             .expect("storage")
             .is_some()
     );
-}
-
-#[tokio::test]
-async fn concurrent_rename_and_delete_cannot_resurrect_an_output() {
-    let fixture = Fixture::new().await;
-    let clip = fixture.recorded_clip("concurrent.mp4").await;
-    let source = PathBuf::from(&clip.path);
-    let renamed = source.parent().expect("parent").join("renamed.mp4");
-    let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(3));
-
-    let rename_state = fixture.state.clone();
-    let rename_barrier = barrier.clone();
-    let rename_id = clip.id;
-    let rename = tokio::spawn(async move {
-        rename_barrier.wait().await;
-        rename_output(
-            State(rename_state),
-            Path(("recording".to_owned(), rename_id.to_string())),
-            ApiJson(RenameOutputRequest {
-                file_name: "renamed.mp4".to_owned(),
-            }),
-        )
-        .await
-    });
-
-    let delete_state = fixture.state.clone();
-    let delete_barrier = barrier.clone();
-    let delete_id = clip.id;
-    let delete = tokio::spawn(async move {
-        delete_barrier.wait().await;
-        delete_stored_output(&delete_state, OutputKind::Recording, delete_id, true).await
-    });
-
-    barrier.wait().await;
-    let _rename_result = rename.await.expect("rename task");
-    delete.await.expect("delete task").expect("delete output");
-
-    assert!(
-        fixture
-            .state
-            .storage
-            .get_recorded_clip(clip.id)
-            .await
-            .expect("storage")
-            .is_none()
-    );
-    assert!(!source.exists());
-    assert!(!renamed.exists());
 }
 
 pub(super) struct Fixture {

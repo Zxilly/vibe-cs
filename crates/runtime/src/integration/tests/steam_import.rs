@@ -5,26 +5,29 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
-use serde_json::{Value, json};
 use uuid::Uuid;
 use vibe_cs_application::IntegrationPort;
 use vibe_cs_demo::{ParseCancellation, ValidationLimits, validate_demo};
-use vibe_cs_domain::{AppConfig, DemoRecord, DemoStatus, DomainError, MatchDownloadStatus};
+use vibe_cs_domain::{
+    AppConfig, DemoRecord, DemoStatus, DomainError, MatchDownloadStatus, MatchHistoryQuery,
+};
 use vibe_cs_integrations::decode_match_sharing_code;
 use vibe_cs_storage::{DemoCatalogIdentity, Storage};
 
-use super::{FakeSteamBackend, cataloged_demo, same_path_for_test, sharing_code, steam_config};
-use crate::integration::{
-    RuntimeIntegrationPort,
-    steam_import::{import_downloaded_demo, import_downloaded_demo_replacing},
+use super::{
+    FakeSteamBackend, cataloged_demo, same_path_for_test, sharing_code, steam_config, test_port,
 };
+use crate::integration::steam_import::{import_downloaded_demo, import_downloaded_demo_replacing};
 
 #[tokio::test]
 async fn match_history_is_explicitly_unavailable_without_credentials() {
     let storage = Storage::open_in_memory().await.expect("storage");
-    let port = RuntimeIntegrationPort::new(storage, PathBuf::from("unused"));
+    let port = test_port(storage, PathBuf::from("unused"));
     let error = port
-        .request("match_history", json!({ "steam_id": "1" }))
+        .list_match_history(MatchHistoryQuery {
+            steam_id: Some("1".to_owned()),
+            ..MatchHistoryQuery::default()
+        })
         .await
         .expect_err("credentials are unavailable");
     assert!(matches!(error, DomainError::DependencyUnavailable(_)));
@@ -47,14 +50,10 @@ async fn fake_steam_sync_download_and_import_complete_the_vertical_slice() {
         history: vec![decode_match_sharing_code(&next_code).expect("next code")],
         block_download: false,
     });
-    let port = RuntimeIntegrationPort::new(storage.clone(), root.path().to_path_buf())
-        .with_steam_backend(backend);
+    let port = test_port(storage.clone(), root.path().to_path_buf()).with_steam_backend(backend);
 
-    let sync = port
-        .request("match_history_sync", Value::Null)
-        .await
-        .expect("sync history");
-    assert_eq!(sync["created"], 2);
+    let sync = port.sync_match_history().await.expect("sync history");
+    assert_eq!(sync.created, 2);
     assert_eq!(
         storage
             .get_config()
@@ -66,14 +65,15 @@ async fn fake_steam_sync_download_and_import_complete_the_vertical_slice() {
         next_code
     );
     let history = port
-        .request("match_history", json!({ "page": 1, "page_size": 10 }))
+        .list_match_history(MatchHistoryQuery {
+            page: Some(1),
+            page_size: Some(10),
+            ..MatchHistoryQuery::default()
+        })
         .await
         .expect("list history");
-    assert_eq!(history["total"], 2);
-    let record_id = history["items"][0]["id"]
-        .as_str()
-        .expect("record id")
-        .to_owned();
+    assert_eq!(history.total, 2);
+    let record_id = history.items[0].id.clone();
     let trusted_played_at = "2025-06-19T20:15:42Z"
         .parse::<DateTime<Utc>>()
         .expect("trusted match date");
@@ -86,10 +86,10 @@ async fn fake_steam_sync_download_and_import_complete_the_vertical_slice() {
     storage.put_steam_match(record).await.expect("dated match");
 
     let started = port
-        .request("match_history_download", json!({ "match_id": record_id }))
+        .start_match_download(record_id)
         .await
         .expect("start download");
-    let job_id = Uuid::parse_str(started["id"].as_str().expect("job id")).expect("UUID");
+    let job_id = started.id;
     let completed = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             let job = storage

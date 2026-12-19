@@ -168,14 +168,112 @@ pub fn query_demo_evidence(analysis: &Value, input: &Value) -> Result<Value, Str
             })
             .collect()
     };
+    let section = optional_string(input, "section", 32)?;
+    let round_filter = input
+        .get("round")
+        .map(|value| {
+            value
+                .as_u64()
+                .ok_or_else(|| "round must be a positive integer".to_owned())
+        })
+        .transpose()?;
     let mut result = source.clone();
     result.insert("players".to_owned(), Value::Array(selected_players));
-    result.insert("highlights".to_owned(), Value::Array(highlights));
-    result.insert("rounds".to_owned(), Value::Array(Vec::new()));
-    result.insert("insights".to_owned(), Value::Null);
+    match section.as_deref() {
+        None | Some("highlights") => {
+            result.insert("highlights".to_owned(), Value::Array(highlights));
+            result.insert("rounds".to_owned(), Value::Array(Vec::new()));
+            result.insert("insights".to_owned(), Value::Null);
+        }
+        Some("overview_and_rounds") => {
+            let mut rounds = source
+                .get("rounds")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            if let Some(round_number) = round_filter {
+                rounds.retain(|round| {
+                    round
+                        .get("number")
+                        .or_else(|| round.get("round"))
+                        .and_then(Value::as_u64)
+                        == Some(round_number)
+                });
+            } else {
+                for round in &mut rounds {
+                    if let Some(obj) = round.as_object_mut() {
+                        let event_count = obj
+                            .get("events")
+                            .and_then(Value::as_array)
+                            .map_or(0, Vec::len);
+                        obj.remove("events");
+                        obj.insert("event_count".to_owned(), json!(event_count));
+                    }
+                }
+            }
+            result.insert("rounds".to_owned(), Value::Array(rounds));
+            result.insert("highlights".to_owned(), Value::Array(Vec::new()));
+            result.insert("insights".to_owned(), Value::Null);
+        }
+        Some("economy_and_utility") => {
+            result.insert("rounds".to_owned(), Value::Array(Vec::new()));
+            result.insert("highlights".to_owned(), Value::Array(Vec::new()));
+            let economy = source
+                .get("insights")
+                .and_then(|ins| ins.get("round_economy"))
+                .or_else(|| source.get("round_economy"))
+                .cloned()
+                .unwrap_or_else(|| json!([]));
+            let utility = source
+                .get("insights")
+                .and_then(|ins| ins.get("player_utility"))
+                .or_else(|| source.get("player_utility"))
+                .cloned()
+                .unwrap_or_else(|| json!([]));
+            result.insert(
+                "insights".to_owned(),
+                json!({
+                    "round_economy": economy,
+                    "player_utility": utility,
+                }),
+            );
+        }
+        Some("duels_and_events") => {
+            let mut rounds = source
+                .get("rounds")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            if let Some(round_number) = round_filter {
+                rounds.retain(|round| {
+                    round
+                        .get("number")
+                        .or_else(|| round.get("round"))
+                        .and_then(Value::as_u64)
+                        == Some(round_number)
+                });
+            }
+            rounds.truncate(12);
+            let matchups = source
+                .get("insights")
+                .and_then(|ins| ins.get("matchups"))
+                .cloned()
+                .unwrap_or_else(|| json!([]));
+            result.insert("rounds".to_owned(), Value::Array(rounds));
+            result.insert("highlights".to_owned(), Value::Array(Vec::new()));
+            result.insert("insights".to_owned(), json!({ "matchups": matchups }));
+        }
+        Some(other) => {
+            return Err(format!(
+                "unsupported evidence section '{other}'; expected 'highlights', 'overview_and_rounds', 'economy_and_utility', or 'duels_and_events'"
+            ));
+        }
+    }
     result.insert(
         "evidence_query".to_owned(),
         json!({
+            "section": section.as_deref().unwrap_or("highlights"),
+            "round": round_filter,
             "player_id": player_id,
             "player_name": player_name,
             "demo_ids": requested_demo_ids,

@@ -91,12 +91,10 @@ async fn import_local_bundle(state: &AppState, paths: Vec<String>) -> ApiResult<
         Ok(Ok(prepared)) => prepared,
         Ok(Err(error)) => {
             remove_directory(&staging_dir).await;
-            state.events.publish("demo_import", "failed", None);
             return Err(ApiError::invalid(error));
         }
         Err(error) => {
             remove_directory(&staging_dir).await;
-            state.events.publish("demo_import", "failed", None);
             return Err(ApiError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "upload_worker_failed",
@@ -116,7 +114,6 @@ pub(super) async fn publish_prepared_batch(
 ) -> ApiResult<Json<ScanResult>> {
     if let Err(error) = tokio::fs::rename(staging_dir, final_dir).await {
         remove_directory(staging_dir).await;
-        state.events.publish("demo_import", "failed", None);
         return Err(error.into());
     }
     let records = match prepared
@@ -141,7 +138,6 @@ pub(super) async fn publish_prepared_batch(
         Ok(records) => records,
         Err(error) => {
             remove_directory(final_dir).await;
-            state.events.publish("demo_import", "failed", None);
             return Err(ApiError::invalid(error));
         }
     };
@@ -149,7 +145,6 @@ pub(super) async fn publish_prepared_batch(
         Ok(result) => result,
         Err(error) => {
             remove_directory(final_dir).await;
-            state.events.publish("demo_import", "failed", None);
             return Err(error.into());
         }
     };
@@ -179,10 +174,6 @@ pub(super) async fn publish_prepared_batch(
     if inserted.is_empty() && recovered.is_empty() {
         remove_directory(final_dir).await;
     }
-    for demo in inserted.iter().chain(&recovered) {
-        state.events.publish("demo", "changed", Some(demo.id));
-    }
-    state.events.publish("demo_import", "completed", None);
     Ok(Json(ScanResult {
         discovered: prepared.discovered,
         imported: inserted.len() as u64,

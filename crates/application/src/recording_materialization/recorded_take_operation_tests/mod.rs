@@ -4,8 +4,7 @@ mod recovery;
 use super::*;
 use serde_json::json;
 use vibe_cs_domain::{
-    JobStatus, Project, ProjectEditLease, RecordedClip, RecordingJob, TimelineClip,
-    TimelineClipMaterializationState,
+    JobStatus, Project, RecordedClip, RecordingJob, TimelineClip, TimelineClipMaterializationState,
 };
 
 pub(super) async fn recording_fixture(storage: &vibe_cs_storage::Storage) -> Project {
@@ -42,7 +41,6 @@ pub(super) async fn completed_recording(
     std::fs::write(&path, b"published recorder output").unwrap();
     let job = RecordingJob {
         id,
-        retry_of: None,
         status: JobStatus::Completed,
         items: vec![
             clip.capture_intent

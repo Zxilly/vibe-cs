@@ -7,21 +7,26 @@ use std::{
     time::Duration,
 };
 
+use async_trait::async_trait;
 use chrono::Utc;
 use serde_json::json;
 use uuid::Uuid;
 use vibe_cs_application::RecordingPort;
-use vibe_cs_domain::{AppConfig, JobStatus, MatchAnalysis, RecordedClip, RecordingRequest};
+use vibe_cs_domain::{
+    AppConfig, DomainError, JobStatus, MatchAnalysis, RecordedClip, RecordingRequest,
+};
 
-use crate::recording_progress::RecordingStage;
+use crate::recording_progress::{RecordingProgressSink, RecordingStage};
 
 use super::{
-    super::{RuntimeRecordingPort, clip_validation::validate_clip_request_identity},
+    super::{
+        PreparedRecording, RecordingBackend, RecordingCancellation, RuntimeRecordingPort,
+        clip_validation::validate_clip_request_identity,
+    },
     fixtures::{
         CommitOrderBackend, ObservingPreflightBackend, fixture, persist_completed_analysis,
         wait_for_terminal,
     },
-    recovery_fakes::ReportingBackend,
 };
 
 #[test]
@@ -242,7 +247,6 @@ async fn failed_publication_acknowledgement_keeps_retry_cursor_ambiguous() {
     assert_eq!(failed.status, JobStatus::Failed);
     assert_eq!(failed.outputs.len(), 1);
     assert_eq!(failed.current_index, 0);
-    assert!(failed.retryable_suffix().is_err());
 }
 
 #[tokio::test]
@@ -268,10 +272,6 @@ async fn cancellation_after_publication_commits_the_verified_clip_before_cancell
     assert_eq!(cancelled.status, JobStatus::Cancelled);
     assert_eq!(cancelled.outputs.len(), 1);
     assert_eq!(cancelled.current_index, 1);
-    assert_eq!(
-        cancelled.retryable_suffix().expect("unpublished suffix"),
-        std::slice::from_ref(&unpublished)
-    );
     assert_eq!(backend.commits.load(Ordering::SeqCst), 1);
     assert_eq!(
         storage.list_recorded_clips().await.expect("durable clips"),
@@ -501,4 +501,40 @@ async fn runner_reuses_matching_storage_take_without_launching_backend() {
     assert_ne!(third_done.outputs[0].id, recorded_clip_id);
     assert_eq!(backend.records.load(std::sync::atomic::Ordering::SeqCst), 2);
     drop(root);
+}
+
+#[derive(Debug, Default)]
+struct ReportingBackend {
+    retained_progress: TestMutex<Option<RecordingProgressSink>>,
+    encoding_reported: bool,
+}
+
+#[async_trait]
+impl RecordingBackend for ReportingBackend {
+    async fn preflight(
+        &self,
+        _config: &AppConfig,
+        _items: &[PreparedRecording],
+    ) -> Result<(), DomainError> {
+        Ok(())
+    }
+
+    async fn record(
+        &self,
+        _config: &AppConfig,
+        _item: &PreparedRecording,
+        cancellation: &RecordingCancellation,
+        progress: &RecordingProgressSink,
+    ) -> Result<RecordedClip, DomainError> {
+        progress.report(RecordingStage::Launching);
+        if self.encoding_reported {
+            progress.report(RecordingStage::Encoding);
+        }
+        *self
+            .retained_progress
+            .lock()
+            .expect("retained progress sink") = Some(progress.clone());
+        cancellation.cancelled().await;
+        Err(DomainError::Conflict("cancelled".to_owned()))
+    }
 }

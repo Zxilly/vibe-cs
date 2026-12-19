@@ -167,7 +167,6 @@ async fn short_take_reconciliation_keeps_the_twenty_second_edit_and_blocks_deliv
     storage
         .put_recording_job(RecordingJob {
             id: job_id,
-            retry_of: None,
             status: JobStatus::Completed,
             items: requests,
             current_index: 2,
@@ -293,7 +292,6 @@ async fn cross_project_cached_take_reuse_isolates_media_assets_and_preserves_met
     storage
         .put_recording_job(RecordingJob {
             id: same_project_job_id,
-            retry_of: None,
             status: JobStatus::Completed,
             items: vec![
                 dup_clip
@@ -358,7 +356,6 @@ async fn cross_project_cached_take_reuse_isolates_media_assets_and_preserves_met
     storage
         .put_recording_job(RecordingJob {
             id: other_project_job_id,
-            retry_of: None,
             status: JobStatus::Completed,
             items: vec![
                 clip_b

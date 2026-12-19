@@ -5,11 +5,13 @@ use axum::{
     http::{HeaderMap, Response, StatusCode, header},
 };
 use serde::Deserialize;
-use serde_json::json;
 use ts_rs::TS;
 use vibe_cs_domain::{DemoRecord, DemoStatus, MatchAnalysis};
 
-use crate::{ApiError, ApiJson, ApiQuery, ApiResult, AppState, DemoPreviewThumbnailRequest};
+use crate::{
+    ApiError, ApiJson, ApiQuery, ApiResult, AppState, DemoPlaybackLaunch,
+    DemoPlaybackLaunchRequest, DemoPlaybackStop, DemoPreviewThumbnailRequest,
+};
 
 use super::{get_demo_record, parse_id};
 
@@ -46,18 +48,6 @@ pub(super) async fn get_replay_binary(
         })
 }
 
-pub(super) async fn get_replay_cache_status(
-    State(state): State<AppState>,
-) -> ApiResult<Json<crate::ReplayCacheStatus>> {
-    Ok(Json(state.analysis.replay_cache_status().await?))
-}
-
-pub(super) async fn clear_replay_cache(
-    State(state): State<AppState>,
-) -> ApiResult<Json<crate::ReplayCacheCleanup>> {
-    Ok(Json(state.analysis.clear_replay_cache().await?))
-}
-
 pub(super) async fn get_heatmap(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
@@ -78,51 +68,39 @@ pub(super) struct DemoPlaybackRequest {
     pub(super) timescale: Option<f64>,
 }
 
-pub(super) async fn preflight_demo(
-    State(state): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-    ApiJson(request): ApiJson<DemoPlaybackRequest>,
-) -> ApiResult<Json<serde_json::Value>> {
-    let demo = get_demo_record(&state, &id).await?;
-    ensure_demo_playable(&demo)?;
-    Ok(Json(
-        state
-            .integrations
-            .request("demo_playback_preflight", playback_request(&demo, &request))
-            .await?,
-    ))
-}
-
 pub(super) async fn play_demo(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
     ApiJson(request): ApiJson<DemoPlaybackRequest>,
-) -> ApiResult<Json<serde_json::Value>> {
-    let mut reservation = state.reserve_playback_session().await?;
-    let session_token = reservation.token();
-    let demo = get_demo_record(&state, &id).await?;
-    ensure_demo_playable(&demo)?;
-    let mut launch_request = playback_request(&demo, &request);
-    launch_request
-        .as_object_mut()
-        .expect("playback request is always an object")
-        .insert(
-            "session_token".to_owned(),
-            serde_json::Value::String(session_token.to_string()),
-        );
-    reservation.begin_runtime_launch();
-    let response = state
-        .integrations
-        .request("demo_play", launch_request)
-        .await?;
-    if !reservation.mark_active().await {
-        return Err(ApiError::new(
-            StatusCode::CONFLICT,
-            "playback_session_changed",
-            "Playback launched after its session changed and is being stopped",
-        ));
+) -> ApiResult<Json<DemoPlaybackLaunch>> {
+    let session_token = state.reserve_playback_session().await?;
+    let demo = match get_demo_record(&state, &id).await {
+        Ok(demo) => demo,
+        Err(error) => {
+            state.release_playback_session(session_token).await;
+            return Err(error);
+        }
+    };
+    if let Err(error) = ensure_demo_playable(&demo) {
+        state.release_playback_session(session_token).await;
+        return Err(error);
     }
-    Ok(Json(response))
+    let launch_request = DemoPlaybackLaunchRequest {
+        session_token,
+        demo_id: demo.id,
+        path: demo.path,
+        expected_sha256: demo.content_sha256,
+        start_tick: request.start_tick,
+        player: request.player,
+        timescale: request.timescale,
+    };
+    match state.integrations.play_demo(launch_request).await {
+        Ok(response) => Ok(Json(response)),
+        Err(error) => {
+            state.release_playback_session(session_token).await;
+            Err(error.into())
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -132,21 +110,17 @@ pub(super) struct StopPlaybackRequest {}
 pub(super) async fn stop_playback(
     State(state): State<AppState>,
     ApiJson(_request): ApiJson<StopPlaybackRequest>,
-) -> ApiResult<Json<serde_json::Value>> {
-    let reservation = state.begin_playback_stop().await?;
-    let token = reservation.token();
-    let response = state
-        .integrations
-        .request("demo_stop", json!({ "session_token": token }))
-        .await?;
-    if response.get("stopped").and_then(serde_json::Value::as_bool) != Some(true) {
+) -> ApiResult<Json<DemoPlaybackStop>> {
+    let token = state.active_playback_token().await?;
+    let response = state.integrations.stop_demo(token).await?;
+    if !response.stopped {
         return Err(ApiError::new(
             StatusCode::BAD_GATEWAY,
             "playback_stop_unverified",
             "The runtime did not confirm that demo playback stopped",
         ));
     }
-    reservation.complete().await;
+    state.release_playback_session(token).await;
     Ok(Json(response))
 }
 
@@ -156,17 +130,6 @@ fn ensure_demo_playable(demo: &DemoRecord) -> ApiResult<()> {
     } else {
         Ok(())
     }
-}
-
-fn playback_request(demo: &DemoRecord, request: &DemoPlaybackRequest) -> serde_json::Value {
-    json!({
-        "demo_id": demo.id,
-        "path": demo.path,
-        "expected_sha256": demo.content_sha256,
-        "start_tick": request.start_tick,
-        "player": request.player,
-        "timescale": request.timescale,
-    })
 }
 
 pub(super) async fn get_timeline_events(

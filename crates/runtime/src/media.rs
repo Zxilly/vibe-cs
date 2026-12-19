@@ -253,9 +253,6 @@ impl MediaPort for RuntimeMediaPort {
                 height: request.height,
                 fps: request.fps,
                 has_audio: request.has_audio,
-                fade_in_seconds: 0.0,
-                fade_out_seconds: 0.0,
-                overlays: Vec::new(),
                 encoder: EncoderSelection {
                     primary: "libopenh264".to_owned(),
                     fallback: None,

@@ -3,7 +3,7 @@ use std::{fmt, path::Path, time::Duration};
 use async_trait::async_trait;
 use vibe_cs_hlae::HlaeCustomLoaderInvocation;
 #[cfg(windows)]
-use vibe_cs_platform_windows::{DesktopBackend, SystemDesktopBackend};
+use vibe_cs_platform_windows::discover_processes;
 use vibe_cs_platform_windows::{
     HlaeDiskSpaceEvidence, HlaeDiskSpacePreflightError, PlatformError, ProcessCancellation,
 };
@@ -203,11 +203,10 @@ async fn ensure_system_steam_client_ready(
         use std::os::windows::process::CommandExt as _;
 
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let backend = SystemDesktopBackend;
         // TerminateJobObject returns before Windows removes the previous take's
         // process. Never launch alongside an existing game or terminate one here.
         let exit_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        while !backend.discover_processes("cs2.exe")?.is_empty() {
+        while !discover_processes("cs2.exe")?.is_empty() {
             if cancellation.is_cancelled() {
                 return Err(PlatformError::Cancelled { process_id: None });
             }
@@ -219,8 +218,8 @@ async fn ensure_system_steam_client_ready(
             }
             tokio::time::sleep(STEAM_CLIENT_POLL_INTERVAL).await;
         }
-        let steam_running = !backend.discover_processes("steam.exe")?.is_empty();
-        let helper_running = !backend.discover_processes("steamwebhelper.exe")?.is_empty();
+        let steam_running = !discover_processes("steam.exe")?.is_empty();
+        let helper_running = !discover_processes("steamwebhelper.exe")?.is_empty();
         if steam_running && helper_running {
             return Ok(());
         }
@@ -239,8 +238,8 @@ async fn ensure_system_steam_client_ready(
             if cancellation.is_cancelled() {
                 return Err(PlatformError::Cancelled { process_id: None });
             }
-            let steam_running = !backend.discover_processes("steam.exe")?.is_empty();
-            let helper_running = !backend.discover_processes("steamwebhelper.exe")?.is_empty();
+            let steam_running = !discover_processes("steam.exe")?.is_empty();
+            let helper_running = !discover_processes("steamwebhelper.exe")?.is_empty();
             if steam_running && helper_running {
                 return Ok(());
             }

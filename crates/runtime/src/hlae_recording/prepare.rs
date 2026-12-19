@@ -3,9 +3,8 @@ use std::{collections::HashSet, path::PathBuf};
 use uuid::Uuid;
 use vibe_cs_domain::{AppConfig, DomainError, HlaeCameraStyle};
 use vibe_cs_hlae::{
-    CaptureLayers, CaptureSettings, HLAE_SESSION_MAX_TAKES, HlaeBundleLaunchInputs,
-    HlaeHudVisibility, HlaePlayerPovPresentation, HlaeRadarVisibility, HlaeVoicePolicy,
-    LaunchResolution,
+    CaptureLayers, CaptureSettings, HLAE_SESSION_MAX_TAKES, HlaeHudVisibility, HlaeLaunchInputs,
+    HlaePlayerPovPresentation, HlaeRadarVisibility, HlaeVoicePolicy, LaunchResolution,
 };
 use vibe_cs_platform_windows::HlaeSequenceEncoderCapabilityReport;
 
@@ -38,7 +37,7 @@ pub(super) struct HlaeRecordingJobContext {
     pub(super) job_id: Uuid,
     pub(super) config: AppConfig,
     pub(super) roots: ManagedRecordingRoots,
-    pub(super) launch_inputs: HlaeBundleLaunchInputs,
+    pub(super) launch_inputs: HlaeLaunchInputs,
     pub(super) target_bitrate_bps: u32,
     pub(super) persistent_pov: bool,
     pub(super) clips: Vec<HlaeRecordingClipContext>,

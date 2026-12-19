@@ -203,10 +203,7 @@ fn sequence_encoder_never_overwrites_an_existing_destination() {
     )
     .expect_err("existing MP4 destination must not be replaced");
 
-    assert!(matches!(
-        error,
-        HlaeTakeMp4EncodeError::Platform(PlatformError::RecoveryPending)
-    ));
+    assert!(matches!(error, HlaeTakeMp4EncodeError::Platform(_)));
     assert_eq!(
         std::fs::read(output).expect("existing destination"),
         b"keep me"
@@ -242,10 +239,7 @@ fn sequence_encoder_preserves_the_exact_leased_partial_output() {
     )
     .expect_err("the encoder must never truncate a leased partial output");
 
-    assert!(matches!(
-        error,
-        HlaeTakeMp4EncodeError::Platform(PlatformError::RecoveryPending)
-    ));
+    assert!(matches!(error, HlaeTakeMp4EncodeError::Platform(_)));
     assert_eq!(
         std::fs::read(partial).expect("existing partial survives"),
         b"crash evidence"

@@ -12,7 +12,7 @@ use async_trait::async_trait;
 use chrono::Utc;
 use notify::Watcher;
 use tokio::sync::{RwLock, mpsc, oneshot};
-use vibe_cs_application::{DemoWatchPort, DemoWatchStatus, EventHub};
+use vibe_cs_application::{DemoWatchPort, DemoWatchStatus};
 use vibe_cs_domain::DomainError;
 
 mod roots;
@@ -48,19 +48,10 @@ pub struct RuntimeDemoWatchPort {
 }
 
 impl RuntimeDemoWatchPort {
-    pub async fn start(
-        storage: vibe_cs_storage::Storage,
-        events: EventHub,
-        initial_paths: Vec<String>,
-    ) -> Self {
+    pub async fn start(storage: vibe_cs_storage::Storage, initial_paths: Vec<String>) -> Self {
         let (commands, receiver) = mpsc::channel(32);
         let status = Arc::new(RwLock::new(DemoWatchStatus::default()));
-        tokio::spawn(run_watch_loop(
-            storage,
-            events,
-            receiver,
-            Arc::clone(&status),
-        ));
+        tokio::spawn(run_watch_loop(storage, receiver, Arc::clone(&status)));
         let manager = Self { commands, status };
         if let Err(error) = manager
             .request(|response| WatchCommand::Reconfigure {
@@ -122,7 +113,6 @@ impl DemoWatchPort for RuntimeDemoWatchPort {
 
 async fn run_watch_loop(
     storage: vibe_cs_storage::Storage,
-    events: EventHub,
     mut commands: mpsc::Receiver<WatchCommand>,
     status: Arc<RwLock<DemoWatchStatus>>,
 ) {
@@ -178,12 +168,10 @@ async fn run_watch_loop(
                         }
                         scan_and_update(
                             &storage,
-                            &events,
                             &active_roots,
                             ScanMode::Full,
                             &status,
                         ).await;
-                        events.publish("demo_watch", "configured", None);
                         if wait_for_scan && let Some(response) = response.take() {
                             let _ = response.send(status.read().await.clone());
                         }
@@ -202,7 +190,6 @@ async fn run_watch_loop(
                         ).await;
                         scan_and_update(
                             &storage,
-                            &events,
                             &active_roots,
                             ScanMode::Full,
                             &status,
@@ -231,8 +218,7 @@ async fn run_watch_loop(
                     Some(Ok(_)) | None => {}
                     Some(Err(error)) => {
                         let message = format!("filesystem notification failed: {error}");
-                        status.write().await.last_error = Some(message.clone());
-                        events.publish("demo_watch", "error", None);
+                        status.write().await.last_error = Some(message);
                         tracing::warn!(%error, "demo filesystem notification failed");
                     }
                 }
@@ -248,7 +234,7 @@ async fn run_watch_loop(
                     } else {
                         ScanMode::Changed(std::mem::take(&mut changed_paths))
                     };
-                    scan_and_update(&storage, &events, &active_roots, mode, &status).await;
+                    scan_and_update(&storage, &active_roots, mode, &status).await;
                     dirty = false;
                     last_reconciliation = now;
                     if notifications_overflowed {
@@ -265,7 +251,6 @@ async fn run_watch_loop(
                     let full = now.duration_since(last_full_reconciliation) >= FULL_RECONCILIATION;
                     scan_and_update(
                         &storage,
-                        &events,
                         &active_roots,
                         if full { ScanMode::Full } else { ScanMode::Incremental },
                         &status,

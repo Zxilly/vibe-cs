@@ -22,7 +22,6 @@ async fn watcher_imports_changes_marks_missing_and_restores() {
         .expect("storage");
     let watcher = RuntimeDemoWatchPort::start(
         storage.clone(),
-        EventHub::default(),
         vec![directory.path().to_string_lossy().into_owned()],
     )
     .await;
@@ -145,7 +144,6 @@ async fn hot_reload_switches_watched_directories_and_rejects_files() {
         .expect("storage");
     let watcher = RuntimeDemoWatchPort::start(
         storage.clone(),
-        EventHub::default(),
         vec![first.path().to_string_lossy().into_owned()],
     )
     .await;
@@ -198,12 +196,9 @@ async fn deleting_and_recreating_a_watch_root_reconciles_records() {
     let storage = vibe_cs_storage::Storage::open_in_memory()
         .await
         .expect("storage");
-    let watcher = RuntimeDemoWatchPort::start(
-        storage.clone(),
-        EventHub::default(),
-        vec![root.to_string_lossy().into_owned()],
-    )
-    .await;
+    let watcher =
+        RuntimeDemoWatchPort::start(storage.clone(), vec![root.to_string_lossy().into_owned()])
+            .await;
     let record = storage
         .list_demos(DemoQuery::default())
         .await
@@ -256,7 +251,6 @@ async fn dropping_the_manager_stops_the_actor() {
         .expect("storage");
     let watcher = RuntimeDemoWatchPort::start(
         storage,
-        EventHub::default(),
         vec![directory.path().to_string_lossy().into_owned()],
     )
     .await;

@@ -4,9 +4,7 @@ use vibe_cs_hlae::HlaeTakeExpectation;
 use vibe_cs_platform_windows::ProcessCancellation;
 
 use super::{
-    super::{
-        HlaeTakeStabilityError, HlaeTakeStabilityPolicy, RuntimeHlaePort, wait_for_stable_hlae_take,
-    },
+    super::{HlaeTakeStabilityError, HlaeTakeStabilityPolicy, wait_for_stable_hlae_take},
     create_directory_link, write_test_tga,
 };
 
@@ -286,7 +284,7 @@ async fn take_stability_rejects_nested_or_unexpected_direct_entries_before_polli
 #[test]
 fn adapter_checks_only_the_managed_release_location() {
     let managed_root = Path::new("missing/managed-hlae");
-    let discovery = RuntimeHlaePort::discover(managed_root);
+    let discovery = vibe_cs_hlae::discover_managed_hlae(managed_root);
     assert!(discovery.installation.is_none());
     assert_eq!(
         discovery.checked_locations,

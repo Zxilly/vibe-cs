@@ -32,7 +32,6 @@ pub(super) struct AgentTurnStream {
     channel: Channel<AgentEvent>,
     pub(super) cancellation: Arc<Cancellation>,
     progress: std::sync::Mutex<AgentTurnProgress>,
-    pub(super) heartbeat: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl AgentTurnStream {
@@ -41,7 +40,6 @@ impl AgentTurnStream {
             channel,
             cancellation,
             progress: std::sync::Mutex::new(AgentTurnProgress::default()),
-            heartbeat: std::sync::Mutex::new(None),
         }
     }
 
@@ -134,17 +132,5 @@ impl AgentTurnStream {
             },
             metadata: result.ok().map(Box::new),
         }
-    }
-
-    pub(super) fn stop_heartbeat(&self) {
-        if let Some(task) = self.heartbeat.lock().expect("Agent heartbeat lock").take() {
-            task.abort();
-        }
-    }
-}
-
-impl Drop for AgentTurnStream {
-    fn drop(&mut self) {
-        self.stop_heartbeat();
     }
 }

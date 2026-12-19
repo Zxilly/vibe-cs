@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use uuid::Uuid;
 use vibe_cs_domain::{AppConfig, DomainError};
 use vibe_cs_hlae::{
-    HlaeBundleLaunchInputs, HlaeDiscoverySource, LaunchResolution, discover_managed_hlae,
+    HlaeDiscoverySource, HlaeLaunchInputs, LaunchResolution, discover_managed_hlae,
 };
 use vibe_cs_integrations::{discover_active_cs2_user_config, discover_paths};
 use vibe_cs_platform_windows::{
@@ -256,7 +256,7 @@ pub(super) trait HlaeLaunchEnvironment: fmt::Debug + Send + Sync {
         &self,
         config: &AppConfig,
         resolution: LaunchResolution,
-    ) -> Result<HlaeBundleLaunchInputs, DomainError>;
+    ) -> Result<HlaeLaunchInputs, DomainError>;
 }
 
 pub(super) trait HlaeEncoderCapabilityProbe: fmt::Debug + Send + Sync {
@@ -301,7 +301,7 @@ impl HlaeLaunchEnvironment for SystemHlaeLaunchEnvironment {
         &self,
         config: &AppConfig,
         resolution: LaunchResolution,
-    ) -> Result<HlaeBundleLaunchInputs, DomainError> {
+    ) -> Result<HlaeLaunchInputs, DomainError> {
         if !cfg!(windows) {
             return Err(DomainError::DependencyUnavailable(
                 "managed HLAE movie capture is supported only on Windows".to_owned(),
@@ -332,7 +332,7 @@ impl HlaeLaunchEnvironment for SystemHlaeLaunchEnvironment {
                     "active Steam CS2 configuration is unavailable: {error}"
                 ))
             })?;
-        Ok(HlaeBundleLaunchInputs {
+        Ok(HlaeLaunchInputs {
             installation,
             game_executable,
             steam_executable,

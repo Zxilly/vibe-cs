@@ -77,23 +77,42 @@ pub struct AgentContext {
 
 #[async_trait]
 pub trait AgentToolHost: std::fmt::Debug + Send + Sync {
-    /// Read the live workspace and canonical Project Head for the current turn.
+    /// Read the live workspace, canonical Project Head, delivery status, or app overview.
     async fn read_workspace(&self, input: &Value) -> Result<Value, String>;
 
-    /// Query target-specific evidence from the host's authoritative Demo analyses.
+    /// Query verified Demo match evidence, spatial round trajectories, or 3D camera collision previews.
     async fn read_demo_evidence(&self, input: &Value) -> Result<Value, String>;
 
-    /// Return bounded replay-derived scenes for the requested highlight identifiers.
-    async fn read_cinematic_context(&self, highlight_ids: &[String]) -> Result<Value, String>;
-
-    /// Read the authoritative delivery gate and latest exported artifact for one Project.
-    async fn read_project_delivery(&self, input: &Value) -> Result<Value, String>;
-
-    /// Apply a bounded local edit to the canonical Project.
-    async fn apply_project_patch(&self, input: Value) -> Result<Value, String>;
-
-    /// Atomically replace the story track through one Agent-only high-level operation.
+    /// Atomically plan or replace the Story track from CS2 Demo shots.
     async fn replace_story_timeline(&self, input: Value) -> Result<Value, String>;
+
+    /// Apply surgical high-level edits or fine-grained Project Patch operations in one Change Group.
+    async fn edit_project(&self, input: Value) -> Result<Value, String>;
+
+    /// Operate Demo library, watch folders, Steam Match sync/download, analysis runs, reviews, and cosmetics.
+    async fn manage_demos(&self, _input: Value) -> Result<Value, String> {
+        Err("demo operations are unavailable in this host".to_owned())
+    }
+
+    /// Query cross-demo player profiles/comparisons/lineups and manage review tags, favorites, and notes.
+    async fn manage_players_and_reviews(&self, _input: Value) -> Result<Value, String> {
+        Err("player and review operations are unavailable in this host".to_owned())
+    }
+
+    /// Manage Projects, Change Group undo, Nested Sequences, Multicam, Render Previews, outputs, and activities.
+    async fn manage_projects(&self, _input: Value) -> Result<Value, String> {
+        Err("project management is unavailable in this host".to_owned())
+    }
+
+    /// Import media, analyze music beats/BPM, align cuts, extract audio, and manage proxies/markers.
+    async fn manage_media(&self, _input: Value) -> Result<Value, String> {
+        Err("media management is unavailable in this host".to_owned())
+    }
+
+    /// Emit validated live UI navigation, timeline transport/selection, lens/panel layout, and Agent Cursor intents.
+    async fn control_workspace_ui(&self, _input: Value) -> Result<Value, String> {
+        Err("workspace UI control is unavailable in this host".to_owned())
+    }
 }
 
 #[derive(Debug, Clone)]

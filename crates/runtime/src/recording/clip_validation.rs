@@ -29,33 +29,6 @@ pub(super) async fn validate_clip(
     Ok(())
 }
 
-pub(super) async fn validate_recovered_clip(
-    clip: &RecordedClip,
-    request: &RecordingRequest,
-) -> Result<(), DomainError> {
-    validate_clip_request_identity(clip, request)?;
-    if clip.demo_id != Some(request.demo_id) {
-        return Err(DomainError::InvalidInput(
-            "recovered recording clip belongs to another demo".to_owned(),
-        ));
-    }
-    if !clip.duration_seconds.is_finite() || clip.duration_seconds <= 0.0 {
-        return Err(DomainError::InvalidInput(
-            "recovered recording clip has an invalid duration".to_owned(),
-        ));
-    }
-    crate::hlae_recording::validate_managed_hlae_clip_path(clip)?;
-    let metadata = tokio::fs::metadata(&clip.path).await.map_err(|error| {
-        DomainError::Internal(format!("recovered clip is unavailable: {error}"))
-    })?;
-    if !metadata.is_file() || metadata.len() == 0 {
-        return Err(DomainError::Internal(
-            "recovered clip is not a non-empty regular file".to_owned(),
-        ));
-    }
-    Ok(())
-}
-
 pub(super) fn validate_clip_request_identity(
     clip: &RecordedClip,
     request: &RecordingRequest,

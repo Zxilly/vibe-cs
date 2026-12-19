@@ -68,7 +68,10 @@ fn validate_invocation_cs2_identity(
         ));
     }
     let program_path = canonical_expected_cs2_executable(&program_path)?;
-    if !same_file::is_same_file(program_path, expected_cs2_executable).unwrap_or(false) {
+    if !program_path
+        .as_os_str()
+        .eq_ignore_ascii_case(expected_cs2_executable.as_os_str())
+    {
         return Err(PlatformError::InvalidInput(
             "expected cs2.exe differs from the typed HLAE -programPath".to_owned(),
         ));

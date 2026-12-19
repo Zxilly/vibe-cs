@@ -1,19 +1,17 @@
 use std::{
     fs,
-    io::Write as _,
     path::{Path, PathBuf},
 };
 
 use uuid::Uuid;
 use vibe_cs_domain::DomainError;
 
-use super::{MANAGED_HLAE_JOB_DIRECTORY, MANAGED_HLAE_LEASE_DIRECTORY, RECORDED_CLIP_DIRECTORY};
+use super::{MANAGED_HLAE_JOB_DIRECTORY, RECORDED_CLIP_DIRECTORY};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ManagedRecordingRoots {
     pub(super) data: PathBuf,
     pub(super) jobs: PathBuf,
-    pub(super) leases: PathBuf,
     pub(super) recordings: PathBuf,
 }
 
@@ -25,11 +23,6 @@ impl ManagedRecordingRoots {
             &data_dir.join(MANAGED_HLAE_JOB_DIRECTORY),
             MANAGED_HLAE_JOB_DIRECTORY,
         )?;
-        let leases = canonical_direct_child_directory(
-            &data,
-            &data_dir.join(MANAGED_HLAE_LEASE_DIRECTORY),
-            MANAGED_HLAE_LEASE_DIRECTORY,
-        )?;
         let recordings = canonical_direct_child_directory(
             &data,
             &data_dir.join(RECORDED_CLIP_DIRECTORY),
@@ -38,33 +31,66 @@ impl ManagedRecordingRoots {
         Ok(Self {
             data,
             jobs,
-            leases,
             recordings,
         })
     }
 
-    pub(super) fn revalidate(&self) -> Result<(), DomainError> {
-        let data = canonical_plain_directory(&self.data, "recording data directory")?;
-        if data != self.data {
-            return Err(managed_path_error(
-                "recording data directory identity changed",
-            ));
-        }
-        let jobs = canonical_direct_child_directory(&data, &self.jobs, MANAGED_HLAE_JOB_DIRECTORY)?;
-        let leases =
-            canonical_direct_child_directory(&data, &self.leases, MANAGED_HLAE_LEASE_DIRECTORY)?;
-        let recordings =
-            canonical_direct_child_directory(&data, &self.recordings, RECORDED_CLIP_DIRECTORY)?;
-        if jobs != self.jobs || leases != self.leases || recordings != self.recordings {
-            return Err(managed_path_error(
-                "managed recording directory identity changed",
-            ));
+    pub(super) fn cleanup_job_staging(&self, job_id: Uuid) -> Result<(), DomainError> {
+        let prefix = format!("job-{job_id}-");
+        let entries = match fs::read_dir(&self.jobs) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => {
+                return Err(managed_path_error(format!(
+                    "unable to inspect HLAE job staging directory {}: {error}",
+                    self.jobs.display()
+                )));
+            }
+        };
+        for entry in entries {
+            let entry = entry.map_err(|error| {
+                managed_path_error(format!(
+                    "unable to read HLAE job staging entry in {}: {error}",
+                    self.jobs.display()
+                ))
+            })?;
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else {
+                continue;
+            };
+            if !name_str.starts_with(&prefix) {
+                continue;
+            }
+            let path = entry.path();
+            let metadata = match fs::symlink_metadata(&path) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => {
+                    return Err(managed_path_error(format!(
+                        "unable to inspect HLAE staging path {}: {error}",
+                        path.display()
+                    )));
+                }
+            };
+            if metadata.file_type().is_symlink() || metadata_is_reparse_point(&metadata) {
+                return Err(managed_path_error(format!(
+                    "refusing to remove linked HLAE staging path {}",
+                    path.display()
+                )));
+            }
+            if metadata.is_dir() {
+                fs::remove_dir_all(&path).map_err(|error| {
+                    managed_path_error(format!(
+                        "unable to remove HLAE staging directory {}: {error}",
+                        path.display()
+                    ))
+                })?;
+            }
         }
         Ok(())
     }
 
     pub(super) fn expected_output(&self, file_name: &str) -> Result<PathBuf, DomainError> {
-        self.revalidate()?;
         let file_name = validated_mp4_name(file_name)?;
         let path = self.recordings.join(file_name);
         validate_expected_output_location(self, &path)?;
@@ -76,7 +102,6 @@ impl ManagedRecordingRoots {
         expected: &Path,
         reported: &Path,
     ) -> Result<PathBuf, DomainError> {
-        self.revalidate()?;
         validate_expected_output_location(self, expected)?;
         if !reported.is_absolute() {
             return Err(managed_path_error(
@@ -143,37 +168,6 @@ pub(super) fn managed_job_path(
     item_index: usize,
 ) -> PathBuf {
     roots.jobs.join(format!("job-{job_id}-{item_index}"))
-}
-
-pub(super) fn remove_plain_file(path: &Path, label: &str) -> Result<(), DomainError> {
-    fs::remove_file(path).map_err(|error| {
-        managed_path_error(format!(
-            "unable to remove {label} {}: {error}",
-            path.display()
-        ))
-    })
-}
-
-pub(super) fn write_new_synced(path: &Path, bytes: &[u8]) -> Result<(), DomainError> {
-    let mut file = fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(path)
-        .map_err(|error| {
-            managed_path_error(format!(
-                "unable to create artifact lease {}: {error}",
-                path.display()
-            ))
-        })?;
-    if let Err(error) = file.write_all(bytes).and_then(|()| file.sync_all()) {
-        drop(file);
-        let _ = fs::remove_file(path);
-        return Err(managed_path_error(format!(
-            "unable to persist artifact lease {}: {error}",
-            path.display()
-        )));
-    }
-    Ok(())
 }
 
 pub(super) fn canonical_plain_directory(path: &Path, label: &str) -> Result<PathBuf, DomainError> {

@@ -1,6 +1,6 @@
 use axum::http::{HeaderMap, Method, Uri, header, request::Builder};
 
-use super::{COMMAND_NAMESPACE, DesktopCommandError, UPLOAD_BOUNDARY};
+use super::{COMMAND_NAMESPACE, DesktopCommandError};
 
 pub(super) fn copy_request_header(
     builder: &mut Builder,
@@ -44,9 +44,7 @@ fn validate_media_path(path: &str) -> Result<(), DesktopCommandError> {
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
     };
     let allowed = match segments.as_slice() {
-        ["recorded-clips", id, "stream"]
-        | ["media", "assets", id, "stream" | "thumbnail"]
-        | ["editor", "packages", id, "download"]
+        ["media", "assets", id, "stream" | "thumbnail"]
         | ["media", "assets", id, "proxy", "stream"] => is_uuid(id),
         // 「11 输出与任务记录」's 「播放」. The kind is one of the two the
         // outputs route knows, spelled out rather than matched loosely: this
@@ -95,59 +93,4 @@ pub(super) fn internal_uri(path: &str) -> Result<Uri, DesktopCommandError> {
     format!("{}{}", COMMAND_NAMESPACE.trim_end_matches('/'), path)
         .parse()
         .map_err(|error| DesktopCommandError::invalid(format!("invalid resource URI: {error}")))
-}
-
-pub(super) fn validate_upload_path(path: &str) -> Result<(), DesktopCommandError> {
-    validate_desktop_path(path)?;
-    let is_allowed = matches!(path, "/media/assets" | "/editor/packages/upload")
-        || path
-            .strip_prefix("/media/assets/")
-            .and_then(|tail| tail.strip_suffix("/replace"))
-            .is_some_and(|id| !id.is_empty() && !id.contains('/'));
-    if !is_allowed {
-        return Err(DesktopCommandError::invalid(
-            "desktop upload target is not allowed",
-        ));
-    }
-    Ok(())
-}
-
-pub(super) fn multipart_body(file_name: &str, project_id: Option<&str>, bytes: &[u8]) -> Vec<u8> {
-    let safe_name = file_name.replace(['\r', '\n', '"'], "_");
-    let mut body = Vec::with_capacity(bytes.len().saturating_add(512));
-    if let Some(project_id) = project_id {
-        body.extend_from_slice(format!("--{UPLOAD_BOUNDARY}\r\n").as_bytes());
-        body.extend_from_slice(b"Content-Disposition: form-data; name=\"project_id\"\r\n\r\n");
-        body.extend_from_slice(project_id.as_bytes());
-        body.extend_from_slice(b"\r\n");
-    }
-    body.extend_from_slice(format!("--{UPLOAD_BOUNDARY}\r\n").as_bytes());
-    body.extend_from_slice(
-        format!("Content-Disposition: form-data; name=\"files\"; filename=\"{safe_name}\"\r\n")
-            .as_bytes(),
-    );
-    body.extend_from_slice(b"Content-Type: application/octet-stream\r\n\r\n");
-    body.extend_from_slice(bytes);
-    body.extend_from_slice(format!("\r\n--{UPLOAD_BOUNDARY}--\r\n").as_bytes());
-    body
-}
-
-pub(super) fn decode_hex(value: &str) -> Result<String, DesktopCommandError> {
-    if !value.len().is_multiple_of(2) || value.len() > 2048 {
-        return Err(DesktopCommandError::invalid("invalid upload file name"));
-    }
-    let bytes = value
-        .as_bytes()
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|pair| {
-            let pair = std::str::from_utf8(pair)
-                .map_err(|_| DesktopCommandError::invalid("invalid upload file name"))?;
-            u8::from_str_radix(pair, 16)
-                .map_err(|_| DesktopCommandError::invalid("invalid upload file name"))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    String::from_utf8(bytes)
-        .map_err(|_| DesktopCommandError::invalid("invalid upload file name encoding"))
 }

@@ -19,6 +19,70 @@ pub(crate) fn turn_context(workspace: &Value, project: &Project) -> vibe_cs_agen
     }
 }
 
+pub(crate) fn app_turn_context(workspace: &Value, overview: Value) -> vibe_cs_agent::AgentContext {
+    let mut enriched = workspace.clone();
+    if let Some(object) = enriched.as_object_mut() {
+        object.insert("appOverview".to_owned(), overview);
+    }
+    vibe_cs_agent::AgentContext {
+        workspace: enriched,
+        project: Value::Null,
+    }
+}
+
+pub(crate) async fn app_overview_context(
+    storage: &vibe_cs_storage::Storage,
+) -> Result<Value, String> {
+    let demos = storage
+        .list_demos(vibe_cs_domain::DemoQuery::default())
+        .await
+        .map_err(|error| format!("unable to list catalogued Demos: {error}"))?;
+    let projects = storage
+        .list_projects()
+        .await
+        .map_err(|error| format!("unable to list Projects: {error}"))?;
+    let recent_demos = demos
+        .items
+        .iter()
+        .take(8)
+        .map(|demo| {
+            json!({
+                "id": demo.id,
+                "displayName": demo.display_name,
+                "filename": demo.file_name,
+                "mapName": demo.map_name,
+                "status": demo.status,
+                "teamA": demo.team_a_name,
+                "teamB": demo.team_b_name,
+                "scoreTeamA": demo.team_a_score,
+                "scoreTeamB": demo.team_b_score,
+                "matchDate": demo.match_date,
+            })
+        })
+        .collect::<Vec<_>>();
+    let recent_projects = projects
+        .iter()
+        .take(8)
+        .map(|project| {
+            json!({
+                "id": project.id,
+                "name": project.name,
+                "revision": project.revision,
+                "durationSeconds": project.document.duration_seconds,
+                "trackCount": project.document.tracks.len(),
+                "sourceDemoIds": project.document.settings.source_demo_ids,
+                "updatedAt": project.updated_at,
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(json!({
+        "demoCount": demos.total,
+        "recentDemos": recent_demos,
+        "projectCount": projects.len(),
+        "recentProjects": recent_projects,
+    }))
+}
+
 pub(crate) fn workspace_context(
     workspace: &Value,
     project: &Project,
@@ -116,17 +180,27 @@ pub(crate) async fn workspace_assets(
                 .get_asset(id)
                 .await
                 .map_err(|error| format!("unable to read media asset: {error}"))?
-                .filter(|asset| asset.project_id == Some(project.id))
+                .filter(|asset| asset.project_id.is_none_or(|owner| owner == project.id))
             {
                 assets.push(asset);
             }
         }
         assets
     } else {
-        storage
+        let mut owned = storage
             .list_assets(Some(project.id))
             .await
-            .map_err(|error| format!("unable to read Project media library: {error}"))?
+            .map_err(|error| format!("unable to read Project media library: {error}"))?;
+        let all = storage
+            .list_assets(None)
+            .await
+            .map_err(|error| format!("unable to read global media library: {error}"))?;
+        for asset in all {
+            if asset.project_id.is_none() && !owned.iter().any(|item| item.id == asset.id) {
+                owned.push(asset);
+            }
+        }
+        owned
     };
     let name = query.name.as_deref().map(|name| name.trim().to_lowercase());
     assets.retain(|asset| {

@@ -139,7 +139,7 @@ pub(super) async fn import_candidates(
                         result.updated += 1;
                     }
                 }
-                state.events.publish("demo", "changed", Some(record.id));
+                let _ = record;
             }
             Err(error) => {
                 result.skipped += 1;
@@ -150,7 +150,7 @@ pub(super) async fn import_candidates(
     Ok(result)
 }
 
-pub(super) async fn demo_file_matches_catalog(demo: &DemoRecord) -> bool {
+pub async fn demo_file_matches_catalog(demo: &DemoRecord) -> bool {
     if demo.status == DemoStatus::Missing {
         return false;
     }
@@ -254,7 +254,6 @@ pub(super) async fn reconcile_missing_demos(state: &AppState, roots: &[String]) 
                         .storage
                         .set_demo_status(demo.id, DemoStatus::Missing)
                         .await?;
-                    state.events.publish("demo", "missing", Some(demo.id));
                     changed = changed.saturating_add(1);
                 }
                 Ok(true) => {}

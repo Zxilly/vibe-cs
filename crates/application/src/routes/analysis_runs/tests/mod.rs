@@ -17,36 +17,13 @@ use crate::{AnalysisCancellation, AnalysisProgressReporter};
 mod cancellation;
 mod contract;
 mod failure_recovery;
-mod storage_resilience;
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(super) struct BlockingAnalysis {
     pub(super) calls: AtomicUsize,
     pub(super) validations: AtomicUsize,
     pub(super) entered: tokio::sync::Notify,
     pub(super) release: tokio::sync::Notify,
-    fail_after_release: bool,
-}
-
-impl Default for BlockingAnalysis {
-    fn default() -> Self {
-        Self {
-            calls: AtomicUsize::new(0),
-            validations: AtomicUsize::new(0),
-            entered: tokio::sync::Notify::new(),
-            release: tokio::sync::Notify::new(),
-            fail_after_release: false,
-        }
-    }
-}
-
-impl BlockingAnalysis {
-    pub(super) fn failing() -> Self {
-        Self {
-            fail_after_release: true,
-            ..Self::default()
-        }
-    }
 }
 
 #[async_trait]
@@ -78,11 +55,6 @@ impl crate::AnalysisPort for BlockingAnalysis {
             () = cancellation.cancelled() => {
                 return Err(DomainError::Conflict("analysis_cancelled_by_user".to_owned()));
             }
-        }
-        if self.fail_after_release {
-            return Err(DomainError::Internal(
-                "parser failed after acceptance".to_owned(),
-            ));
         }
         Ok(MatchAnalysis {
             demo_id: demo.id,

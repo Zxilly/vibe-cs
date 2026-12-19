@@ -6,7 +6,7 @@ use std::{
 use chrono::Utc;
 use tokio::sync::RwLock;
 use uuid::Uuid;
-use vibe_cs_application::{DemoWatchStatus, EventHub};
+use vibe_cs_application::DemoWatchStatus;
 use vibe_cs_demo::{DiscoveryOptions, ParseCancellation, ValidatedDemo, ValidationLimits};
 use vibe_cs_domain::{DemoQuery, DemoRecord, DemoStatus};
 use vibe_cs_storage::{DemoContentIdentity, DemoContentRecovery};
@@ -43,12 +43,11 @@ impl ScanMode {
 
 pub(super) async fn scan_and_update(
     storage: &vibe_cs_storage::Storage,
-    events: &EventHub,
     roots: &[PathBuf],
     mode: ScanMode,
     status: &RwLock<DemoWatchStatus>,
 ) {
-    let delta = scan_roots(storage, events, roots, mode).await;
+    let delta = scan_roots(storage, roots, mode).await;
     let mut current = status.write().await;
     current.last_scan_at = Some(Utc::now());
     current.imported = delta.imported;
@@ -62,21 +61,10 @@ pub(super) async fn scan_and_update(
     } else {
         Some(delta.errors.join("; "))
     };
-    drop(current);
-    events.publish(
-        "demo_watch",
-        if delta.errors.is_empty() {
-            "scanned"
-        } else {
-            "scan_error"
-        },
-        None,
-    );
 }
 
 async fn scan_roots(
     storage: &vibe_cs_storage::Storage,
-    events: &EventHub,
     roots: &[PathBuf],
     mode: ScanMode,
 ) -> ScanDelta {
@@ -200,10 +188,7 @@ async fn scan_roots(
                             .invalidate_demo_content(existing, observed_file_size)
                             .await
                         {
-                            Ok(Some(invalidated)) => {
-                                events.publish("demo", "invalid", Some(invalidated.id));
-                            }
-                            Ok(None) => {}
+                            Ok(Some(_) | None) => {}
                             Err(storage_error) => delta.errors.push(storage_error.to_string()),
                         }
                     }
@@ -215,13 +200,12 @@ async fn scan_roots(
             }
         };
         match upsert_watched_demo(storage, validated).await {
-            Ok(Some((id, changed))) => {
+            Ok(Some((_id, changed))) => {
                 if changed {
                     delta.updated = delta.updated.saturating_add(1);
                 } else {
                     delta.imported = delta.imported.saturating_add(1);
                 }
-                events.publish("demo", "changed", Some(id));
             }
             Ok(None) => {}
             Err(error) => delta.errors.push(error.to_string()),
@@ -241,7 +225,6 @@ async fn scan_roots(
             match storage.set_demo_status(demo.id, DemoStatus::Missing).await {
                 Ok(_) => {
                     delta.missing = delta.missing.saturating_add(1);
-                    events.publish("demo", "missing", Some(demo.id));
                 }
                 Err(error) => delta.errors.push(error.to_string()),
             }

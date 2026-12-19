@@ -11,8 +11,8 @@ use vibe_cs_hlae::{
 };
 
 use keyframes::{build_shot, camera_position, look_at};
-#[allow(unused_imports)]
-pub(crate) use keyframes::{camera_keyframe_for_scene, engagement_focus, sample_four_frames};
+#[cfg(test)]
+use keyframes::{camera_keyframe_for_scene, engagement_focus, sample_four_frames};
 
 #[derive(Debug)]
 pub(crate) struct CameraScene {

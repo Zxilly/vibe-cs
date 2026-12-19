@@ -13,43 +13,9 @@ use crate::{ApiError, ApiJson, ApiResult, AppState};
 
 use super::require_project_revision;
 use super::types::{
-    ProjectExportRequest, ProjectExportResponse, ProjectRecordingPlanRequest,
-    ProjectRenderPreviewCleanup, ProjectRenderPreviewRequest,
+    ProjectExportRequest, ProjectExportResponse, ProjectRenderPreviewCleanup,
+    ProjectRenderPreviewRequest,
 };
-
-pub(super) async fn create_project_recording_plan(
-    State(state): State<AppState>,
-    Path(id): Path<Uuid>,
-    ApiJson(request): ApiJson<ProjectRecordingPlanRequest>,
-) -> ApiResult<Json<crate::routes::recording::RecordingPlanResponse>> {
-    let project = state
-        .storage
-        .get_project(id)
-        .await?
-        .ok_or_else(|| ApiError::not_found("project"))?;
-    require_project_revision(
-        &project,
-        request.expected_revision,
-        "recording confirmation",
-    )?;
-    let selected = request
-        .clip_ids
-        .into_iter()
-        .collect::<std::collections::HashSet<_>>();
-    // The gate and the plan read one delivery resolution, so a Take that is
-    // fingerprint-current but lost its media file is re-recorded, and every
-    // reusable Take is left alone.
-    let items = ProjectDelivery::resolve(&state.storage, project)
-        .await?
-        .recording_requests(&selected)?;
-    crate::routes::recording::create_recording_plan(
-        &state,
-        items,
-        None,
-        Some(crate::routes::recording::ProjectRecordingSource { project_id: id }),
-    )
-    .await
-}
 
 pub(super) async fn export_project(
     State(state): State<AppState>,
@@ -87,7 +53,6 @@ pub(super) async fn export_project(
             },
         )
         .await?;
-    state.events.publish("export_job", "created", Some(job.id));
     Ok(Json(ProjectExportResponse {
         job_id: job.id,
         status: format!("{:?}", job.status).to_lowercase(),
@@ -143,7 +108,6 @@ pub(super) async fn render_project_preview(
             },
         )
         .await?;
-    state.events.publish("export_job", "created", Some(job.id));
     Ok(Json(ProjectExportResponse {
         job_id: job.id,
         status: format!("{:?}", job.status).to_lowercase(),
@@ -175,7 +139,6 @@ pub(super) async fn clear_render_previews(
             removed = removed.saturating_add(1);
         }
     }
-    state.events.publish("export_job", "changed", None);
     Ok(Json(ProjectRenderPreviewCleanup {
         removed,
         cancellation_requested,
@@ -245,9 +208,6 @@ pub(super) async fn cancel_export_chain(
     chain.error = Some("Chained export was cancelled by user".to_owned());
     chain.updated_at = Utc::now();
     let updated = state.storage.put_pending_export_chain(chain).await?;
-    state
-        .events
-        .publish("export_chain", "cancelled", Some(recording_job_id));
     Ok(Json(updated))
 }
 

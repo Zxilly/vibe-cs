@@ -9,13 +9,15 @@ mod tests;
 use serde_json::Value;
 use uuid::Uuid;
 
-#[allow(unused_imports)]
+#[cfg(test)]
 pub(crate) use coverage::clip_event_coverage;
 pub(crate) use coverage::{
     demo_evidence_with_capture_bounds, timeline_event_coverage, workspace_event_coverage,
 };
 pub(crate) use history::model_history;
-pub(crate) use workspace::{turn_context, workspace_assets, workspace_context};
+pub(crate) use workspace::{
+    app_overview_context, app_turn_context, turn_context, workspace_assets, workspace_context,
+};
 
 pub(super) fn optional_uuid_filter(
     input: &Value,

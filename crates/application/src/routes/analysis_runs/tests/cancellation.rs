@@ -89,10 +89,6 @@ async fn cancel_route_is_idempotent_only_for_cancelled_and_rejects_other_exact_s
         .await
         .unwrap();
     storage
-        .mark_analysis_input_revalidation_started(completed.id)
-        .await
-        .unwrap();
-    storage
         .mark_analysis_projection_started(completed.id)
         .await
         .unwrap();

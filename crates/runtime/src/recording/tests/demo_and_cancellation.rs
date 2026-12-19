@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -7,17 +8,22 @@ use std::{
     time::Duration,
 };
 
+use async_trait::async_trait;
+use chrono::Utc;
+use serde_json::json;
 use tokio::sync::Mutex;
+use uuid::Uuid;
 use vibe_cs_application::RecordingPort;
-use vibe_cs_domain::{AppConfig, DomainError, JobStatus};
+use vibe_cs_domain::{AppConfig, DomainError, JobStatus, RecordedClip};
+
+use crate::recording_progress::RecordingProgressSink;
 
 use super::{
     super::{
-        ActiveRecording, RecordingBackend, RecordingCancellation, RecordingRun,
+        ActiveRecording, PreparedRecording, RecordingBackend, RecordingCancellation, RecordingRun,
         RuntimeRecordingPort, demo_guard::recording_demo_hash_passes,
     },
     fixtures::{fixture, wait_for_terminal},
-    recovery_fakes::UncleanableCancelledClipBackend,
     startup_fakes::FailingLifecycleBackend,
 };
 
@@ -211,4 +217,48 @@ async fn job_resources_are_finished_after_a_recording_failure() {
             .status,
         JobStatus::Failed
     );
+}
+
+#[derive(Debug)]
+struct UncleanableCancelledClipBackend {
+    output_path: PathBuf,
+}
+
+#[async_trait]
+impl RecordingBackend for UncleanableCancelledClipBackend {
+    async fn preflight(
+        &self,
+        _config: &AppConfig,
+        _items: &[PreparedRecording],
+    ) -> Result<(), DomainError> {
+        Ok(())
+    }
+
+    async fn record(
+        &self,
+        _config: &AppConfig,
+        item: &PreparedRecording,
+        cancellation: &RecordingCancellation,
+        _progress: &RecordingProgressSink,
+    ) -> Result<RecordedClip, DomainError> {
+        tokio::fs::write(&self.output_path, b"must-not-be-deleted")
+            .await
+            .expect("external clip fixture");
+        cancellation.cancel();
+        Ok(RecordedClip {
+            id: Uuid::new_v4(),
+            path: self.output_path.to_string_lossy().into_owned(),
+            title: item.request.title.clone(),
+            duration_seconds: 1.0,
+            demo_id: Some(item.demo.id),
+            player_name: Some(item.request.player_id.clone()),
+            category: "highlight".to_owned(),
+            tags: Vec::new(),
+            metadata: json!({
+                "request_id": item.request.id,
+                "capture_backend": "managed_hlae_windows_mf"
+            }),
+            created_at: Utc::now(),
+        })
+    }
 }

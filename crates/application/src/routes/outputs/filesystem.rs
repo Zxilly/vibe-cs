@@ -1,6 +1,6 @@
 use std::{
     future::Future,
-    path::{Component, Path as FilePath, PathBuf},
+    path::{Path as FilePath, PathBuf},
 };
 
 use axum::http::StatusCode;
@@ -276,78 +276,4 @@ pub(super) async fn restore_file_after_failed_change(
         return false;
     }
     true
-}
-
-pub(super) fn validate_output_file_name(file_name: &str) -> ApiResult<()> {
-    let file_name = file_name.trim();
-    let mut components = FilePath::new(file_name).components();
-    if file_name.is_empty()
-        || file_name.chars().count() > 180
-        || !matches!(components.next(), Some(Component::Normal(_)))
-        || components.next().is_some()
-        || file_name.ends_with(['.', ' '])
-        || file_name.chars().any(|character| {
-            character.is_control()
-                || matches!(
-                    character,
-                    '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*'
-                )
-        })
-    {
-        return Err(ApiError::invalid(
-            "file_name must be a safe local file name of at most 180 characters",
-        ));
-    }
-    let stem = file_name
-        .split('.')
-        .next()
-        .unwrap_or_default()
-        .to_ascii_uppercase();
-    if matches!(
-        stem.as_str(),
-        "CON"
-            | "PRN"
-            | "AUX"
-            | "NUL"
-            | "COM1"
-            | "COM2"
-            | "COM3"
-            | "COM4"
-            | "COM5"
-            | "COM6"
-            | "COM7"
-            | "COM8"
-            | "COM9"
-            | "LPT1"
-            | "LPT2"
-            | "LPT3"
-            | "LPT4"
-            | "LPT5"
-            | "LPT6"
-            | "LPT7"
-            | "LPT8"
-            | "LPT9"
-    ) {
-        return Err(ApiError::invalid(
-            "file_name is reserved by the operating system",
-        ));
-    }
-    Ok(())
-}
-
-pub(super) fn validate_preserved_extension(source: &FilePath, file_name: &str) -> ApiResult<()> {
-    let source_extension = source
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .map(str::to_ascii_lowercase);
-    let destination_extension = FilePath::new(file_name)
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .map(str::to_ascii_lowercase);
-    if source_extension != destination_extension {
-        return Err(ApiError::invalid(
-            "file_name must preserve the original file extension",
-        ));
-    }
-    Ok(())
 }

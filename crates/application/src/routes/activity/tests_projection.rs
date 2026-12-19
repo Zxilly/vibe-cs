@@ -100,7 +100,6 @@ async fn startup_materializes_terminal_recording_while_activity_remains_read_onl
     storage
         .put_recording_job(RecordingJob {
             id: job_id,
-            retry_of: None,
             status: JobStatus::Completed,
             items: vec![request],
             current_index: 1,
@@ -203,7 +202,6 @@ fn recording_activity_names_its_project_owner_beside_its_demo_context() {
     let project_id = Uuid::new_v4();
     let job = RecordingJob {
         id: Uuid::new_v4(),
-        retry_of: None,
         status: JobStatus::Failed,
         items: vec![vibe_cs_domain::RecordingRequest {
             id: Some(Uuid::new_v4()),
@@ -243,7 +241,6 @@ fn recording_retry_action_is_exposed_only_for_a_proven_latest_attempt() {
     let now = Utc::now();
     let job = RecordingJob {
         id: Uuid::new_v4(),
-        retry_of: None,
         status: JobStatus::Failed,
         items: vec![vibe_cs_domain::RecordingRequest {
             id: Some(Uuid::new_v4()),

@@ -23,7 +23,7 @@ use crate::{ApiError, ApiQuery, ApiResult, AppState};
 use self::{
     projection::activity_item,
     types::{
-        ActivityFeed, ActivityItem, ActivityKindFilter, ActivityQuery, ActivityStateFilter,
+        ActivityFeed, ActivityItem, ActivityKind, ActivityQuery, ActivityStateFilter,
         ActivitySummary, ClearActivitiesRequest, ClearActivitiesResponse, ClearableActivityState,
     },
 };
@@ -54,7 +54,7 @@ async fn list_activities(
         .query_activities(StoredActivityQuery {
             project_id: query.project_id,
             search: query.search,
-            kind: query.kind.map(ActivityKindFilter::stored),
+            kind: query.kind.map(ActivityKind::stored),
             state: query.state.map(ActivityStateFilter::stored),
             page,
             page_size,
@@ -129,9 +129,6 @@ async fn dismiss_activity(
     if !dismissed {
         return Err(ApiError::not_found("activity"));
     }
-    state
-        .events
-        .publish("activity", "dismissed", Some(parsed_id));
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -149,7 +146,6 @@ async fn clear_activities(
         .storage
         .clear_terminal_activities(request.state.map(ClearableActivityState::as_str))
         .await?;
-    state.events.publish("activity", "cleared", None);
     Ok(Json(ClearActivitiesResponse { cleared }))
 }
 

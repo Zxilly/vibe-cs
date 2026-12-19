@@ -110,7 +110,6 @@ impl RecordingPort for RuntimeRecordingPort {
         let now = Utc::now();
         let transient_job = RecordingJob {
             id: Uuid::new_v4(),
-            retry_of: None,
             status: JobStatus::Queued,
             items: items.to_vec(),
             current_index: 0,
@@ -196,35 +195,10 @@ impl RecordingPort for RuntimeRecordingPort {
             cancellation.clone(),
             job.id,
         );
-        if job.retry_of.is_some()
-            && let Err(error) = self.storage.put_recording_job(job.clone()).await
-        {
-            self.active.lock().await.remove(&job.id);
-            startup.disarm();
-            return Err(storage_error(&error));
-        }
         if has_backend_work
             && let Err(error) = self.backend.begin_job(&config, &backend_items).await
         {
             let cleanup = self.backend.finish_job(job.id).await;
-            if job.retry_of.is_some() {
-                job.status = JobStatus::Failed;
-                job.error_code = Some(JobFailureCode::from(&error));
-                job.message = truncate_message(&match &cleanup {
-                    Ok(()) => error.to_string(),
-                    Err(cleanup) => format!(
-                        "{error}; additionally failed to restore recording job resources: {cleanup}"
-                    ),
-                });
-                job.updated_at = Utc::now();
-                self.storage
-                    .put_recording_job(job.clone())
-                    .await
-                    .map_err(|error| storage_error(&error))?;
-                self.active.lock().await.remove(&job.id);
-                startup.disarm();
-                return Ok(job);
-            }
             self.active.lock().await.remove(&job.id);
             startup.disarm();
             return match cleanup {
@@ -240,47 +214,6 @@ impl RecordingPort for RuntimeRecordingPort {
             } else {
                 Ok(())
             };
-            if job.retry_of.is_some() {
-                let terminal = {
-                    let _persistence_guard = persistence.lock().await;
-                    let mut terminal = self
-                        .storage
-                        .get_recording_job(job.id)
-                        .await
-                        .map_err(|error| storage_error(&error))?
-                        .ok_or_else(|| {
-                            DomainError::Internal(
-                                "accepted recording retry disappeared during startup".to_owned(),
-                            )
-                        })?;
-                    match cleanup {
-                        Ok(()) => {
-                            terminal.status = JobStatus::Cancelled;
-                            "Cancelled".clone_into(&mut terminal.message);
-                        }
-                        Err(cleanup) => {
-                            // Cancelled, but not cleanly: something of this job
-                            // is still on disk. `Cancelled` would be retryable
-                            // and would say the job simply stopped, so this is
-                            // the one place a failed cleanup decides the code.
-                            terminal.status = JobStatus::Failed;
-                            terminal.error_code = Some(JobFailureCode::Unknown);
-                            terminal.message = truncate_message(&format!(
-                                "recording was cancelled while preparing; additionally failed to restore recording job resources: {cleanup}"
-                            ));
-                        }
-                    }
-                    terminal.updated_at = Utc::now();
-                    self.storage
-                        .put_recording_job(terminal.clone())
-                        .await
-                        .map_err(|error| storage_error(&error))?;
-                    Ok(terminal)
-                };
-                self.active.lock().await.remove(&job.id);
-                startup.disarm();
-                return terminal;
-            }
             self.active.lock().await.remove(&job.id);
             startup.disarm();
             return match cleanup {
@@ -302,24 +235,6 @@ impl RecordingPort for RuntimeRecordingPort {
                 Ok(())
             };
             let primary = storage_error(&error);
-            if job.retry_of.is_some() {
-                job.status = JobStatus::Failed;
-                job.error_code = Some(JobFailureCode::from(&primary));
-                job.message = truncate_message(&match &cleanup {
-                    Ok(()) => primary.to_string(),
-                    Err(cleanup) => format!(
-                        "{primary}; additionally failed to restore recording job resources: {cleanup}"
-                    ),
-                });
-                job.updated_at = Utc::now();
-                self.storage
-                    .put_recording_job(job.clone())
-                    .await
-                    .map_err(|error| storage_error(&error))?;
-                self.active.lock().await.remove(&job.id);
-                startup.disarm();
-                return Ok(job);
-            }
             self.active.lock().await.remove(&job.id);
             startup.disarm();
             return match cleanup {

@@ -9,10 +9,10 @@ use axum::{
 use vibe_cs_domain::{PlayerReviewMetadata, ReviewMetadataUpdate};
 
 use crate::{
-    ApiError, ApiJson, ApiQuery, ApiResult, AppState, AvatarCacheCleanup, AvatarCacheStatus,
-    PlayerAvatar, PlayerComparison, PlayerComparisonQuery, PlayerDirectoryPage,
-    PlayerDirectoryQuery, PlayerHeatmap, PlayerHeatmapQuery, PlayerMapPage, PlayerMapQuery,
-    PlayerMatchPage, PlayerMatchQuery, PlayerProfile,
+    ApiError, ApiJson, ApiQuery, ApiResult, AppState, PlayerAvatar, PlayerComparison,
+    PlayerComparisonQuery, PlayerDirectoryPage, PlayerDirectoryQuery, PlayerHeatmap,
+    PlayerHeatmapQuery, PlayerMapPage, PlayerMapQuery, PlayerMatchPage, PlayerMatchQuery,
+    PlayerProfile,
 };
 
 #[cfg(test)]
@@ -35,10 +35,6 @@ pub(crate) fn router() -> Router<AppState> {
         .route(
             "/api/players/{steam_id}/avatar",
             get(get_avatar).head(head_avatar),
-        )
-        .route(
-            "/api/avatar-cache",
-            get(avatar_cache_status).delete(clear_avatar_cache),
         )
 }
 
@@ -211,22 +207,4 @@ fn adapter_metadata_error(field: &str) -> ApiError {
         "invalid_avatar_metadata",
         format!("Avatar adapter returned an invalid {field}"),
     )
-}
-
-async fn avatar_cache_status(State(state): State<AppState>) -> ApiResult<Json<AvatarCacheStatus>> {
-    state
-        .players
-        .avatar_cache_status()
-        .await
-        .map(Json)
-        .map_err(Into::into)
-}
-
-async fn clear_avatar_cache(State(state): State<AppState>) -> ApiResult<Json<AvatarCacheCleanup>> {
-    state
-        .players
-        .clear_avatar_cache()
-        .await
-        .map(Json)
-        .map_err(Into::into)
 }

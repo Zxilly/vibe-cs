@@ -983,10 +983,6 @@ mod tests {
             .await
             .expect("parser");
         storage
-            .mark_analysis_input_revalidation_started(run_id)
-            .await
-            .expect("revalidate");
-        storage
             .mark_analysis_projection_started(run_id)
             .await
             .expect("project");

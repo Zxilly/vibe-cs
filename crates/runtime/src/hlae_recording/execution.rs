@@ -1,74 +1,45 @@
-use std::sync::Arc;
+use std::{io::Read as _, sync::Arc};
 
 use async_trait::async_trait;
 use chrono::Utc;
 use serde_json::json;
+use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 use vibe_cs_domain::{AppConfig, DomainError, HlaeCameraStyle, RecordedClip, RecordingJob};
 use vibe_cs_platform_windows::ProcessCancellation;
 
 use crate::recording::verify_recording_demo_content;
 use crate::{
-    HlaeTakeStabilityPolicy, OrphanedRecordingRecovery, PreparedRecording, RecordingBackend,
-    RecordingCancellation, RecordingProgressSink, RuntimeHlaeSessionError,
-    RuntimeHlaeSessionRequest,
+    HlaeTakeStabilityPolicy, PreparedRecording, RecordingBackend, RecordingCancellation,
+    RecordingProgressSink, RuntimeHlaeSessionError, RuntimeHlaeSessionRequest,
 };
 
 use super::backend::HlaeRecordingBackend;
 use super::errors::session_error;
-use super::lease::{
-    cleanup_lease_after_attempt, commit_managed_hlae_clip, create_managed_hlae_artifact_lease,
-    mark_lease_published, recover_managed_hlae_job,
-};
 use super::{
     CAPTURE_SCHEDULER_OVERSHOOT_TICKS, MANAGED_CAPTURE_BACKEND, SESSION_RUNNER_SHUTDOWN_MARGIN,
 };
 
 #[async_trait]
 impl RecordingBackend for HlaeRecordingBackend {
-    async fn recover_orphaned_job(
-        &self,
-        job: &RecordingJob,
-    ) -> Result<OrphanedRecordingRecovery, DomainError> {
+    async fn recover_orphaned_job(&self, job: &RecordingJob) -> Result<(), DomainError> {
         let roots = self.ensure_managed_roots().await?;
         let job_id = job.id;
-        let item_index = job.current_index;
-        let job = job.clone();
-        let recovery = tokio::task::spawn_blocking(move || recover_managed_hlae_job(&roots, &job))
+        tokio::task::spawn_blocking(move || roots.cleanup_job_staging(job_id))
             .await
             .map_err(|error| {
                 DomainError::CleanupFailed(format!(
-                    "managed HLAE artifact recovery task failed: {error}"
+                    "managed HLAE staging cleanup task failed: {error}"
                 ))
-            })??;
-        match &recovery {
-            OrphanedRecordingRecovery::NoPublishedClip => {
-                tracing::info!(%job_id, item_index, "reconciled exact HLAE artifact lease");
-            }
-            OrphanedRecordingRecovery::PublishedClip { .. } => {
-                tracing::info!(%job_id, item_index, "recovered exact verified HLAE publication");
-            }
-        }
-        Ok(recovery)
+            })?
     }
 
     async fn commit_recorded_clip(
         &self,
         job_id: Uuid,
         item_index: usize,
-        clip: &RecordedClip,
+        _clip: &RecordedClip,
     ) -> Result<(), DomainError> {
-        let roots = self.ensure_managed_roots().await?;
-        let clip = clip.clone();
-        tokio::task::spawn_blocking(move || {
-            commit_managed_hlae_clip(&roots, job_id, item_index, &clip)
-        })
-        .await
-        .map_err(|error| {
-            DomainError::CleanupFailed(format!(
-                "[HLAE_PUBLISHED_CLIP_COMMIT_FAILED] commit task failed: {error}"
-            ))
-        })??;
         self.session_runner
             .acknowledge_published_take(job_id, item_index)
             .await
@@ -132,11 +103,12 @@ impl RecordingBackend for HlaeRecordingBackend {
             .lock()
             .map_err(|_| DomainError::Internal("HLAE job context lock was poisoned".to_owned()))?
             .remove(&job_id);
-        if context.is_some() {
+        if let Some(context) = context {
             self.session_runner
                 .finish_job(job_id)
                 .await
                 .map_err(session_error)?;
+            let _ = context.roots.cleanup_job_staging(job_id);
         }
         Ok(())
     }
@@ -169,19 +141,12 @@ impl RecordingBackend for HlaeRecordingBackend {
         }
         verify_recording_demo_content(&item.demo, &item.segment.demo_path).await?;
         let roots = &context.roots;
-        roots.revalidate()?;
         let expected_output_mp4 = &clip_context.expected_output_mp4;
         if expected_output_mp4.exists() {
             return Err(DomainError::Conflict(
                 "recording output already exists".to_owned(),
             ));
         }
-        let lease = create_managed_hlae_artifact_lease(
-            &context.roots,
-            item.job_id,
-            item.item_index,
-            expected_output_mp4,
-        )?;
         let process_cancellation = ProcessCancellation::default();
         let session_timeouts = self.session_timeouts;
         let request = RuntimeHlaeSessionRequest {
@@ -235,54 +200,60 @@ impl RecordingBackend for HlaeRecordingBackend {
                     session_error(error),
                 )
                 .await;
-                let primary = match abort {
-                    Ok(()) => primary,
-                    Err(abort) => DomainError::CleanupFailed(format!(
+                let _ = roots.cleanup_job_staging(item.job_id);
+                return match abort {
+                    Ok(()) => Err(primary),
+                    Err(abort) => Err(DomainError::CleanupFailed(format!(
                         "{primary}; persistent HLAE session abort also failed: {abort}"
-                    )),
+                    ))),
                 };
-                return Err(cleanup_lease_after_attempt(roots, &lease, primary));
             }
         };
-        let validated_output =
-            match roots.validate_published_output(expected_output_mp4, &result.output_path) {
-                Ok(path) => path,
-                Err(error) => {
-                    let primary =
-                        Self::error_after_output_cleanup(roots, expected_output_mp4, error).await;
-                    return Err(cleanup_lease_after_attempt(roots, &lease, primary));
-                }
-            };
+        let validated_output = match roots
+            .validate_published_output(expected_output_mp4, &result.output_path)
+        {
+            Ok(path) => path,
+            Err(error) => {
+                return Err(
+                    Self::error_after_output_cleanup(roots, expected_output_mp4, error).await,
+                );
+            }
+        };
         if let Err(error) = verify_recording_demo_content(&item.demo, &item.segment.demo_path).await
         {
-            let primary = Self::error_after_output_cleanup(roots, expected_output_mp4, error).await;
-            return Err(cleanup_lease_after_attempt(roots, &lease, primary));
+            return Err(Self::error_after_output_cleanup(roots, expected_output_mp4, error).await);
         }
         if cancellation.is_cancelled() {
-            let primary = Self::error_after_output_cleanup(
+            return Err(Self::error_after_output_cleanup(
                 roots,
                 expected_output_mp4,
                 DomainError::Conflict("recording was cancelled".to_owned()),
             )
-            .await;
-            return Err(cleanup_lease_after_attempt(roots, &lease, primary));
+            .await);
         }
         let duration_seconds =
             std::time::Duration::from_nanos(result.duration_100ns.saturating_mul(100))
                 .as_secs_f64();
         if !duration_seconds.is_finite() || duration_seconds <= 0.0 {
-            let primary = Self::error_after_output_cleanup(
+            return Err(Self::error_after_output_cleanup(
                 roots,
                 expected_output_mp4,
                 DomainError::Internal(
                     "native HLAE encoder returned an invalid duration".to_owned(),
                 ),
             )
-            .await;
-            return Err(cleanup_lease_after_attempt(roots, &lease, primary));
+            .await);
         }
+        let output_sha256 = match hash_output_file(&validated_output, result.output_bytes) {
+            Ok(hash) => hash,
+            Err(error) => {
+                return Err(
+                    Self::error_after_output_cleanup(roots, expected_output_mp4, error).await,
+                );
+            }
+        };
         let spec_fingerprint = item.request.spec_fingerprint(&config.recording)?;
-        let clip = RecordedClip {
+        Ok(RecordedClip {
             id: Uuid::new_v4(),
             path: validated_output.to_string_lossy().into_owned(),
             title: item.segment.title.clone(),
@@ -297,6 +268,7 @@ impl RecordingBackend for HlaeRecordingBackend {
                 "capture_backend": MANAGED_CAPTURE_BACKEND,
                 "managed_recordings_root": roots.recordings.to_string_lossy(),
                 "managed_output_identity": validated_output.to_string_lossy(),
+                "output_sha256": output_sha256,
                 "artifact_manifest": result.manifest_path,
                 "loader_process_id": result.loader_process_id,
                 "game_process_id": result.game_process_id,
@@ -319,11 +291,42 @@ impl RecordingBackend for HlaeRecordingBackend {
                 "audio_codec": if result.audio_stream_included { "AAC" } else { "none" },
             }),
             created_at: Utc::now(),
-        };
-        if let Err(error) = mark_lease_published(roots, &lease, &clip, result.output_bytes) {
-            let primary = Self::error_after_output_cleanup(roots, expected_output_mp4, error).await;
-            return Err(cleanup_lease_after_attempt(roots, &lease, primary));
-        }
-        Ok(clip)
+        })
     }
+}
+
+fn hash_output_file(path: &std::path::Path, expected_bytes: u64) -> Result<String, DomainError> {
+    if expected_bytes == 0 {
+        return Err(DomainError::Internal(
+            "native HLAE encoder produced an empty MP4 output".to_owned(),
+        ));
+    }
+    let mut file = std::fs::File::open(path).map_err(|error| {
+        DomainError::Internal(format!(
+            "unable to open published recording output {}: {error}",
+            path.display()
+        ))
+    })?;
+    let mut hash = Sha256::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    let mut total = 0_u64;
+    loop {
+        let count = file.read(&mut buffer).map_err(|error| {
+            DomainError::Internal(format!(
+                "unable to hash published recording output {}: {error}",
+                path.display()
+            ))
+        })?;
+        if count == 0 {
+            break;
+        }
+        total = total.saturating_add(count as u64);
+        hash.update(&buffer[..count]);
+    }
+    if total != expected_bytes {
+        return Err(DomainError::Conflict(
+            "published recording output byte size changed during verification".to_owned(),
+        ));
+    }
+    Ok(hex::encode(hash.finalize()))
 }

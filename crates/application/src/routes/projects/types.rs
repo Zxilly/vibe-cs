@@ -40,19 +40,10 @@ pub(super) struct ProjectDeliveryGate {
     pub(super) blockers: Vec<ProjectDeliveryBlocker>,
 }
 
-#[derive(Debug, Deserialize, TS)]
-#[serde(deny_unknown_fields)]
-#[ts(export)]
-pub(super) struct RevertProjectChangeGroupRequest {
-    pub(super) expected_revision: u64,
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct ProjectRecordingPlanRequest {
+pub(super) struct RevertProjectChangeGroupRequest {
     pub(super) expected_revision: u64,
-    #[serde(default)]
-    pub(super) clip_ids: Vec<Uuid>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -111,9 +102,8 @@ pub(super) struct CreateNestedSequenceResponse {
     pub(super) preview_job_id: Option<Uuid>,
 }
 
-#[derive(Debug, Deserialize, TS)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[ts(export)]
 pub(super) struct RefreshNestedSequenceRequest {
     pub(super) base_revision: u64,
 }

@@ -1,12 +1,12 @@
 use std::{
     ffi::{OsStr, OsString},
+    fs,
     io::ErrorKind,
     path::{Path, PathBuf},
     sync::Arc,
     time::SystemTime,
 };
 
-use cap_std::fs::Dir;
 use chrono::Utc;
 use tokio::sync::OwnedMutexGuard;
 use vibe_cs_application::{ReplayCacheCleanup, ReplayCacheStatus};
@@ -14,8 +14,7 @@ use vibe_cs_domain::DomainError;
 
 use super::{CACHE_FILE_EXTENSION, ReplayCache, WIRE_CACHE_FILE_EXTENSION};
 use crate::cache_directory::{
-    capability_metadata_is_reparse, ensure_cache_directory_mapping, initialize_cache_directory,
-    open_verified_plain_file, remove_verified_file,
+    initialize_cache_directory, metadata_is_reparse, open_verified_plain_file, remove_verified_file,
 };
 
 const MAXIMUM_CACHE_BYTES: u64 = 512 * 1024 * 1024;
@@ -24,21 +23,13 @@ const MAXIMUM_SCAN_ENTRIES: usize = 2_048;
 
 #[derive(Debug)]
 pub(super) struct Disk {
-    root: PathBuf,
-    directory: Result<Dir, String>,
+    directory: Result<PathBuf, String>,
 }
 
 impl Disk {
     pub(super) fn new(root: PathBuf) -> Self {
-        match initialize_cache_directory(&root) {
-            Ok((root, directory)) => Self {
-                root,
-                directory: Ok(directory),
-            },
-            Err(error) => Self {
-                root,
-                directory: Err(error.to_string()),
-            },
+        Self {
+            directory: initialize_cache_directory(&root).map_err(|error| error.to_string()),
         }
     }
 }
@@ -53,17 +44,14 @@ impl LockedDisk {
     pub(super) async fn run<T: Send + 'static>(
         &self,
         action: &'static str,
-        operation: impl FnOnce(&Dir) -> Result<T, DomainError> + Send + 'static,
+        operation: impl FnOnce(&Path) -> Result<T, DomainError> + Send + 'static,
     ) -> Result<T, DomainError> {
         let disk = Arc::clone(&self.guard);
         tokio::task::spawn_blocking(move || {
             let directory = disk.directory.as_ref().map_err(|message| {
                 DomainError::Internal(format!("replay cache initialization failed: {message}"))
             })?;
-            ensure_cache_directory_mapping(directory, &disk.root)?;
-            let result = operation(directory)?;
-            ensure_cache_directory_mapping(directory, &disk.root)?;
-            Ok(result)
+            operation(directory)
         })
         .await
         .map_err(|error| {
@@ -107,14 +95,12 @@ impl ReplayCache {
     }
 }
 
-fn clear_entries(directory: &Dir) -> Result<ReplayCacheCleanup, DomainError> {
+fn clear_entries(directory: &Path) -> Result<ReplayCacheCleanup, DomainError> {
     let mut removed_entries = 0_u64;
     let mut freed_bytes = 0_u64;
     let mut failed_entries = 0_u64;
     let mut scanned = 0_usize;
-    let mut entries = directory
-        .entries()
-        .map_err(|error| cache_io_error("list", &error))?;
+    let mut entries = fs::read_dir(directory).map_err(|error| cache_io_error("list", &error))?;
     let scan_complete = loop {
         let Some(entry) = entries.next() else {
             break true;
@@ -134,7 +120,8 @@ fn clear_entries(directory: &Dir) -> Result<ReplayCacheCleanup, DomainError> {
             continue;
         };
         let bytes = metadata.len();
-        match remove_verified_file(directory, &name, &file) {
+        drop(file);
+        match remove_verified_file(directory, &name) {
             Ok(()) => {
                 removed_entries = removed_entries.saturating_add(1);
                 freed_bytes = freed_bytes.saturating_add(bytes);
@@ -151,7 +138,7 @@ fn clear_entries(directory: &Dir) -> Result<ReplayCacheCleanup, DomainError> {
     })
 }
 
-pub(super) fn prune(directory: &Dir, protected: &OsStr) -> Result<(), DomainError> {
+pub(super) fn prune(directory: &Path, protected: &OsStr) -> Result<(), DomainError> {
     let (mut entries, _) = scan_entries(directory)?;
     entries.sort_by_key(|entry| entry.modified);
     let mut total_bytes = entries
@@ -165,9 +152,7 @@ pub(super) fn prune(directory: &Dir, protected: &OsStr) -> Result<(), DomainErro
         if oldest.name == protected {
             continue;
         }
-        let (file, _) = open_verified_plain_file(directory, &oldest.name)
-            .map_err(|error| cache_io_error("open prune candidate", &error))?;
-        remove_verified_file(directory, &oldest.name, &file)
+        remove_verified_file(directory, &oldest.name)
             .map_err(|error| cache_io_error("remove prune candidate", &error))?;
         total_bytes = total_bytes.saturating_sub(oldest.bytes);
         remaining -= 1;
@@ -175,10 +160,9 @@ pub(super) fn prune(directory: &Dir, protected: &OsStr) -> Result<(), DomainErro
     Ok(())
 }
 
-fn scan_entries(directory: &Dir) -> Result<(Vec<CacheEntry>, bool), DomainError> {
-    let mut directory_entries = directory
-        .entries()
-        .map_err(|error| cache_io_error("list", &error))?;
+fn scan_entries(directory: &Path) -> Result<(Vec<CacheEntry>, bool), DomainError> {
+    let mut directory_entries =
+        fs::read_dir(directory).map_err(|error| cache_io_error("list", &error))?;
     let mut entries = Vec::new();
     let mut scanned = 0_usize;
     while scanned < MAXIMUM_SCAN_ENTRIES {
@@ -191,11 +175,11 @@ fn scan_entries(directory: &Dir) -> Result<(Vec<CacheEntry>, bool), DomainError>
         if !is_managed_cache_name(&name.to_string_lossy()) {
             continue;
         }
-        let metadata = match directory.symlink_metadata(&name) {
+        let metadata = match fs::symlink_metadata(directory.join(&name)) {
             Ok(metadata)
                 if metadata.is_file()
-                    && !metadata.is_symlink()
-                    && !capability_metadata_is_reparse(&metadata) =>
+                    && !metadata.file_type().is_symlink()
+                    && !metadata_is_reparse(&metadata) =>
             {
                 metadata
             }
@@ -206,9 +190,7 @@ fn scan_entries(directory: &Dir) -> Result<(Vec<CacheEntry>, bool), DomainError>
         entries.push(CacheEntry {
             name,
             bytes: metadata.len(),
-            modified: metadata
-                .modified()
-                .map_or(SystemTime::UNIX_EPOCH, cap_std::time::SystemTime::into_std),
+            modified: metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH),
         });
     }
     Ok((entries, directory_entries.next().is_none()))
@@ -216,7 +198,6 @@ fn scan_entries(directory: &Dir) -> Result<(Vec<CacheEntry>, bool), DomainError>
 
 fn is_managed_cache_name(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(key, extension)| {
-        // Obsolete generated entries still count toward pruning and clearing.
         (extension.eq_ignore_ascii_case(CACHE_FILE_EXTENSION)
             || extension.eq_ignore_ascii_case(WIRE_CACHE_FILE_EXTENSION)
             || extension.eq_ignore_ascii_case("json"))

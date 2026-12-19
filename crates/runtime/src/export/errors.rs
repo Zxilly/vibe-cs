@@ -34,7 +34,6 @@ pub(super) fn map_media_error(error: MediaError) -> DomainError {
         | MediaError::ProcessFailed { .. }
         | MediaError::InvalidToolOutput(_)
         | MediaError::NativeFfmpeg(_)
-        | MediaError::UnsupportedWave(_)
         | MediaError::EmptyOutput(_)
         | MediaError::Io { .. }
         | MediaError::Json(_)) => DomainError::Internal(error.to_string()),
@@ -54,9 +53,7 @@ pub(super) fn export_failure_code(error: &MediaError) -> JobFailureCode {
         MediaError::Cancelled => JobFailureCode::Cancelled,
         MediaError::Io { source, .. } => JobFailureCode::from_io(source.kind()),
         MediaError::ExecutableNotFound(_) => JobFailureCode::DependencyMissing,
-        MediaError::InvalidInput(_) | MediaError::UnsupportedWave(_) => {
-            JobFailureCode::InvalidInput
-        }
+        MediaError::InvalidInput(_) => JobFailureCode::InvalidInput,
         MediaError::EmptyOutput(_) | MediaError::OutputExists(_) => JobFailureCode::Unknown,
         MediaError::ProcessFailed { .. }
         | MediaError::NativeFfmpeg(_)

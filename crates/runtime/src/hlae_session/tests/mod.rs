@@ -11,7 +11,7 @@ use std::{
 
 use vibe_cs_hlae::{
     CameraKeyframe, CameraPosition, CameraRotation, CameraShot, CaptureSettings,
-    HlaeBundleLaunchInputs, HlaeDiscoverySource, HlaeInstallation, HlaePlan, HlaePlanMode,
+    HlaeDiscoverySource, HlaeInstallation, HlaeLaunchInputs, HlaePlan, HlaePlanMode,
     HlaePlayerPovCapturePlan, LaunchResolution, PositionInterpolation, RotationInterpolation,
 };
 use vibe_cs_platform_windows::ProcessCancellation;
@@ -116,7 +116,7 @@ pub(super) fn request(
             demo,
             managed_job_root.join("capture"),
         )),
-        launch_inputs: HlaeBundleLaunchInputs {
+        launch_inputs: HlaeLaunchInputs {
             installation: HlaeInstallation {
                 root: installation_root,
                 executable: hlae,

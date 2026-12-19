@@ -8,7 +8,7 @@ use chrono::Utc;
 use uuid::Uuid;
 use vibe_cs_domain::{
     EditingDocument, EditingDocumentSettings, Project, ProjectChangeAuthor, ProjectChangeGroup,
-    ProjectEditLease, ProjectPatch, TimelineTrack, TrackKind,
+    ProjectPatch, TimelineTrack, TrackKind,
 };
 
 use crate::project_delivery::ProjectDelivery;
@@ -23,8 +23,8 @@ mod tests;
 
 pub(in crate::routes) use self::delivery::validate_project_export_request;
 use self::delivery::{
-    cancel_export_chain, clear_render_previews, create_project_recording_plan, export_project,
-    list_export_chains, list_render_previews, render_project_preview,
+    cancel_export_chain, clear_render_previews, export_project, list_export_chains,
+    list_render_previews, render_project_preview,
 };
 use self::nested::{create_nested_sequence, list_nested_sequence_media, refresh_nested_sequence};
 pub(in crate::routes) use self::types::ProjectExportRequest;
@@ -32,8 +32,6 @@ use self::types::{
     CreateProjectRequest, ProjectDeliveryBlocker, ProjectDeliveryGate, ProjectPatchResult,
     RevertProjectChangeGroupRequest,
 };
-
-const PROJECT_RESOURCE: &str = "project";
 
 pub(crate) fn router() -> Router<AppState> {
     Router::new()
@@ -44,10 +42,6 @@ pub(crate) fn router() -> Router<AppState> {
         )
         .route("/api/projects/{id}/delivery-gate", get(get_delivery_gate))
         .route("/api/projects/{id}/change-groups", get(list_change_groups))
-        .route(
-            "/api/projects/{id}/recording-plan",
-            axum::routing::post(create_project_recording_plan),
-        )
         .route(
             "/api/projects/{id}/export",
             axum::routing::post(export_project),
@@ -75,7 +69,6 @@ pub(crate) fn router() -> Router<AppState> {
             "/api/projects/{id}/change-groups/{change_group_id}/revert",
             axum::routing::post(revert_change_group),
         )
-        .route("/api/projects/{id}/edit-lease", get(get_edit_lease))
 }
 
 async fn list_projects(State(state): State<AppState>) -> ApiResult<Json<Vec<Project>>> {
@@ -159,9 +152,6 @@ async fn create_project(
         updated_at: now,
     };
     let project = state.storage.create_project(project).await?;
-    state
-        .events
-        .publish(PROJECT_RESOURCE, "created", Some(project.id));
     Ok((StatusCode::CREATED, Json(project)))
 }
 
@@ -179,7 +169,6 @@ async fn apply_patch(
         .storage
         .apply_project_patch(patch, Uuid::new_v4(), Utc::now())
         .await?;
-    state.events.publish(PROJECT_RESOURCE, "edited", Some(id));
     Ok(Json(ProjectPatchResult {
         project,
         change_group,
@@ -193,7 +182,6 @@ async fn delete_project(
     if !state.storage.delete_project(id).await? {
         return Err(ApiError::not_found("project"));
     }
-    state.events.publish(PROJECT_RESOURCE, "deleted", Some(id));
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -222,18 +210,10 @@ async fn revert_change_group(
             Utc::now(),
         )
         .await?;
-    state.events.publish(PROJECT_RESOURCE, "edited", Some(id));
     Ok(Json(ProjectPatchResult {
         project,
         change_group,
     }))
-}
-
-async fn get_edit_lease(
-    State(state): State<AppState>,
-    Path(id): Path<Uuid>,
-) -> ApiResult<Json<Option<ProjectEditLease>>> {
-    Ok(Json(state.storage.get_project_edit_lease(id).await?))
 }
 
 pub(in crate::routes) fn require_project_revision(

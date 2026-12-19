@@ -2,20 +2,18 @@ use axum::http::Method;
 use chrono::Utc;
 use serde_json::{Value, json};
 use uuid::Uuid;
-use vibe_cs_domain::{ExportJob, JobStatus, ProjectEditLease};
+use vibe_cs_domain::{ExportJob, JobStatus};
 use vibe_cs_storage::{ExportJobRecord, Storage};
 
 use crate::AppState;
 
-use super::super::PROJECT_RESOURCE;
 use super::{call, dispatcher};
 
 #[tokio::test]
-async fn delete_project_removes_project_preserves_exported_files_and_publishes_event() {
+async fn delete_project_removes_project_and_preserves_exported_files() {
     let storage = Storage::open_in_memory().await.expect("storage");
     let directory = tempfile::tempdir().expect("temporary directory");
     let state = AppState::new(storage.clone(), directory.path().join("data"));
-    let mut events = state.events.subscribe();
     let router = crate::build_dispatcher(state);
 
     let (_, created) = call(
@@ -33,10 +31,6 @@ async fn delete_project_removes_project_preserves_exported_files_and_publishes_e
     .await;
     let project_id =
         Uuid::parse_str(created["id"].as_str().expect("project id")).expect("project uuid");
-    // Drain creation event.
-    let created_event = events.recv().await.expect("created event");
-    assert_eq!(created_event.resource, PROJECT_RESOURCE);
-    assert_eq!(created_event.action, "created");
 
     let export_file = directory.path().join("exported.mp4");
     tokio::fs::write(&export_file, b"mp4")
@@ -75,11 +69,6 @@ async fn delete_project_removes_project_preserves_exported_files_and_publishes_e
     assert_eq!(body, Value::Null);
     assert!(export_file.exists());
 
-    let deleted_event = events.recv().await.expect("deleted event");
-    assert_eq!(deleted_event.resource, PROJECT_RESOURCE);
-    assert_eq!(deleted_event.action, "deleted");
-    assert_eq!(deleted_event.id, Some(project_id));
-
     let (get_status, _) = call(
         &router,
         Method::GET,
@@ -107,7 +96,7 @@ async fn delete_project_returns_404_when_missing() {
 }
 
 #[tokio::test]
-async fn delete_project_returns_409_while_edit_lease_export_or_recording_is_active() {
+async fn delete_project_returns_409_while_export_or_recording_is_active() {
     let storage = Storage::open_in_memory().await.expect("storage");
     let (router, _directory) = dispatcher(storage.clone());
     let (_, created) = call(
@@ -126,34 +115,6 @@ async fn delete_project_returns_409_while_edit_lease_export_or_recording_is_acti
     let project_id =
         Uuid::parse_str(created["id"].as_str().expect("project id")).expect("project uuid");
     let now = Utc::now();
-
-    let lease_id = Uuid::new_v4();
-    storage
-        .acquire_project_edit_lease(ProjectEditLease {
-            id: lease_id,
-            project_id,
-            session_id: Uuid::new_v4(),
-            turn_id: Uuid::new_v4(),
-            base_revision: 1,
-            acquired_at: now,
-            heartbeat_at: now,
-        })
-        .await
-        .expect("acquire lease");
-    let (lease_status, _) = call(
-        &router,
-        Method::DELETE,
-        &format!("/api/projects/{project_id}"),
-        None,
-    )
-    .await;
-    assert_eq!(lease_status, 409);
-    assert!(
-        storage
-            .release_project_edit_lease(project_id, lease_id)
-            .await
-            .expect("release lease")
-    );
 
     let export_id = Uuid::new_v4();
     let export_record = |status| ExportJobRecord {
@@ -193,7 +154,6 @@ async fn delete_project_returns_409_while_edit_lease_export_or_recording_is_acti
     let recording_id = Uuid::new_v4();
     let recording_job = |status| vibe_cs_domain::RecordingJob {
         id: recording_id,
-        retry_of: None,
         status,
         items: Vec::new(),
         current_index: 0,

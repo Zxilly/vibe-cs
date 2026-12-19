@@ -1,36 +1,34 @@
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use url::Url;
 use vibe_cs_application::{
     AvatarCacheCleanup, AvatarCacheStatus, PlayerAvatar, PlayerComparison, PlayerComparisonQuery,
-    PlayerDirectoryItem, PlayerDirectoryPage, PlayerDirectoryQuery, PlayerHeatmap,
-    PlayerHeatmapQuery, PlayerMapPage, PlayerMapQuery, PlayerMatchPage, PlayerMatchQuery,
-    PlayerPort, PlayerProfile, PlayerSteamProfile,
+    PlayerDirectoryItem, PlayerDirectoryPage, PlayerDirectoryQuery, PlayerDirectorySort,
+    PlayerDirectorySortDirection, PlayerHeatmap, PlayerHeatmapPoint, PlayerHeatmapQuery,
+    PlayerMapPage, PlayerMapQuery, PlayerMatchPage, PlayerMatchQuery, PlayerPort, PlayerProfile,
+    PlayerProjectionCoverage, PlayerSteamProfile, SteamProfileState,
 };
 use vibe_cs_domain::DomainError;
 use vibe_cs_integrations::{
-    IntegrationError, SecretString, SteamAvatarImage, SteamPlayerProfilePort, SteamPlayerSummary,
-    SteamProfileClient,
+    IntegrationError, SecretString, SteamAvatarImage, SteamPlayerSummary, SteamProfileClient,
+    is_steam_id,
 };
 use vibe_cs_storage::{
     PlayerDirectoryQuery as StoragePlayerDirectoryQuery,
     PlayerHeatmapQuery as StoragePlayerHeatmapQuery, PlayerMapQuery as StoragePlayerMapQuery,
-    PlayerMatchQuery as StoragePlayerMatchQuery,
+    PlayerMatchQuery as StoragePlayerMatchQuery, ProjectedPlayer, ProjectedPlayerHeatPoint,
 };
 
 use crate::avatar_cache::AvatarCache;
 
-mod mapping;
 #[cfg(test)]
 mod tests;
 
-use self::mapping::{
-    exact_player_absence, integration_error, projected_heat_point, projected_map, projected_match,
-    projected_player, projection_coverage, require_projected_player, storage_direction,
-    storage_error, storage_heatmap_kind, storage_sort, summary_profile, validate_map_query,
-    validate_match_query, validate_query, validate_steam_id,
-};
+const MAXIMUM_PLAYER_PAGE_SIZE: u32 = 100;
+const MAXIMUM_PLAYER_PAGE: u32 = 10_000;
+const MAXIMUM_SEARCH_CHARS: usize = 128;
 
 #[async_trait]
 trait RuntimePlayerBackend: Send + Sync + std::fmt::Debug {
@@ -162,8 +160,8 @@ impl PlayerPort for RuntimePlayerPort {
                 search,
                 page,
                 page_size,
-                sort: storage_sort(sort),
-                direction: storage_direction(direction),
+                sort,
+                direction,
             })
             .await
             .map_err(|error| storage_error(&error))?;
@@ -178,7 +176,7 @@ impl PlayerPort for RuntimePlayerPort {
             total: projected.total,
             page: projected.page,
             page_size: projected.page_size,
-            coverage: projection_coverage(projected.coverage),
+            coverage: projected.coverage,
         })
     }
 
@@ -196,7 +194,7 @@ impl PlayerPort for RuntimePlayerPort {
         self.enrich(&mut items).await?;
         Ok(PlayerProfile {
             player: items.remove(0),
-            coverage: projection_coverage(projected.coverage),
+            coverage: projected.coverage,
         })
     }
 
@@ -206,28 +204,20 @@ impl PlayerPort for RuntimePlayerPort {
         query: PlayerMatchQuery,
     ) -> Result<PlayerMatchPage, DomainError> {
         validate_steam_id(&steam_id)?;
-        let (page, page_size) = validate_match_query(&query)?;
-        let requested_steam_id = steam_id.clone();
-        let projected = self
+        query.validate()?;
+        let page = self
             .storage
             .list_player_matches(StoragePlayerMatchQuery {
                 steam_id,
-                page,
-                page_size,
+                page: query.page,
+                page_size: query.page_size,
             })
             .await
             .map_err(|error| storage_error(&error))?;
-        if projected.total == 0 {
-            return Err(exact_player_absence(projected.coverage, "player"));
+        if page.total == 0 {
+            return Err(exact_player_absence(page.coverage, "player"));
         }
-        Ok(PlayerMatchPage {
-            steam_id: requested_steam_id,
-            items: projected.items.into_iter().map(projected_match).collect(),
-            total: projected.total,
-            page: projected.page,
-            page_size: projected.page_size,
-            coverage: projection_coverage(projected.coverage),
-        })
+        Ok(page)
     }
 
     async fn maps(
@@ -236,28 +226,20 @@ impl PlayerPort for RuntimePlayerPort {
         query: PlayerMapQuery,
     ) -> Result<PlayerMapPage, DomainError> {
         validate_steam_id(&steam_id)?;
-        let (page, page_size) = validate_map_query(&query)?;
-        let requested_steam_id = steam_id.clone();
-        let projected = self
+        query.validate()?;
+        let page = self
             .storage
             .list_player_maps(StoragePlayerMapQuery {
                 steam_id,
-                page,
-                page_size,
+                page: query.page,
+                page_size: query.page_size,
             })
             .await
             .map_err(|error| storage_error(&error))?;
-        if projected.total == 0 {
-            return Err(exact_player_absence(projected.coverage, "player"));
+        if page.total == 0 {
+            return Err(exact_player_absence(page.coverage, "player"));
         }
-        Ok(PlayerMapPage {
-            steam_id: requested_steam_id,
-            items: projected.items.into_iter().map(projected_map).collect(),
-            total: projected.total,
-            page: projected.page,
-            page_size: projected.page_size,
-            coverage: projection_coverage(projected.coverage),
-        })
+        Ok(page)
     }
 
     async fn heatmap(
@@ -272,7 +254,7 @@ impl PlayerPort for RuntimePlayerPort {
             .player_heatmap(StoragePlayerHeatmapQuery {
                 steam_id: steam_id.clone(),
                 map_name: query.map,
-                kind: storage_heatmap_kind(query.kind),
+                kind: query.kind,
             })
             .await
             .map_err(|error| storage_error(&error))?;
@@ -292,7 +274,7 @@ impl PlayerPort for RuntimePlayerPort {
             total: projected.total,
             maximum_points: projected.maximum_points,
             complete: projected.complete,
-            coverage: projection_coverage(projected.coverage),
+            coverage: projected.coverage,
         })
     }
 
@@ -327,7 +309,7 @@ impl PlayerPort for RuntimePlayerPort {
         self.enrich(&mut players).await?;
         Ok(PlayerComparison {
             players,
-            coverage: projection_coverage(projected.coverage),
+            coverage: projected.coverage,
         })
     }
 
@@ -369,5 +351,153 @@ impl PlayerPort for RuntimePlayerPort {
 
     async fn clear_avatar_cache(&self) -> Result<AvatarCacheCleanup, DomainError> {
         self.avatar_cache.clear().await
+    }
+}
+
+fn projected_player(player: ProjectedPlayer) -> PlayerDirectoryItem {
+    PlayerDirectoryItem {
+        steam_id: player.steam_id,
+        name: player.name,
+        aliases: player.aliases,
+        aliases_total: player.aliases_total,
+        last_team: player.last_team,
+        last_match_date: player.last_match_date,
+        last_cataloged_at: player.last_cataloged_at,
+        stats: player.stats,
+        steam: PlayerSteamProfile::not_configured(),
+    }
+}
+
+fn projected_heat_point(point: ProjectedPlayerHeatPoint, steam_id: &str) -> PlayerHeatmapPoint {
+    PlayerHeatmapPoint {
+        analysis_href: player_heatmap_href(&point, steam_id, "rounds"),
+        replay_href: player_heatmap_href(&point, steam_id, "replay"),
+        demo_id: point.demo_id,
+        evidence_id: point.evidence_id,
+        round: point.round,
+        tick: point.tick,
+        kind: point.kind,
+        x: point.x,
+        y: point.y,
+        floor: point.floor,
+    }
+}
+
+fn player_heatmap_href(point: &ProjectedPlayerHeatPoint, steam_id: &str, tab: &str) -> String {
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    query.append_pair("demo", &point.demo_id.to_string());
+    query.append_pair("tab", tab);
+    query.append_pair("round", &point.round.to_string());
+    query.append_pair("tick", &point.tick.to_string());
+    query.append_pair("evidence", &point.evidence_id);
+    query.append_pair("player", steam_id);
+    format!("/analysis?{}", query.finish())
+}
+
+fn require_projected_player<'a, T>(
+    player: Option<&'a T>,
+    coverage: PlayerProjectionCoverage,
+    resource: &str,
+) -> Result<&'a T, DomainError> {
+    player.ok_or_else(|| exact_player_absence(coverage, resource))
+}
+
+fn exact_player_absence(coverage: PlayerProjectionCoverage, resource: &str) -> DomainError {
+    if coverage.projection_complete {
+        DomainError::NotFound(resource.to_owned())
+    } else {
+        DomainError::DependencyUnavailable(
+            "player projection is incomplete; exact player absence cannot be proven".to_owned(),
+        )
+    }
+}
+
+fn summary_profile(summary: &SteamPlayerSummary) -> PlayerSteamProfile {
+    PlayerSteamProfile {
+        state: SteamProfileState::Available,
+        persona_name: Some(summary.persona_name.clone()),
+        real_name: summary.real_name.clone(),
+        profile_url: summary.profile_url.as_ref().map(ToString::to_string),
+        country_code: summary.country_code.clone(),
+        persona_state: summary.persona_state,
+        last_logoff: unix_time(summary.last_logoff),
+        created_at: unix_time(summary.created_at),
+        avatar_url: summary
+            .avatar_url
+            .as_ref()
+            .map(|_| format!("/api/players/{}/avatar", summary.steam_id)),
+        reason: None,
+    }
+}
+
+fn unix_time(value: Option<u64>) -> Option<DateTime<Utc>> {
+    value
+        .and_then(|value| i64::try_from(value).ok())
+        .and_then(|seconds| DateTime::from_timestamp(seconds, 0))
+}
+
+fn validate_query(
+    query: PlayerDirectoryQuery,
+) -> Result<
+    (
+        u32,
+        u32,
+        Option<String>,
+        PlayerDirectorySort,
+        PlayerDirectorySortDirection,
+    ),
+    DomainError,
+> {
+    let page = query.page.unwrap_or(1);
+    let page_size = query.page_size.unwrap_or(50);
+    if page == 0 || page > MAXIMUM_PLAYER_PAGE {
+        return Err(DomainError::InvalidInput(format!(
+            "page must be between 1 and {MAXIMUM_PLAYER_PAGE}"
+        )));
+    }
+    if page_size == 0 || page_size > MAXIMUM_PLAYER_PAGE_SIZE {
+        return Err(DomainError::InvalidInput(format!(
+            "page_size must be between 1 and {MAXIMUM_PLAYER_PAGE_SIZE}"
+        )));
+    }
+    let search = query
+        .search
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    if search
+        .as_ref()
+        .is_some_and(|value| value.chars().count() > MAXIMUM_SEARCH_CHARS)
+    {
+        return Err(DomainError::InvalidInput(format!(
+            "search must not exceed {MAXIMUM_SEARCH_CHARS} characters"
+        )));
+    }
+    Ok((page, page_size, search, query.sort, query.direction))
+}
+
+fn validate_steam_id(steam_id: &str) -> Result<(), DomainError> {
+    if is_steam_id(steam_id) {
+        Ok(())
+    } else {
+        Err(DomainError::InvalidInput(
+            "Steam ID must contain exactly 17 digits".to_owned(),
+        ))
+    }
+}
+
+fn storage_error(error: &vibe_cs_storage::StorageError) -> DomainError {
+    DomainError::Internal(format!("player directory storage failed: {error}"))
+}
+
+fn integration_error(error: IntegrationError) -> DomainError {
+    match error {
+        IntegrationError::InvalidInput(message)
+        | IntegrationError::InvalidConfiguration(message) => DomainError::InvalidInput(message),
+        IntegrationError::NotConfigured { message, .. } => {
+            DomainError::DependencyUnavailable(message)
+        }
+        _ => DomainError::DependencyUnavailable(
+            "Steam public profile service is unavailable".to_owned(),
+        ),
     }
 }

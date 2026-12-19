@@ -1,13 +1,12 @@
 use std::path::{Path, PathBuf};
 
-use axum::extract::State;
 use vibe_cs_domain::{AppConfig, HlaeStatus, ManagedHlaeReleaseStatus};
 
 use crate::AppState;
 
 use super::{
-    diagnostics::{DependencyKind, DependencyState, build_quick_checks, detect_paths},
-    hlae::{ManagedHlaeStatusDto, apply_discovered_game_paths, build_hlae_status},
+    diagnostics::{DependencyKind, DependencyState, build_quick_checks},
+    hlae::{apply_discovered_game_paths, build_hlae_status},
 };
 
 /// An HLAE status with nothing installed — the state a first run is in.
@@ -119,51 +118,8 @@ fn hlae_status_requires_the_managed_installation() {
     assert!(status.demo_playback_only);
 }
 
-#[test]
-fn public_hlae_status_omits_retired_discovery_contracts() {
-    let temporary = tempfile::tempdir().expect("temporary directory");
-    let status = build_hlae_status(
-        &AppConfig::default(),
-        temporary.path(),
-        &temporary.path().join("managed-hlae"),
-    );
-    let value = serde_json::to_value(ManagedHlaeStatusDto::from(status))
-        .expect("serialize managed HLAE status");
-    let object = value.as_object().expect("status object");
-
-    assert!(!object.contains_key("configured_path"));
-    assert!(!object.contains_key("checked_locations"));
-    assert!(!object.contains_key("insecure_mode_required"));
-    assert!(object.contains_key("managed_release"));
-    assert_eq!(
-        value["safety_boundary"],
-        serde_json::json!({
-            "insecure_mode_required": true,
-            "vac_servers_prohibited": true,
-            "demo_playback_only": true
-        })
-    );
-}
-
 #[tokio::test]
-async fn detected_paths_only_exposes_user_managed_game_paths() {
-    let directory = tempfile::tempdir().expect("temporary directory");
-    let storage = vibe_cs_storage::Storage::open_in_memory()
-        .await
-        .expect("storage");
-    let state = AppState::new(storage, directory.path().to_path_buf());
-    let response = detect_paths(State(state)).await.expect("detected paths");
-    let value = serde_json::to_value(response.0).expect("serialize detected paths");
-    let object = value.as_object().expect("detected paths object");
-
-    assert_eq!(
-        object.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["cs2_path", "steam_path"]
-    );
-}
-
-#[tokio::test]
-async fn custom_bundled_hlae_root_drives_status_and_quick_check_and_prepare_route_is_gone() {
+async fn custom_bundled_hlae_root_drives_status_and_quick_check() {
     use axum::{
         body::{Body, to_bytes},
         http::{Method, Request, StatusCode},
@@ -190,20 +146,6 @@ async fn custom_bundled_hlae_root_drives_status_and_quick_check_and_prepare_rout
     assert_eq!(state.hlae_root(), &custom_hlae_root);
 
     let dispatcher = crate::build_dispatcher(state);
-
-    let prepare_response = dispatcher
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/hlae/managed/prepare")
-                .header(axum::http::header::CONTENT_TYPE, "application/json")
-                .body(Body::from("{}"))
-                .expect("prepare request"),
-        )
-        .await
-        .expect("prepare response");
-    assert_eq!(prepare_response.status(), StatusCode::NOT_FOUND);
 
     let status_response = dispatcher
         .clone()

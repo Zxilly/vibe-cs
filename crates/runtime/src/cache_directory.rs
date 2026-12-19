@@ -1,212 +1,141 @@
-//! Directory capabilities shared by the replay and map-geometry caches.
-use cap_std::{
-    ambient_authority,
-    fs::{Dir, File as CapabilityFile, OpenOptions as CapabilityOpenOptions},
-};
+//! Plain-file and atomic-publication helpers for managed cache directories.
+
 use std::{
-    fs,
-    io::{ErrorKind, Write},
+    fs::{self, File, Metadata},
+    io::{self, ErrorKind},
     path::{Path, PathBuf},
 };
+
 use uuid::Uuid;
 use vibe_cs_domain::DomainError;
 
-pub(crate) fn initialize_cache_directory(root: &Path) -> Result<(PathBuf, Dir), DomainError> {
-    fs::create_dir_all(root).map_err(|error| cache_io_error("create directory", &error))?;
-    let metadata =
-        fs::symlink_metadata(root).map_err(|error| cache_io_error("inspect directory", &error))?;
-    if !metadata.is_dir()
-        || metadata.file_type().is_symlink()
-        || ambient_metadata_is_reparse(&metadata)
-    {
-        return Err(DomainError::Conflict(
-            "managed cache root is not a plain directory".to_owned(),
+pub(crate) fn initialize_cache_directory(root: &Path) -> Result<PathBuf, DomainError> {
+    if !root.is_absolute() {
+        return Err(DomainError::InvalidInput(
+            "cache directory must be an absolute path".to_owned(),
         ));
     }
-    let canonical =
-        fs::canonicalize(root).map_err(|error| cache_io_error("canonicalize directory", &error))?;
-    let directory = Dir::open_ambient_dir(&canonical, ambient_authority())
-        .map_err(|error| cache_io_error("bind directory capability", &error))?;
-    let capability_metadata = directory
-        .dir_metadata()
-        .map_err(|error| cache_io_error("inspect directory capability", &error))?;
-    if !capability_metadata.is_dir() || capability_metadata_is_reparse(&capability_metadata) {
+    fs::create_dir_all(root).map_err(|error| {
+        DomainError::DependencyUnavailable(format!(
+            "unable to create cache directory {}: {error}",
+            root.display()
+        ))
+    })?;
+    let metadata = fs::symlink_metadata(root).map_err(|error| {
+        DomainError::DependencyUnavailable(format!(
+            "unable to inspect cache directory {}: {error}",
+            root.display()
+        ))
+    })?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() || metadata_is_reparse(&metadata) {
         return Err(DomainError::Conflict(
-            "managed cache capability is not a plain directory".to_owned(),
+            "cache root must be a plain non-link directory".to_owned(),
         ));
     }
-    ensure_cache_directory_mapping(&directory, &canonical)?;
-    Ok((canonical, directory))
-}
-
-pub(crate) fn ensure_cache_directory_mapping(
-    directory: &Dir,
-    path: &Path,
-) -> Result<(), DomainError> {
-    let metadata = fs::symlink_metadata(path)
-        .map_err(|error| cache_io_error("inspect ambient directory", &error))?;
-    if !metadata.is_dir()
-        || metadata.file_type().is_symlink()
-        || ambient_metadata_is_reparse(&metadata)
-    {
-        return Err(DomainError::Conflict(
-            "managed cache path is no longer a plain directory".to_owned(),
-        ));
-    }
-    let ambient = Dir::open_ambient_dir(path, ambient_authority())
-        .map_err(|error| cache_io_error("open ambient directory", &error))?;
-    if !capability_directories_are_same(directory, &ambient)? {
-        return Err(DomainError::Conflict(
-            "managed cache directory identity changed".to_owned(),
-        ));
-    }
-    Ok(())
-}
-
-fn capability_directories_are_same(first: &Dir, second: &Dir) -> Result<bool, DomainError> {
-    let first = same_file::Handle::from_file(
-        first
-            .try_clone()
-            .map_err(|error| cache_io_error("clone directory capability", &error))?
-            .into_std_file(),
-    )
-    .map_err(|error| cache_io_error("identify directory capability", &error))?;
-    let second = same_file::Handle::from_file(
-        second
-            .try_clone()
-            .map_err(|error| cache_io_error("clone ambient directory", &error))?
-            .into_std_file(),
-    )
-    .map_err(|error| cache_io_error("identify ambient directory", &error))?;
-    Ok(first == second)
+    dunce::canonicalize(root).map_err(|error| {
+        DomainError::DependencyUnavailable(format!(
+            "unable to resolve cache directory {}: {error}",
+            root.display()
+        ))
+    })
 }
 
 pub(crate) fn open_verified_plain_file(
-    directory: &Dir,
+    directory: &Path,
     name: impl AsRef<Path>,
-) -> std::io::Result<(CapabilityFile, cap_std::fs::Metadata)> {
-    let name = name.as_ref();
-    let metadata = directory.symlink_metadata(name)?;
-    if !metadata.is_file() || metadata.is_symlink() || capability_metadata_is_reparse(&metadata) {
-        return Err(std::io::Error::new(
-            ErrorKind::InvalidData,
-            "managed cache entry is not a plain file",
+) -> io::Result<(File, Metadata)> {
+    let path = directory.join(name.as_ref());
+    let metadata = fs::symlink_metadata(&path)?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() || metadata_is_reparse(&metadata) {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "cache entry is not a plain regular file",
         ));
     }
-    let mut options = CapabilityOpenOptions::new();
-    options.read(true);
-    let file = directory.open_with(name, &options)?;
+    let file = File::open(&path)?;
     let opened = file.metadata()?;
-    if !opened.is_file()
-        || capability_metadata_is_reparse(&opened)
-        || !capability_file_matches_name(directory, name, &file)?
-    {
-        return Err(std::io::Error::new(
-            ErrorKind::InvalidData,
-            "managed cache entry changed while opening",
+    if !opened.is_file() || opened.len() != metadata.len() {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "cache entry changed while opening",
         ));
     }
     Ok((file, opened))
 }
 
-pub(crate) fn capability_file_matches_name(
-    directory: &Dir,
-    name: impl AsRef<Path>,
-    file: &CapabilityFile,
-) -> std::io::Result<bool> {
-    let name = name.as_ref();
-    let metadata = directory.symlink_metadata(name)?;
-    if !metadata.is_file() || metadata.is_symlink() || capability_metadata_is_reparse(&metadata) {
-        return Ok(false);
-    }
-    let named = directory.open(name)?;
-    let opened_handle = same_file::Handle::from_file(file.try_clone()?.into_std())?;
-    let named_handle = same_file::Handle::from_file(named.into_std())?;
-    Ok(opened_handle == named_handle)
-}
-
-pub(crate) fn remove_verified_file(
-    directory: &Dir,
-    name: impl AsRef<Path>,
-    file: &CapabilityFile,
-) -> std::io::Result<()> {
-    let name = name.as_ref();
-    if !capability_file_matches_name(directory, name, file)? {
-        return Err(std::io::Error::new(
-            ErrorKind::InvalidData,
-            "managed cache entry changed before deletion",
+pub(crate) fn remove_verified_file(directory: &Path, name: impl AsRef<Path>) -> io::Result<()> {
+    let path = directory.join(name.as_ref());
+    let metadata = fs::symlink_metadata(&path)?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() || metadata_is_reparse(&metadata) {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "refusing to remove non-plain cache entry",
         ));
     }
-    directory.remove_file(name)
-}
-
-#[cfg(windows)]
-pub(crate) fn capability_metadata_is_reparse(metadata: &cap_std::fs::Metadata) -> bool {
-    use cap_std::fs::MetadataExt as _;
-
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-    metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-}
-
-#[cfg(not(windows))]
-pub(crate) fn capability_metadata_is_reparse(_metadata: &cap_std::fs::Metadata) -> bool {
-    false
-}
-
-#[cfg(windows)]
-fn ambient_metadata_is_reparse(metadata: &fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt as _;
-
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-    metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-}
-
-#[cfg(not(windows))]
-fn ambient_metadata_is_reparse(_metadata: &fs::Metadata) -> bool {
-    false
+    match fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 pub(crate) fn write_atomic(
-    directory: &Dir,
-    destination: &str,
+    directory: &Path,
+    name: &str,
     key: &str,
-    write: impl FnOnce(&mut CapabilityFile) -> Result<(), DomainError>,
+    write: impl FnOnce(&mut File) -> Result<(), DomainError>,
 ) -> Result<u64, DomainError> {
-    let temporary = format!(".{key}.{}.tmp", Uuid::new_v4());
-    let mut options = CapabilityOpenOptions::new();
-    options.read(true).write(true).create_new(true);
-    let mut file = directory
-        .open_with(&temporary, &options)
-        .map_err(|error| cache_io_error("create staging entry", &error))?;
-    let result = (|| {
+    let prefix = &key[..key.len().min(16)];
+    let temporary_name = format!(".{prefix}-{}.tmp", Uuid::new_v4().simple());
+    let temporary_path = directory.join(&temporary_name);
+    let destination = directory.join(name);
+    let result = (|| -> Result<u64, DomainError> {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary_path)
+            .map_err(|error| {
+                DomainError::Internal(format!("unable to create temporary cache file: {error}"))
+            })?;
         write(&mut file)?;
-        file.flush()
-            .map_err(|error| cache_io_error("flush staging entry", &error))?;
-        file.sync_all()
-            .map_err(|error| cache_io_error("persist staging entry", &error))?;
-        if !capability_file_matches_name(directory, &temporary, &file)
-            .map_err(|error| cache_io_error("verify staging entry", &error))?
-        {
-            return Err(DomainError::Conflict(
-                "managed cache staging entry changed before publication".to_owned(),
-            ));
-        }
+        file.sync_data().map_err(|error| {
+            DomainError::Internal(format!("unable to flush temporary cache file: {error}"))
+        })?;
         let bytes = file
             .metadata()
-            .map_err(|error| cache_io_error("measure staging entry", &error))?
+            .map_err(|error| {
+                DomainError::Internal(format!("unable to inspect temporary cache file: {error}"))
+            })?
             .len();
         drop(file);
-        directory
-            .rename(&temporary, directory, destination)
-            .map_err(|error| cache_io_error("publish staging entry", &error))?;
+        if let Ok(existing) = fs::symlink_metadata(&destination)
+            && (!existing.is_file()
+                || existing.file_type().is_symlink()
+                || metadata_is_reparse(&existing))
+        {
+            return Err(DomainError::Conflict(
+                "cache destination is not a plain file".to_owned(),
+            ));
+        }
+        fs::rename(&temporary_path, &destination).map_err(|error| {
+            DomainError::Internal(format!("unable to publish cache entry: {error}"))
+        })?;
         Ok(bytes)
     })();
     if result.is_err() {
-        let _ = directory.remove_file(&temporary);
+        let _ = fs::remove_file(&temporary_path);
     }
     result
 }
 
-fn cache_io_error(action: &str, error: &std::io::Error) -> DomainError {
-    DomainError::Internal(format!("managed cache I/O failed to {action}: {error}"))
+#[cfg(windows)]
+pub(crate) fn metadata_is_reparse(metadata: &Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt as _;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+    metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+pub(crate) fn metadata_is_reparse(_metadata: &Metadata) -> bool {
+    false
 }

@@ -57,7 +57,7 @@ impl PreparedProjectRender {
 pub struct ProjectDelivery {
     project: Project,
     sources: HashMap<Uuid, ProjectRenderSource>,
-    pub(crate) blockers: Vec<(Uuid, TimelineClipMaterializationState)>,
+    pub blockers: Vec<(Uuid, TimelineClipMaterializationState)>,
 }
 
 impl ProjectDelivery {

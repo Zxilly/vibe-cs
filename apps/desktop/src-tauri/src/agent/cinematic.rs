@@ -7,7 +7,7 @@ use vibe_cs_domain::{AnalysisRunStatus, HlaeCameraStyle, RoundReplayArtifact};
 
 use crate::bridge::{DesktopBridge, DesktopCall, DesktopMethod};
 
-use super::story::{StoryCameraIntent, StoryClipInput};
+use super::story::StoryClipInput;
 
 const ROUND_REPLAY_ENVELOPE_BYTES: usize = 12;
 const MAXIMUM_CINEMATIC_SAMPLES: usize = 16;
@@ -229,6 +229,43 @@ impl CinematicReplayHost {
         }
         Ok(json!({ "scenes": scenes }))
     }
+
+    pub(super) async fn read_round_spatial(
+        &self,
+        round: u32,
+        player_id: Option<&str>,
+        start_tick: Option<u64>,
+        end_tick: Option<u64>,
+    ) -> Result<Value, String> {
+        let artifact = self.round_replay(round).await?;
+        let start = start_tick.unwrap_or(artifact.metadata.start_tick);
+        let end = end_tick.unwrap_or(artifact.metadata.end_tick);
+        let resolved_player = player_id
+            .map(ToOwned::to_owned)
+            .or_else(|| {
+                artifact
+                    .frames
+                    .first()
+                    .and_then(|frame| frame.players.first())
+                    .map(|player| player.steam_id.clone())
+            })
+            .unwrap_or_default();
+        let synthetic = CinematicHighlight {
+            id: format!("{}:round:{round}", self.demo_id),
+            round,
+            start_tick: start,
+            end_tick: end,
+            player_id: resolved_player,
+            engagements: Vec::new(),
+        };
+        let mut scene = cinematic_scene_from_replay(&synthetic, &artifact);
+        if let Some(object) = scene.as_object_mut() {
+            object.insert("demoId".to_owned(), json!(self.demo_id));
+            object.insert("mapName".to_owned(), json!(self.map_name));
+            object.insert("round".to_owned(), json!(round));
+        }
+        Ok(scene)
+    }
 }
 
 fn decode_round_replay_envelope(bytes: &[u8]) -> Result<RoundReplayArtifact, String> {
@@ -278,10 +315,6 @@ pub(super) fn cinematic_scene_from_replay(
     } else {
         HlaeCameraStyle::Pov
     };
-    let recommended_intents = StoryCameraIntent::ALL
-        .into_iter()
-        .filter(|intent| intent.supports(recommended_style))
-        .collect::<Vec<_>>();
     let selected_indices = evenly_spaced_indices(spatial_frame_count, MAXIMUM_CINEMATIC_SAMPLES);
     let positioned = selected_indices
         .into_iter()
@@ -352,7 +385,6 @@ pub(super) fn cinematic_scene_from_replay(
             "minimumSpatialSamples": 4,
             "nonPovSupportedWithoutWiderHandles": spatial_frame_count >= 4,
             "recommendedCameraStyle": recommended_style,
-            "recommendedCameraIntents": recommended_intents,
             "roundStartTick": artifact.metadata.start_tick,
             "roundEndTick": artifact.metadata.end_tick,
         },

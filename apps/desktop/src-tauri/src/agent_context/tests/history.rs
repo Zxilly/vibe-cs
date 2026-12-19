@@ -1,5 +1,5 @@
 use chrono::Utc;
-use serde_json::{Value, json};
+use serde_json::json;
 use uuid::Uuid;
 use vibe_cs_domain::{
     AgentSession, AgentSessionEntry, AgentToolCall, AgentToolCallStatus, AgentToolDecisionKind,
@@ -10,7 +10,7 @@ use super::{assistant, user};
 use crate::agent_context::model_history;
 
 #[test]
-fn history_is_built_from_durable_entries_and_excludes_the_active_request() {
+fn history_preserves_natural_user_and_assistant_roles_and_excludes_active_request() {
     let previous_request = Uuid::new_v4();
     let active_request = Uuid::new_v4();
     let session = AgentSession {
@@ -23,12 +23,12 @@ fn history_is_built_from_durable_entries_and_excludes_the_active_request() {
             assistant(
                 previous_request,
                 AgentTurnStatus::Completed,
-                "已经导出。",
+                "已经检查完毕。",
                 vec![AgentToolCall {
                     id: "tool-1".to_owned(),
-                    name: "read_project_delivery".to_owned(),
-                    input: json!({"projectId":Uuid::new_v4()}),
-                    output: json!({"status":"completed","revision":7}),
+                    name: "read_workspace".to_owned(),
+                    input: json!({"projectId": Uuid::new_v4(), "detail": "delivery"}),
+                    output: json!({"status": "completed", "revision": 7}),
                     status: AgentToolCallStatus::Completed,
                 }],
             ),
@@ -37,14 +37,7 @@ fn history_is_built_from_durable_entries_and_excludes_the_active_request() {
                 at: Utc::now(),
                 tool_call_id: "tool-1".to_owned(),
                 decision: AgentToolDecisionKind::Approved,
-                content: "接受交付".to_owned(),
-            },
-            AgentSessionEntry::ToolDecision {
-                id: Uuid::new_v4(),
-                at: Utc::now(),
-                tool_call_id: format!("delivery:{}", Uuid::from_u128(99)),
-                decision: AgentToolDecisionKind::Rejected,
-                content: "需要调整开场".to_owned(),
+                content: "允许导出".to_owned(),
             },
             user("现在优化开场"),
             assistant(active_request, AgentTurnStatus::Streaming, "", Vec::new()),
@@ -53,13 +46,14 @@ fn history_is_built_from_durable_entries_and_excludes_the_active_request() {
 
     let history = model_history(&session, active_request).expect("model history");
 
-    assert_eq!(history.len(), 4);
+    assert_eq!(history.len(), 3);
+    assert_eq!(history[0].role, "user");
     assert_eq!(history[0].content, "先检查交付");
-    assert!(history[1].content.contains("prior_turn_tool_evidence"));
-    assert!(history[1].content.contains("read_project_delivery"));
-    assert!(history[2].content.contains("human_tool_decision"));
-    assert!(history[3].content.contains("human_delivery_review"));
-    assert!(history[3].content.contains("changes_requested"));
+    assert_eq!(history[1].role, "assistant");
+    assert!(history[1].content.contains("已经检查完毕。"));
+    assert!(history[1].content.contains("read_workspace"));
+    assert_eq!(history[2].role, "user");
+    assert!(history[2].content.contains("approved"));
     assert!(
         history
             .iter()
@@ -68,7 +62,7 @@ fn history_is_built_from_durable_entries_and_excludes_the_active_request() {
 }
 
 #[test]
-fn cancelled_turn_retains_completed_tool_evidence_for_continuation() {
+fn cancelled_turn_retains_completed_tool_evidence_in_assistant_role() {
     let active_request = Uuid::new_v4();
     let session = AgentSession {
         id: Uuid::new_v4(),
@@ -83,9 +77,9 @@ fn cancelled_turn_retains_completed_tool_evidence_for_continuation() {
                 "开场已经调整。",
                 vec![AgentToolCall {
                     id: "completed-opening-edit".to_owned(),
-                    name: "apply_project_patch".to_owned(),
-                    input: json!({"summary":"调整开场"}),
-                    output: json!({"revision":8}),
+                    name: "edit_project".to_owned(),
+                    input: json!({"summary": "调整开场"}),
+                    output: json!({"revision": 8}),
                     status: AgentToolCallStatus::Completed,
                 }],
             ),
@@ -96,9 +90,9 @@ fn cancelled_turn_retains_completed_tool_evidence_for_continuation() {
 
     let history = model_history(&session, active_request).expect("model history");
     assert_eq!(history.len(), 2);
-    let evidence: Value = serde_json::from_str(&history[1].content).expect("tool evidence");
-    assert_eq!(evidence["tool_calls"][0]["id"], "completed-opening-edit");
-    assert_eq!(evidence["tool_calls"][0]["result"]["projectRevision"], 8);
+    assert_eq!(history[1].role, "assistant");
+    assert!(history[1].content.contains("completed-opening-edit"));
+    assert!(history[1].content.contains("\"projectRevision\":8"));
 }
 
 #[test]

@@ -3,6 +3,7 @@ mod evidence;
 mod runner;
 mod story;
 mod stream;
+mod tool_domains;
 mod tool_host;
 mod types;
 
@@ -13,10 +14,8 @@ use tauri::{State, ipc::Channel};
 use uuid::Uuid;
 
 pub(crate) use cinematic::seconds_to_replay_ticks;
-#[allow(unused_imports)]
 pub(crate) use types::{
-    AgentBridge, AgentChatInput, AgentChatResult, AgentCommandError, AgentEditingLens, AgentEvent,
-    AgentStatus, AgentToolCallStarted, AgentWorkspaceContext,
+    AgentBridge, AgentChatInput, AgentChatResult, AgentCommandError, AgentEvent, AgentStatus,
 };
 
 #[tauri::command]

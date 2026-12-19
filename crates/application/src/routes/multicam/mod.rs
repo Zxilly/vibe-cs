@@ -55,9 +55,8 @@ struct CreateMulticamRequest {
     switch_audio: bool,
 }
 
-#[derive(Debug, Deserialize, TS)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[ts(export)]
 struct SwitchMulticamAngleRequest {
     base_revision: u64,
     group_id: Uuid,
@@ -166,7 +165,6 @@ async fn create_multicam(
         .storage
         .apply_project_patch(patch, Uuid::new_v4(), chrono::Utc::now())
         .await?;
-    state.events.publish("project", "edited", Some(id));
     Ok(Json(MulticamEditResponse {
         project,
         change_group,
@@ -264,7 +262,6 @@ async fn switch_multicam_angle(
         .storage
         .apply_project_patch(patch, Uuid::new_v4(), chrono::Utc::now())
         .await?;
-    state.events.publish("project", "edited", Some(id));
     Ok(Json(MulticamEditResponse {
         project,
         change_group,

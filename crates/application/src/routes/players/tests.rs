@@ -8,10 +8,10 @@ use vibe_cs_domain::DomainError;
 
 use super::*;
 use crate::{
-    PlayerAggregateStats, PlayerComparison, PlayerComparisonQuery, PlayerDirectoryItem,
-    PlayerDirectorySort, PlayerDirectorySortDirection, PlayerHeatmap, PlayerHeatmapKind,
-    PlayerHeatmapPoint, PlayerHeatmapQuery, PlayerPort, PlayerProjectionCoverage,
-    PlayerSteamProfile,
+    AvatarCacheCleanup, AvatarCacheStatus, PlayerAggregateStats, PlayerComparison,
+    PlayerComparisonQuery, PlayerDirectoryItem, PlayerDirectorySort, PlayerDirectorySortDirection,
+    PlayerHeatmap, PlayerHeatmapKind, PlayerHeatmapPoint, PlayerHeatmapQuery, PlayerPort,
+    PlayerProjectionCoverage, PlayerSteamProfile,
 };
 
 const PLAYER_ID: &str = "76561198000000001";

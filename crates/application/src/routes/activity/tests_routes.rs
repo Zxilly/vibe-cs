@@ -200,7 +200,7 @@ async fn an_ordinary_completed_job_has_no_failure_at_all() {
 }
 
 #[tokio::test]
-async fn exact_activity_route_rejects_retired_or_malformed_locators() {
+async fn exact_activity_route_rejects_malformed_locators() {
     let directory = tempfile::tempdir().expect("temporary directory");
     let state = AppState::new(
         vibe_cs_storage::Storage::open_in_memory()
@@ -210,7 +210,7 @@ async fn exact_activity_route_rejects_retired_or_malformed_locators() {
     );
 
     for (kind, id) in [
-        ("analyses", Uuid::new_v4().to_string()),
+        ("unknown", Uuid::new_v4().to_string()),
         ("analysis", "not-a-uuid".to_owned()),
         ("analysis", Uuid::new_v4().to_string().to_uppercase()),
         ("analysis", Uuid::new_v4().simple().to_string()),

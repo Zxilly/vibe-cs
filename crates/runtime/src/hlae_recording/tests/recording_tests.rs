@@ -8,9 +8,7 @@ use std::{
 
 use serde_json::Value;
 use vibe_cs_domain::{AppConfig, DemoStatus, DomainError, JobStatus};
-use vibe_cs_hlae::{
-    HlaeBundleLaunchInputs, HlaeDiscoverySource, HlaeInstallation, LaunchResolution,
-};
+use vibe_cs_hlae::{HlaeDiscoverySource, HlaeInstallation, HlaeLaunchInputs, LaunchResolution};
 use vibe_cs_platform_windows::HlaeSequenceEncoderCapabilityReport;
 
 use crate::{RecordingBackend, RecordingCancellation};
@@ -35,9 +33,9 @@ impl HlaeLaunchEnvironment for CountingLaunchEnvironment {
         &self,
         _config: &AppConfig,
         resolution: LaunchResolution,
-    ) -> Result<HlaeBundleLaunchInputs, DomainError> {
+    ) -> Result<HlaeLaunchInputs, DomainError> {
         self.resolves.fetch_add(1, Ordering::SeqCst);
-        Ok(HlaeBundleLaunchInputs {
+        Ok(HlaeLaunchInputs {
             installation: HlaeInstallation {
                 root: self.root.join("hlae"),
                 executable: self.root.join("hlae/HLAE.exe"),
@@ -142,10 +140,6 @@ async fn planned_pov_death_boundary_reaches_the_actual_session_stop_window() {
         .await
         .unwrap();
     storage.mark_analysis_parser_started(run).await.unwrap();
-    storage
-        .mark_analysis_input_revalidation_started(run)
-        .await
-        .unwrap();
     storage.mark_analysis_projection_started(run).await.unwrap();
     storage
         .complete_analysis_run(run, analysis, fingerprint)

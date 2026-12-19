@@ -98,9 +98,6 @@ impl MaterializationOwner {
         if job.status.is_terminal() && !self.terminal_announced {
             // Capture ownership ends independently of a contended Project edit.
             state.release_recording_session(self.id).await;
-            state
-                .events
-                .publish("recording_job", "finished", Some(self.id));
             self.terminal_announced = true;
         }
         match reconcile_project_recording(state, self.id).await {
@@ -263,7 +260,6 @@ async fn reconcile_project_recording(
             Utc::now(),
         )
         .await?;
-    state.events.publish("project", "edited", Some(project_id));
     Ok(())
 }
 
@@ -344,9 +340,6 @@ async fn settle_pending_export_chain(
                 Some("Recording was cancelled before chained export could start".to_owned());
             chain.updated_at = Utc::now();
             state.storage.put_pending_export_chain(chain).await?;
-            state
-                .events
-                .publish("export_chain", "cancelled", Some(job.id));
             return Ok(());
         }
         JobStatus::Failed => {
@@ -357,7 +350,6 @@ async fn settle_pending_export_chain(
             ));
             chain.updated_at = Utc::now();
             state.storage.put_pending_export_chain(chain).await?;
-            state.events.publish("export_chain", "failed", Some(job.id));
             return Ok(());
         }
         JobStatus::Completed => {}
@@ -371,20 +363,8 @@ async fn settle_pending_export_chain(
         chain.error = Some("Target Project no longer exists".to_owned());
         chain.updated_at = Utc::now();
         state.storage.put_pending_export_chain(chain).await?;
-        state.events.publish("export_chain", "failed", Some(job.id));
         return Ok(());
     };
-
-    if state
-        .storage
-        .get_project_edit_lease(chain.project_id)
-        .await?
-        .is_some()
-    {
-        return Err(StorageError::Domain(DomainError::Conflict(
-            "Project has an active Agent edit lease while settling chained export".to_owned(),
-        )));
-    }
 
     let allowed_recording_ids = recording_lineage_ids(state, job).await?;
     let groups = state
@@ -404,7 +384,6 @@ async fn settle_pending_export_chain(
         );
         chain.updated_at = Utc::now();
         state.storage.put_pending_export_chain(chain).await?;
-        state.events.publish("export_chain", "failed", Some(job.id));
         return Ok(());
     }
 
@@ -415,7 +394,6 @@ async fn settle_pending_export_chain(
             chain.error = Some(error.to_string());
             chain.updated_at = Utc::now();
             state.storage.put_pending_export_chain(chain).await?;
-            state.events.publish("export_chain", "failed", Some(job.id));
             return Ok(());
         }
     };
@@ -426,7 +404,6 @@ async fn settle_pending_export_chain(
             chain.error = Some(error.to_string());
             chain.updated_at = Utc::now();
             state.storage.put_pending_export_chain(chain).await?;
-            state.events.publish("export_chain", "failed", Some(job.id));
             return Ok(());
         }
     };
@@ -451,42 +428,22 @@ async fn settle_pending_export_chain(
             chain.error = None;
             chain.updated_at = Utc::now();
             state.storage.put_pending_export_chain(chain).await?;
-            state
-                .events
-                .publish("export_job", "created", Some(export_job.id));
-            state
-                .events
-                .publish("export_chain", "started", Some(job.id));
         }
         Err(error) => {
             chain.status = PendingExportChainStatus::Failed;
             chain.error = Some(error.to_string());
             chain.updated_at = Utc::now();
             state.storage.put_pending_export_chain(chain).await?;
-            state.events.publish("export_chain", "failed", Some(job.id));
         }
     }
     Ok(())
 }
 
 async fn recording_lineage_ids(
-    state: &AppState,
+    _state: &AppState,
     job: &RecordingJob,
 ) -> vibe_cs_storage::Result<HashSet<Uuid>> {
-    let mut ids = HashSet::new();
-    ids.insert(job.id);
-    let mut current = job.retry_of;
-    while let Some(parent_id) = current {
-        if !ids.insert(parent_id) {
-            break;
-        }
-        current = state
-            .storage
-            .get_recording_job(parent_id)
-            .await?
-            .and_then(|parent| parent.retry_of);
-    }
-    Ok(ids)
+    Ok(HashSet::from([job.id]))
 }
 
 fn only_recording_lineage_attached_since(

@@ -1,10 +1,10 @@
 use std::{fmt, path::PathBuf, time::Duration};
 
 use vibe_cs_hlae::{
-    CaptureObserverContract, CaptureSettings, GeneratedArtifact, HlaeBundleLaunchInputs,
-    HlaeCustomLoaderInvocation, HlaeError, HlaeFrameCountBounds, HlaePersistentPovCommands,
-    HlaePlan, HlaePlayerPovCapturePlan, HlaeSessionMachine, HlaeSessionProtocolError,
-    ObservedCaptureSpan, ObservedPlayerPov, SessionToken,
+    CaptureObserverContract, CaptureSettings, GeneratedArtifact, HlaeCustomLoaderInvocation,
+    HlaeError, HlaeFrameCountBounds, HlaeLaunchInputs, HlaePersistentPovCommands, HlaePlan,
+    HlaePlayerPovCapturePlan, HlaeSessionMachine, HlaeSessionProtocolError, ObservedCaptureSpan,
+    ObservedPlayerPov, SessionToken,
 };
 use vibe_cs_platform_windows::{
     HlaeDiskSpaceEvidence, HlaeDiskSpacePreflightError, NativeMp4VideoInspection,
@@ -57,7 +57,7 @@ pub struct RuntimeHlaeSessionRequest {
     pub job_id: uuid::Uuid,
     pub take_index: usize,
     pub capture_program: RuntimeHlaeCaptureProgram,
-    pub launch_inputs: HlaeBundleLaunchInputs,
+    pub launch_inputs: HlaeLaunchInputs,
     pub verified_total_ticks: u32,
     /// A new, absent job directory whose existing parent is app-managed.
     pub managed_job_root: PathBuf,
@@ -210,7 +210,7 @@ pub struct RuntimeHlaePersistentSession {
     pub(super) demo_path: PathBuf,
     pub(super) verified_total_ticks: u32,
     pub(super) persistent_commands: HlaePersistentPovCommands,
-    pub(super) launch_inputs: HlaeBundleLaunchInputs,
+    pub(super) launch_inputs: HlaeLaunchInputs,
     pub(super) managed_config_contents: Vec<u8>,
     pub(super) timeouts: RuntimeHlaeSessionTimeouts,
     pub(super) cancellation: ProcessCancellation,

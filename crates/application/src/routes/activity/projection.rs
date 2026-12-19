@@ -272,7 +272,6 @@ const fn analysis_run_stage(stage: vibe_cs_domain::AnalysisRunStage) -> &'static
         vibe_cs_domain::AnalysisRunStage::ValidatingInput => "validating_input",
         vibe_cs_domain::AnalysisRunStage::ParserQueued => "parser_queued",
         vibe_cs_domain::AnalysisRunStage::ParserRunning => "parser_running",
-        vibe_cs_domain::AnalysisRunStage::VerifyingInputAfterParse => "verifying_input_after_parse",
         vibe_cs_domain::AnalysisRunStage::Projecting => "projecting",
         vibe_cs_domain::AnalysisRunStage::Completed => "completed",
         vibe_cs_domain::AnalysisRunStage::Failed => "failed",

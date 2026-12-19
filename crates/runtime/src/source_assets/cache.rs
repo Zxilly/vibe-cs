@@ -9,14 +9,13 @@ use std::{
     time::UNIX_EPOCH,
 };
 
-use cap_std::fs::Dir;
 use sha2::{Digest, Sha256};
 use vibe_cs_application::MapGeometryCacheSummary;
 use vibe_cs_domain::DomainError;
 
 use crate::cache_directory::{
-    capability_metadata_is_reparse, ensure_cache_directory_mapping, initialize_cache_directory,
-    open_verified_plain_file, remove_verified_file, write_atomic,
+    initialize_cache_directory, metadata_is_reparse, open_verified_plain_file,
+    remove_verified_file, write_atomic,
 };
 
 #[derive(Debug)]
@@ -69,7 +68,6 @@ pub(super) struct CacheEntry {
     pub key: String,
     pub dir: PathBuf,
     pub path: PathBuf,
-    directory: Dir,
 }
 
 impl CacheEntry {
@@ -81,33 +79,27 @@ impl CacheEntry {
         kind: &'static ArtifactKind,
         key: String,
     ) -> Result<Self, DomainError> {
-        let (root, root_directory) = initialize_cache_directory(root)?;
-        match root_directory.create_dir(subject) {
+        let root = initialize_cache_directory(root)?;
+        let dir = root.join(subject);
+        match fs::create_dir(&dir) {
             Ok(()) => {}
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
             Err(error) => return Err(io_error("create map cache directory", error)),
         }
-        let metadata = root_directory
-            .symlink_metadata(subject)
+        let metadata = fs::symlink_metadata(&dir)
             .map_err(|error| io_error("inspect map cache directory", error))?;
-        if !metadata.is_dir() || metadata.is_symlink() || capability_metadata_is_reparse(&metadata)
+        if !metadata.is_dir() || metadata.file_type().is_symlink() || metadata_is_reparse(&metadata)
         {
             return Err(DomainError::Conflict(
                 "map cache is not a plain directory".to_owned(),
             ));
         }
-        let directory = root_directory
-            .open_dir(subject)
-            .map_err(|error| io_error("open map cache directory", error))?;
-        let dir = root.join(subject);
-        ensure_cache_directory_mapping(&directory, &dir)?;
         let path = dir.join(format!("{key}.{}", kind.extension));
         Ok(Self {
             kind,
             key,
             dir,
             path,
-            directory,
         })
     }
 
@@ -116,8 +108,7 @@ impl CacheEntry {
         &self,
         valid: impl FnOnce(&[u8]) -> bool,
     ) -> Result<Option<Vec<u8>>, DomainError> {
-        ensure_cache_directory_mapping(&self.directory, &self.dir)?;
-        let (mut file, metadata) = match open_verified_plain_file(&self.directory, self.name()) {
+        let (mut file, metadata) = match open_verified_plain_file(&self.dir, self.name()) {
             Ok(opened) => opened,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(io_error("read map cache", error)),
@@ -140,9 +131,8 @@ impl CacheEntry {
     /// Publish atomically, then retire the subject's older artifacts of the
     /// same kind when it has [one](ArtifactKind::one_per_subject).
     pub(super) fn publish(&self, bytes: &[u8]) -> Result<(), DomainError> {
-        ensure_cache_directory_mapping(&self.directory, &self.dir)?;
         write_atomic(
-            &self.directory,
+            &self.dir,
             &format!("{}.{}", self.key, self.kind.extension),
             &self.key,
             |file| {
@@ -153,13 +143,12 @@ impl CacheEntry {
         if !self.kind.one_per_subject {
             return Ok(());
         }
-        if let Ok(entries) = self.directory.entries() {
+        if let Ok(entries) = fs::read_dir(&self.dir) {
             for entry in entries.take(256).flatten() {
                 let name = entry.file_name();
                 if name != self.name()
                     && managed_name(&name, self.kind)
-                    && let Ok((file, _)) = open_verified_plain_file(&self.directory, &name)
-                    && let Err(error) = remove_verified_file(&self.directory, &name, &file)
+                    && let Err(error) = remove_verified_file(&self.dir, &name)
                 {
                     tracing::warn!(%error, ?name, "unable to retire obsolete map cache");
                 }
@@ -188,29 +177,19 @@ pub(super) fn cache_contents(
     root: &Path,
     clear: bool,
 ) -> Result<MapGeometryCacheSummary, DomainError> {
-    let (root, directory) = initialize_cache_directory(root)?;
+    let root = initialize_cache_directory(root)?;
     let mut summary = MapGeometryCacheSummary::default();
-    for entry in directory
-        .entries()
-        .map_err(|error| io_error("list map cache", error))?
-    {
+    for entry in fs::read_dir(&root).map_err(|error| io_error("list map cache", error))? {
         let entry = entry.map_err(|error| io_error("read map cache entry", error))?;
         let name = entry.file_name();
-        let metadata = directory
-            .symlink_metadata(&name)
+        let dir = root.join(&name);
+        let metadata = fs::symlink_metadata(&dir)
             .map_err(|error| io_error("inspect map cache directory", error))?;
-        if !metadata.is_dir() || metadata.is_symlink() || capability_metadata_is_reparse(&metadata)
+        if !metadata.is_dir() || metadata.file_type().is_symlink() || metadata_is_reparse(&metadata)
         {
             continue;
         }
-        let dir = directory
-            .open_dir(&name)
-            .map_err(|error| io_error("open map cache directory", error))?;
-        ensure_cache_directory_mapping(&dir, &root.join(&name))?;
-        for file in dir
-            .entries()
-            .map_err(|error| io_error("list map cache", error))?
-        {
+        for file in fs::read_dir(&dir).map_err(|error| io_error("list map cache", error))? {
             let name = file
                 .map_err(|error| io_error("read map cache entry", error))?
                 .file_name();
@@ -222,8 +201,9 @@ pub(super) fn cache_contents(
                 Err(error) if !clear || error.kind() == ErrorKind::NotFound => continue,
                 Err(error) => return Err(io_error("inspect generated map cache", error)),
             };
+            drop(file);
             if clear {
-                remove_verified_file(&dir, &name, &file)
+                remove_verified_file(&dir, &name)
                     .map_err(|error| io_error("clear generated map cache", error))?;
             } else {
                 summary.files += 1;

@@ -24,7 +24,6 @@ async fn review_demo(
         return Err(ApiError::not_found("demo"));
     }
     let review = state.review.review(demo_id, request).await?;
-    state.events.publish("review", "completed", Some(demo_id));
     Ok(Json(review))
 }
 

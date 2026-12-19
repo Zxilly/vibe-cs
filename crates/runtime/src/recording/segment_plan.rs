@@ -2,10 +2,10 @@ use std::path::PathBuf;
 
 use serde_json::json;
 use uuid::Uuid;
+use vibe_cs_domain::SegmentPlan;
 use vibe_cs_domain::{
     DemoRecord, DomainError, Highlight, HighlightKind, MatchAnalysis, RecordingRequest,
 };
-use vibe_cs_recording::SegmentPlan;
 
 pub(crate) fn authoritative_tick_rate(
     analysis: Option<&MatchAnalysis>,

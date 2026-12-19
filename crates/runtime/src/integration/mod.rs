@@ -1,10 +1,7 @@
-mod gsi;
 mod llm;
 mod playback;
 mod playback_cache;
-mod playback_cache_io;
 mod playback_tracking;
-mod responses;
 mod steam_download;
 mod steam_history;
 mod steam_import;
@@ -12,30 +9,23 @@ mod steam_import;
 #[cfg(test)]
 mod tests;
 
-use std::{
-    collections::HashMap,
-    path::PathBuf,
-    sync::{Arc, Mutex as StdMutex},
-};
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
-use serde_json::{Value, json};
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::Mutex;
 use uuid::Uuid;
-use vibe_cs_application::IntegrationPort;
-use vibe_cs_domain::{AppConfig, DomainError};
-use vibe_cs_integrations::{
-    DependencyInspector, DownloadCancellation, GsiPayload, GsiState, IntegrationError,
-    parse_gsi_payload,
+use vibe_cs_application::{
+    DemoPlaybackLaunch, DemoPlaybackLaunchRequest, DemoPlaybackStop, IntegrationPort,
+    LlmTestResult, MatchHistorySyncResult,
 };
+use vibe_cs_domain::{
+    AppConfig, DomainError, LlmConfig, MatchDownloadJob, MatchHistoryQuery, Page, SteamMatchRecord,
+};
+use vibe_cs_integrations::{DownloadCancellation, IntegrationError};
 use vibe_cs_storage::Storage;
 
 use self::{
-    gsi::MAXIMUM_GSI_PAYLOAD_BYTES,
-    playback_cache::{PlaybackDataDirectory, open_playback_data_directory},
-    playback_tracking::{PlaybackLaunchGuard, TrackedPlaybackState},
-    responses::typed_response,
+    playback_tracking::TrackedPlaybackState,
     steam_history::{RuntimeSteamBackend, SystemSteamBackend},
 };
 
@@ -44,45 +34,22 @@ use self::{
 pub struct RuntimeIntegrationPort {
     storage: Storage,
     data_dir: PathBuf,
-    inspector: DependencyInspector,
-    gsi: Arc<RwLock<GsiState>>,
+    hlae_root: PathBuf,
     steam_backend: Arc<dyn RuntimeSteamBackend>,
     steam_downloads: Arc<Mutex<HashMap<Uuid, DownloadCancellation>>>,
-    #[cfg(test)]
-    steam_terminal_failure_budget: Arc<std::sync::atomic::AtomicUsize>,
-    tracked_playback: Arc<StdMutex<TrackedPlaybackState>>,
-    playback_data_dir: Arc<PlaybackDataDirectory>,
-    playback_guards: Arc<StdMutex<HashMap<Uuid, PlaybackLaunchGuard>>>,
+    tracked_playback: Arc<Mutex<TrackedPlaybackState>>,
 }
 
 impl RuntimeIntegrationPort {
     #[must_use]
-    pub fn new(storage: Storage, data_dir: PathBuf) -> Self {
-        Self::new_with_state(
-            storage,
-            data_dir,
-            Arc::new(RwLock::new(GsiState::default())),
-        )
-    }
-
-    #[must_use]
-    pub fn new_with_state(storage: Storage, data_dir: PathBuf, gsi: Arc<RwLock<GsiState>>) -> Self {
-        let playback_data_dir = Arc::new(open_playback_data_directory(&data_dir).map_or_else(
-            |error| PlaybackDataDirectory::Unavailable(error.to_string()),
-            PlaybackDataDirectory::Open,
-        ));
+    pub fn new(storage: Storage, data_dir: PathBuf, hlae_root: PathBuf) -> Self {
         Self {
             storage,
             data_dir,
-            inspector: DependencyInspector,
-            gsi,
+            hlae_root,
             steam_backend: Arc::new(SystemSteamBackend),
             steam_downloads: Arc::new(Mutex::new(HashMap::new())),
-            #[cfg(test)]
-            steam_terminal_failure_budget: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            tracked_playback: Arc::new(StdMutex::new(TrackedPlaybackState::Idle)),
-            playback_data_dir,
-            playback_guards: Arc::new(StdMutex::new(HashMap::new())),
+            tracked_playback: Arc::new(Mutex::new(TrackedPlaybackState::Idle)),
         }
     }
 
@@ -90,18 +57,6 @@ impl RuntimeIntegrationPort {
     fn with_steam_backend(mut self, backend: Arc<dyn RuntimeSteamBackend>) -> Self {
         self.steam_backend = backend;
         self
-    }
-
-    #[cfg(test)]
-    fn with_steam_terminal_failures(self, failures: usize) -> Self {
-        self.steam_terminal_failure_budget
-            .store(failures, std::sync::atomic::Ordering::SeqCst);
-        self
-    }
-
-    /// Updates the in-memory GSI snapshot after a host validates an incoming payload.
-    pub async fn apply_gsi(&self, payload: GsiPayload, received_at: DateTime<Utc>) {
-        self.gsi.write().await.apply(payload, received_at);
     }
 
     async fn config(&self) -> Result<AppConfig, DomainError> {
@@ -113,7 +68,6 @@ impl RuntimeIntegrationPort {
     }
 
     /// Marks non-terminal download records left by a previous process as failed.
-    /// A new download can then be started explicitly without reusing partial files.
     ///
     /// # Errors
     ///
@@ -130,60 +84,53 @@ impl RuntimeIntegrationPort {
 
 #[async_trait]
 impl IntegrationPort for RuntimeIntegrationPort {
-    async fn request(&self, capability: &str, request: Value) -> Result<Value, DomainError> {
+    async fn llm_test(&self, requested: LlmConfig) -> Result<LlmTestResult, DomainError> {
         let config = self.config().await?;
-        match capability {
-            "dependency_status" => serde_json::to_value(self.inspector.inspect(&config))
-                .map_err(|error| json_error(&error)),
-            "llm_status" => Ok(Self::llm_status(&config)),
-            "llm_test" => {
-                let test_config = Self::llm_test_config(config, &request)?;
-                self.llm_agent_test(&test_config).await
-            }
-            "llm_commentary" => self.llm_commentary(&config, &request, false).await,
-            "gsi_ingest" => {
-                let bytes = serde_json::to_vec(&request).map_err(|error| json_error(&error))?;
-                let payload = parse_gsi_payload(&bytes, MAXIMUM_GSI_PAYLOAD_BYTES)
-                    .map_err(integration_error)?;
-                self.apply_gsi(payload, Utc::now()).await;
-                Ok(json!({ "accepted": true }))
-            }
-            "gsi_status" => self.gsi_status(&config).await,
-            "gsi_install" => self.install_gsi(&config, &request).await,
-            "gsi_remove" | "config_backup_restore" => self.restore_gsi(&config).await,
-            "config_backup_status" => self.recovery_status().await,
-            "demo_playback_status" => self.playback_status(&config).await.and_then(typed_response),
-            "demo_playback_preflight" => self
-                .playback_preflight(&config, &request)
-                .await
-                .and_then(|(_, response)| typed_response(response)),
-            "demo_play" => self.play_demo(&config, &request).await,
-            "demo_stop" => self.stop_demo(&request).await,
-            "match_history" => self.list_steam_history(&config, &request).await,
-            "match_history_sync" => self.sync_steam_history(&config).await,
-            "match_history_test" => {
-                let test_config = Self::steam_test_config(config.steam, &request)?;
-                self.test_steam_history(&test_config).await
-            }
-            "match_history_download" => self.start_steam_download(&config, &request).await,
-            "match_history_downloads_active" => self.list_active_steam_downloads(&config).await,
-            "match_history_download_status" => self.steam_download_status(&request).await,
-            "match_history_download_cancel" => self.cancel_steam_download(&request).await,
-            "match_history_disconnect" => self.disconnect_steam(&config).await,
-            _ => Err(DomainError::DependencyUnavailable(format!(
-                "unsupported integration capability: {capability}"
-            ))),
-        }
+        let test_config = Self::llm_test_config(config, requested);
+        self.llm_agent_test(&test_config).await
     }
-}
 
-fn parse_request_uuid(request: &Value, field: &str) -> Result<Uuid, DomainError> {
-    request
-        .get(field)
-        .and_then(Value::as_str)
-        .ok_or_else(|| DomainError::InvalidInput(format!("{field} is required")))?
-        .parse()
-        .map_err(|_| DomainError::InvalidInput(format!("{field} must be a UUID")))
+    async fn play_demo(
+        &self,
+        request: DemoPlaybackLaunchRequest,
+    ) -> Result<DemoPlaybackLaunch, DomainError> {
+        let config = self.config().await?;
+        self.play_demo_isolated(&config, request).await
+    }
+
+    async fn stop_demo(&self, session_token: Uuid) -> Result<DemoPlaybackStop, DomainError> {
+        self.stop_demo_isolated(session_token).await
+    }
+
+    async fn list_match_history(
+        &self,
+        query: MatchHistoryQuery,
+    ) -> Result<Page<SteamMatchRecord>, DomainError> {
+        let config = self.config().await?;
+        self.list_steam_history(&config, query).await
+    }
+
+    async fn sync_match_history(&self) -> Result<MatchHistorySyncResult, DomainError> {
+        let config = self.config().await?;
+        self.sync_steam_history(&config).await
+    }
+
+    async fn start_match_download(
+        &self,
+        match_id: String,
+    ) -> Result<MatchDownloadJob, DomainError> {
+        let config = self.config().await?;
+        self.start_steam_download(&config, &match_id).await
+    }
+
+    async fn list_active_match_downloads(&self) -> Result<Vec<MatchDownloadJob>, DomainError> {
+        let config = self.config().await?;
+        self.list_active_steam_downloads(&config).await
+    }
+
+    async fn cancel_match_download(&self, job_id: Uuid) -> Result<MatchDownloadJob, DomainError> {
+        self.cancel_steam_download(job_id).await
+    }
 }
 
 fn is_secret_placeholder(value: &str) -> bool {
@@ -195,63 +142,57 @@ fn integration_error(error: IntegrationError) -> DomainError {
         IntegrationError::NotConfigured {
             integration,
             message,
+        } => DomainError::DependencyUnavailable(format!(
+            "{integration} is not configured: {message}"
+        )),
+        IntegrationError::InvalidConfiguration(message) => {
+            DomainError::InvalidInput(format!("invalid configuration: {message}"))
         }
-        | IntegrationError::Unavailable {
+        IntegrationError::InvalidInput(message) => DomainError::InvalidInput(message),
+        IntegrationError::Unavailable {
             integration,
             message,
-        } => DomainError::DependencyUnavailable(format!("{integration}: {message}")),
-        IntegrationError::InvalidConfiguration(message)
-        | IntegrationError::InvalidInput(message)
-        | IntegrationError::Protocol(message) => DomainError::InvalidInput(message),
-        IntegrationError::HttpStatus { status, message } => DomainError::DependencyUnavailable(
-            format!("remote service returned HTTP {status}: {message}"),
-        ),
-        IntegrationError::ResponseLimit(limit) => {
-            DomainError::InvalidInput(format!("integration response exceeded {limit} bytes"))
-        }
+        } => DomainError::DependencyUnavailable(format!("{integration} is unavailable: {message}")),
         IntegrationError::Cancelled => DomainError::Conflict("download cancelled".to_owned()),
         IntegrationError::Io { path, source } => DomainError::DependencyUnavailable(format!(
-            "I/O failure for {}: {source}",
+            "local file operation failed at {}: {source}",
             path.display()
         )),
         IntegrationError::Http(error) => {
-            DomainError::DependencyUnavailable(format!("integration request failed: {error}"))
+            DomainError::DependencyUnavailable(format!("external service request failed: {error}"))
+        }
+        IntegrationError::HttpStatus { status, message } => DomainError::DependencyUnavailable(
+            format!("remote service returned HTTP {status}: {message}"),
+        ),
+        IntegrationError::ResponseLimit(limit) => DomainError::DependencyUnavailable(format!(
+            "response exceeded the configured limit of {limit} bytes"
+        )),
+        IntegrationError::Protocol(message) => {
+            DomainError::DependencyUnavailable(format!("external service error: {message}"))
         }
         IntegrationError::Url(error) => DomainError::InvalidInput(format!("invalid URL: {error}")),
         IntegrationError::Json(error) => {
-            DomainError::InvalidInput(format!("invalid integration response: {error}"))
+            DomainError::DependencyUnavailable(format!("invalid external JSON response: {error}"))
         }
     }
 }
 
 fn storage_error(error: &vibe_cs_storage::StorageError) -> DomainError {
     match error {
-        vibe_cs_storage::StorageError::Domain(DomainError::NotFound(message)) => {
-            DomainError::NotFound(message.clone())
-        }
-        vibe_cs_storage::StorageError::Domain(DomainError::InvalidInput(message)) => {
-            DomainError::InvalidInput(message.clone())
-        }
-        vibe_cs_storage::StorageError::Domain(DomainError::Conflict(message)) => {
-            DomainError::Conflict(message.clone())
-        }
-        vibe_cs_storage::StorageError::Domain(DomainError::DependencyUnavailable(message)) => {
-            DomainError::DependencyUnavailable(message.clone())
-        }
-        vibe_cs_storage::StorageError::Domain(DomainError::CleanupFailed(message)) => {
-            DomainError::CleanupFailed(message.clone())
-        }
-        vibe_cs_storage::StorageError::Domain(DomainError::Internal(message)) => {
-            DomainError::Internal(message.clone())
-        }
-        _ => DomainError::Internal(format!("storage operation failed: {error}")),
+        vibe_cs_storage::StorageError::Domain(domain) => match domain {
+            DomainError::NotFound(message) => DomainError::NotFound(message.clone()),
+            DomainError::InvalidInput(message) => DomainError::InvalidInput(message.clone()),
+            DomainError::Conflict(message) => DomainError::Conflict(message.clone()),
+            DomainError::DependencyUnavailable(message) => {
+                DomainError::DependencyUnavailable(message.clone())
+            }
+            DomainError::CleanupFailed(message) => DomainError::CleanupFailed(message.clone()),
+            DomainError::Internal(message) => DomainError::Internal(message.clone()),
+        },
+        other => DomainError::Internal(format!("storage operation failed: {other}")),
     }
 }
 
-fn json_error(error: &serde_json::Error) -> DomainError {
-    DomainError::Internal(format!("JSON operation failed: {error}"))
-}
-
 fn io_error(operation: &str, error: &std::io::Error) -> DomainError {
-    DomainError::Internal(format!("{operation}: {error}"))
+    DomainError::DependencyUnavailable(format!("unable to {operation}: {error}"))
 }

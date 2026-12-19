@@ -3,9 +3,11 @@ use std::collections::BTreeMap;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use ts_rs::TS;
-use vibe_cs_domain::DomainError;
+use uuid::Uuid;
+use vibe_cs_domain::{
+    DomainError, LlmConfig, MatchDownloadJob, MatchHistoryQuery, Page, SteamMatchRecord,
+};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RadarTransformData {
@@ -76,9 +78,92 @@ impl SourceAssetPort for DisabledSourceAssetPort {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct DemoPlaybackLaunchRequest {
+    pub session_token: Uuid,
+    pub demo_id: Uuid,
+    pub path: String,
+    pub expected_sha256: Option<String>,
+    pub start_tick: Option<u64>,
+    pub player: Option<String>,
+    pub timescale: Option<f64>,
+}
+
+/// A started playback process.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[ts(export)]
+pub struct DemoPlaybackLaunch {
+    pub started: bool,
+    pub process_id: u32,
+    #[ts(optional)]
+    pub demo_id: Option<String>,
+}
+
+/// The result of stopping playback, including stopping one already stopped.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[ts(export)]
+pub struct DemoPlaybackStop {
+    pub stopped: bool,
+    pub process_id: Option<u32>,
+    pub already_stopped: bool,
+    pub forced_process_stop: bool,
+}
+
+/// What one share-code sync pass wrote.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[ts(export)]
+pub struct MatchHistorySyncResult {
+    pub synced: usize,
+    pub created: u64,
+    pub total: u64,
+    pub cursor_advanced: bool,
+}
+
+/// The reachability probe for the configured LLM.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[ts(export)]
+pub struct LlmTestResult {
+    pub ok: bool,
+    pub provider: String,
+    pub model: String,
+    pub capabilities: LlmCapabilities,
+}
+
+/// What the provider's API supports, as probed.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[ts(export)]
+pub struct LlmCapabilities {
+    pub protocol: LlmProtocol,
+    pub chat: bool,
+    pub stream: bool,
+    pub tools: bool,
+}
+
+/// The wire protocol spoken to the provider.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum LlmProtocol {
+    OpenaiChatCompletions,
+}
+
 #[async_trait]
 pub trait IntegrationPort: Send + Sync + std::fmt::Debug {
-    async fn request(&self, capability: &str, request: Value) -> Result<Value, DomainError>;
+    async fn llm_test(&self, config: LlmConfig) -> Result<LlmTestResult, DomainError>;
+    async fn play_demo(
+        &self,
+        request: DemoPlaybackLaunchRequest,
+    ) -> Result<DemoPlaybackLaunch, DomainError>;
+    async fn stop_demo(&self, session_token: Uuid) -> Result<DemoPlaybackStop, DomainError>;
+    async fn list_match_history(
+        &self,
+        query: MatchHistoryQuery,
+    ) -> Result<Page<SteamMatchRecord>, DomainError>;
+    async fn sync_match_history(&self) -> Result<MatchHistorySyncResult, DomainError>;
+    async fn start_match_download(&self, match_id: String)
+    -> Result<MatchDownloadJob, DomainError>;
+    async fn list_active_match_downloads(&self) -> Result<Vec<MatchDownloadJob>, DomainError>;
+    async fn cancel_match_download(&self, job_id: Uuid) -> Result<MatchDownloadJob, DomainError>;
 }
 
 #[derive(Debug, Default)]
@@ -86,8 +171,55 @@ pub struct DisabledIntegrationPort;
 
 #[async_trait]
 impl IntegrationPort for DisabledIntegrationPort {
-    async fn request(&self, capability: &str, _request: Value) -> Result<Value, DomainError> {
-        Err(DomainError::DependencyUnavailable(capability.to_owned()))
+    async fn llm_test(&self, _config: LlmConfig) -> Result<LlmTestResult, DomainError> {
+        Err(DomainError::DependencyUnavailable("llm_test".to_owned()))
+    }
+
+    async fn play_demo(
+        &self,
+        _request: DemoPlaybackLaunchRequest,
+    ) -> Result<DemoPlaybackLaunch, DomainError> {
+        Err(DomainError::DependencyUnavailable("demo_play".to_owned()))
+    }
+
+    async fn stop_demo(&self, _session_token: Uuid) -> Result<DemoPlaybackStop, DomainError> {
+        Err(DomainError::DependencyUnavailable("demo_stop".to_owned()))
+    }
+
+    async fn list_match_history(
+        &self,
+        _query: MatchHistoryQuery,
+    ) -> Result<Page<SteamMatchRecord>, DomainError> {
+        Err(DomainError::DependencyUnavailable(
+            "match_history".to_owned(),
+        ))
+    }
+
+    async fn sync_match_history(&self) -> Result<MatchHistorySyncResult, DomainError> {
+        Err(DomainError::DependencyUnavailable(
+            "match_history_sync".to_owned(),
+        ))
+    }
+
+    async fn start_match_download(
+        &self,
+        _match_id: String,
+    ) -> Result<MatchDownloadJob, DomainError> {
+        Err(DomainError::DependencyUnavailable(
+            "match_history_download".to_owned(),
+        ))
+    }
+
+    async fn list_active_match_downloads(&self) -> Result<Vec<MatchDownloadJob>, DomainError> {
+        Err(DomainError::DependencyUnavailable(
+            "match_history_downloads_active".to_owned(),
+        ))
+    }
+
+    async fn cancel_match_download(&self, _job_id: Uuid) -> Result<MatchDownloadJob, DomainError> {
+        Err(DomainError::DependencyUnavailable(
+            "match_history_download_cancel".to_owned(),
+        ))
     }
 }
 

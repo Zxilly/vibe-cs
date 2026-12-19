@@ -3,7 +3,7 @@ use axum::http::{Method, Uri};
 use super::{
     DesktopBridge, DesktopCall, DesktopCommandError, DesktopMethod, MAXIMUM_BINARY_RESPONSE_BYTES,
     MAXIMUM_MEDIA_RESPONSE_BYTES,
-    validation::{decode_hex, internal_uri, media_uri, validate_media_method},
+    validation::{internal_uri, media_uri, validate_media_method},
 };
 
 #[tokio::test]
@@ -196,10 +196,8 @@ fn media_paths_cannot_escape_the_managed_namespace() {
         format!("/api/media/assets/{ID}/stream?x=1")
     );
     for path in [
-        format!("/recorded-clips/{ID}/stream"),
         format!("/media/assets/{ID}/thumbnail?time=1&width=320&height=180"),
         format!("/media/assets/{ID}/proxy/stream"),
-        format!("/editor/packages/{ID}/download"),
         format!("/outputs/recording/{ID}/stream"),
         format!("/outputs/export/{ID}/stream"),
         "/players/76561198000000001/avatar".to_owned(),
@@ -216,7 +214,7 @@ fn media_paths_cannot_escape_the_managed_namespace() {
         // matches the exact words, not "some segment here".
         "http://vibe-cs-media.localhost/outputs/anything/2f872494-53ca-46c4-967a-f7e63ec60116/stream",
         "http://vibe-cs-media.localhost/api/external/file",
-        "http://vibe-cs-media.localhost/recording/plans/2f872494-53ca-46c4-967a-f7e63ec60116/execute",
+        "http://vibe-cs-media.localhost/projects/2f872494-53ca-46c4-967a-f7e63ec60116/record",
         "http://vibe-cs-media.localhost/config",
         "http://vibe-cs-media.localhost/media/assets/not-a-uuid/stream",
         "http://vibe-cs-media.localhost/maps/../radar",
@@ -235,13 +233,4 @@ fn media_protocol_is_read_only() {
     assert!(validate_media_method(&Method::HEAD).is_ok());
     assert!(validate_media_method(&Method::POST).is_err());
     assert!(validate_media_method(&Method::DELETE).is_err());
-}
-
-#[test]
-fn upload_file_names_round_trip_utf8_hex() {
-    assert_eq!(
-        decode_hex("e6b58be8af952e64656d").expect("UTF-8 name"),
-        "测试.dem"
-    );
-    assert!(decode_hex("not-hex").is_err());
 }

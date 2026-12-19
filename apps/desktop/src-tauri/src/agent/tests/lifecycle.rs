@@ -134,9 +134,8 @@ async fn lifecycle_fixture(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn host_model_tool_turn_is_durable_before_complete_and_releases_lease() {
+async fn host_model_tool_turn_is_durable_before_complete() {
     let (state, input, provider) = lifecycle_fixture("complete").await;
-    let project_id = input.project_id;
     let completed = Arc::new(std::sync::Mutex::new(None));
     let observed = Arc::clone(&completed);
     let result = tokio::time::timeout(
@@ -171,21 +170,12 @@ async fn host_model_tool_turn_is_durable_before_complete_and_releases_lease() {
     assert!(
         matches!(&result.turn,AgentSessionEntry::Assistant {status:Some(AgentTurnStatus::Completed),tool_calls,content,..} if tool_calls.len()==1 && content=="The workspace is current.")
     );
-    assert!(
-        state
-            .storage
-            .get_project_edit_lease(project_id)
-            .await
-            .unwrap()
-            .is_none()
-    );
     assert_eq!(state.cancellations.lock().await.len(), 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dropped_ipc_waiter_cancels_host_and_persists_completed_tool_evidence() {
     let (state, input, provider) = lifecycle_fixture("stall").await;
-    let project_id = input.project_id;
     let session_id = input.session_id;
     let tool_finished = Arc::new(tokio::sync::Notify::new());
     let observed = Arc::clone(&tool_finished);
@@ -207,14 +197,6 @@ async fn dropped_ipc_waiter_cancels_host_and_persists_completed_tool_evidence() 
     tokio::time::timeout(Duration::from_secs(5), tool_finished.notified())
         .await
         .unwrap();
-    assert!(
-        state
-            .storage
-            .get_project_edit_lease(project_id)
-            .await
-            .unwrap()
-            .is_some()
-    );
     waiter.abort();
     tokio::time::timeout(Duration::from_secs(5),async {
         loop {
@@ -224,20 +206,11 @@ async fn dropped_ipc_waiter_cancels_host_and_persists_completed_tool_evidence() 
         }
     }).await.unwrap();
     provider.abort();
-    assert!(
-        state
-            .storage
-            .get_project_edit_lease(project_id)
-            .await
-            .unwrap()
-            .is_none()
-    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn disconnected_channel_cancels_the_host_turn_without_losing_its_tools() {
     let (state, input, provider) = lifecycle_fixture("stall").await;
-    let project_id = input.project_id;
     let result = tokio::time::timeout(
         Duration::from_secs(5),
         chat(
@@ -259,20 +232,11 @@ async fn disconnected_channel_cancels_the_host_turn_without_losing_its_tools() {
     assert!(
         matches!(&result.turn,AgentSessionEntry::Assistant {status:Some(AgentTurnStatus::Cancelled),tool_calls,..} if tool_calls.len()==1)
     );
-    assert!(
-        state
-            .storage
-            .get_project_edit_lease(project_id)
-            .await
-            .unwrap()
-            .is_none()
-    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn provider_failure_keeps_completed_tools_and_terminalizes_the_same_host_turn() {
     let (state, input, provider) = lifecycle_fixture("fail").await;
-    let project_id = input.project_id;
     let result = tokio::time::timeout(
         Duration::from_secs(5),
         chat(&state, input, Channel::new(|_| Ok(()))),
@@ -284,20 +248,11 @@ async fn provider_failure_keeps_completed_tools_and_terminalizes_the_same_host_t
     assert!(
         matches!(&result.turn,AgentSessionEntry::Assistant {status:Some(AgentTurnStatus::Failed),error:Some(_),tool_calls,..} if tool_calls.len()==1)
     );
-    assert!(
-        state
-            .storage
-            .get_project_edit_lease(project_id)
-            .await
-            .unwrap()
-            .is_none()
-    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn runner_panic_is_terminalized_by_the_host_supervisor() {
     let (state, input, provider) = lifecycle_fixture("complete").await;
-    let project_id = input.project_id;
     let result = tokio::time::timeout(
         Duration::from_secs(5),
         chat(
@@ -322,13 +277,29 @@ async fn runner_panic_is_terminalized_by_the_host_supervisor() {
             ..
         }
     ));
-    assert!(
-        state
-            .storage
-            .get_project_edit_lease(project_id)
-            .await
-            .unwrap()
-            .is_none()
-    );
     assert_eq!(state.cancellations.lock().await.len(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn app_level_turn_runs_without_initial_project_and_persists_cleanly() {
+    let (state, mut input, provider) = lifecycle_fixture("complete").await;
+    input.project_id = None;
+    input.workspace_context.project_id = None;
+    input.workspace_context.current_route = Some("/".to_owned());
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        chat(&state, input, Channel::new(|_| Ok(()))),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    provider.abort();
+    assert!(matches!(
+        &result.turn,
+        AgentSessionEntry::Assistant {
+            status: Some(AgentTurnStatus::Completed),
+            tool_calls,
+            ..
+        } if tool_calls.len() == 1
+    ));
 }

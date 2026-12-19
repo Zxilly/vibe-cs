@@ -21,20 +21,39 @@ pub(super) async fn load_project_evidence(
     project: &vibe_cs_domain::Project,
 ) -> Result<ProjectEvidenceBundle, AgentCommandError> {
     let demo_ids = project_demo_ids(project);
-    let mut series = Vec::with_capacity(demo_ids.len());
-    for id in demo_ids.iter().copied() {
-        let demo = serde_json::to_value(state.storage.get_demo(id).await.map_err(|error| {
-            AgentCommandError::internal(format!("unable to read demo evidence: {error}"))
-        })?)
-        .map_err(|error| AgentCommandError::internal(error.to_string()))?;
-        let analysis = state.storage.get_analysis(id).await.map_err(|error| {
-            AgentCommandError::internal(format!("unable to read demo analysis: {error}"))
-        })?;
+    load_demos_evidence(state, &demo_ids)
+        .await
+        .map_err(AgentCommandError::internal)
+}
+
+pub(super) async fn load_demos_evidence(
+    state: &AgentBridge,
+    demo_ids: &[Uuid],
+) -> Result<ProjectEvidenceBundle, String> {
+    let mut unique_ids = demo_ids.to_vec();
+    unique_ids.sort_unstable();
+    unique_ids.dedup();
+    unique_ids.truncate(vibe_cs_domain::MAX_PROJECT_SOURCE_DEMOS);
+    let mut series = Vec::with_capacity(unique_ids.len());
+    for id in unique_ids.iter().copied() {
+        let demo = serde_json::to_value(
+            state
+                .storage
+                .get_demo(id)
+                .await
+                .map_err(|error| format!("unable to read demo evidence: {error}"))?,
+        )
+        .map_err(|error| error.to_string())?;
+        let analysis = state
+            .storage
+            .get_analysis(id)
+            .await
+            .map_err(|error| format!("unable to read demo analysis: {error}"))?;
         let analysis = analysis
             .as_ref()
             .map(demo_evidence_with_capture_bounds)
             .transpose()
-            .map_err(|error| AgentCommandError::internal(error.to_string()))?
+            .map_err(|error| error.to_string())?
             .unwrap_or(Value::Null);
         series.push((id, demo, analysis));
     }
@@ -57,7 +76,7 @@ pub(super) async fn load_project_evidence(
         })
         .collect();
     Ok(ProjectEvidenceBundle {
-        demo_ids,
+        demo_ids: unique_ids,
         evidence,
         cinematic,
     })

@@ -17,13 +17,11 @@ mod review;
 mod source_assets;
 mod system;
 
-use axum::{
-    Router,
-    http::StatusCode,
-    routing::{any, get},
-};
+use axum::{Router, http::StatusCode, routing::any};
 
 use crate::{ApiError, AppState};
+
+pub use demos::demo_file_matches_catalog;
 
 pub(crate) fn router() -> Router<AppState> {
     Router::new()
@@ -45,12 +43,7 @@ pub(crate) fn router() -> Router<AppState> {
         .merge(product::router())
         .merge(integrations::router())
         .merge(lineups::router())
-        .route("/api/events", get(system::events))
         .route("/api/{*path}", any(not_found))
-}
-
-pub(crate) fn gsi_router() -> Router<AppState> {
-    integrations::gsi_router()
 }
 
 pub(crate) async fn not_found() -> ApiError {

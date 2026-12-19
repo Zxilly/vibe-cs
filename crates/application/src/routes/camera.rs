@@ -19,9 +19,8 @@ pub(crate) fn router() -> Router<AppState> {
         )
 }
 
-#[derive(Debug, Deserialize, TS)]
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[ts(export)]
 struct CameraPreviewRequest {
     capture: RecordingRequest,
 }
@@ -33,9 +32,8 @@ async fn preview_proposal(
     Ok(Json(state.camera_preview.preview(input.capture).await?))
 }
 
-#[derive(Debug, Deserialize, TS)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[ts(export)]
 struct ProjectCameraPreviewRequest {
     revision: u64,
 }

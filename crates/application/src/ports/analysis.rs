@@ -169,9 +169,8 @@ pub struct ReplayPayload {
     pub cache: ReplayCacheMetadata,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-#[ts(export)]
 pub struct ReplayCacheStatus {
     pub entries: u64,
     pub bytes: u64,
@@ -181,8 +180,7 @@ pub struct ReplayCacheStatus {
     pub checked_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ReplayCacheCleanup {
     pub removed_entries: u64,
     pub freed_bytes: u64,

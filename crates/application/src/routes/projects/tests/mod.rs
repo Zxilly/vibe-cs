@@ -214,7 +214,7 @@ async fn recording_and_export_confirmation_reject_a_stale_project_revision() {
     let (recording_status, _) = call(
         &router,
         Method::POST,
-        &format!("/api/projects/{project_id}/recording-plan"),
+        &format!("/api/projects/{project_id}/record"),
         Some(json!({"expected_revision":2,"clip_ids":[]})),
     )
     .await;

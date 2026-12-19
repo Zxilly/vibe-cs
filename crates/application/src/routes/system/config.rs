@@ -18,7 +18,6 @@ use crate::{ApiError, ApiJson, ApiResult, AppState};
 #[ts(export)]
 pub(super) struct ConfigDto {
     pub(super) theme: String,
-    pub(super) update_manifest_url: String,
     pub(super) demo_watch_paths: Vec<String>,
     pub(super) locale: String,
     pub(super) data_dir: String,
@@ -48,7 +47,6 @@ impl From<AppConfig> for ConfigDto {
         steam.known_share_code.clear();
         Self {
             theme: config.theme.clone(),
-            update_manifest_url: config.update_manifest_url.clone(),
             demo_watch_paths: config.demo_watch_paths.clone(),
             locale: config.locale,
             data_dir: config.data_dir,
@@ -82,7 +80,6 @@ pub(super) async fn put_config(
     let mut config = AppConfig {
         locale: input.locale,
         theme: input.theme,
-        update_manifest_url: input.update_manifest_url,
         data_dir: input.data_dir,
         demo_watch_paths: input.demo_watch_paths,
         cs2_path: input.cs2_path,
@@ -116,14 +113,10 @@ pub(super) async fn put_config(
         .demo_watch
         .reconfigure(config.demo_watch_paths.clone())
         .await?;
-    state.events.publish("config", "updated", None);
     Ok(Json(config.into()))
 }
 
 pub(super) fn validate_config(config: &AppConfig) -> ApiResult<()> {
-    if !config.update_manifest_url.trim().is_empty() {
-        crate::routes::product::validate_configured_manifest_url(&config.update_manifest_url)?;
-    }
     if config.demo_watch_paths.len() > 64 {
         return Err(crate::ApiError::invalid(
             "at most 64 demo watch directories may be configured",

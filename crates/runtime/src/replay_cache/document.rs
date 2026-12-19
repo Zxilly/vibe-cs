@@ -1,6 +1,8 @@
-use std::io::{BufReader, BufWriter, ErrorKind, Write as _};
+use std::{
+    io::{BufReader, BufWriter, ErrorKind, Write as _},
+    path::Path,
+};
 
-use cap_std::fs::Dir;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use vibe_cs_application::{ReplayCacheMetadata, ReplayCacheState, ReplayPayload};
@@ -14,9 +16,7 @@ use super::{
     indexed::{Chunk, read_indexed, write_indexed},
     validation::{combat_events_are_valid, fidelity_is_valid, frames_are_valid},
 };
-use crate::cache_directory::{
-    capability_file_matches_name, open_verified_plain_file, remove_verified_file, write_atomic,
-};
+use crate::cache_directory::{open_verified_plain_file, remove_verified_file, write_atomic};
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -78,7 +78,7 @@ impl CacheDocument {
 
     pub(super) fn publish(
         mut self,
-        directory: &Dir,
+        directory: &Path,
         name: &str,
         repaired: bool,
     ) -> Result<ReplayPayload, DomainError> {
@@ -105,7 +105,7 @@ pub(super) enum Lookup {
 }
 
 pub(super) fn read_cached(
-    directory: &Dir,
+    directory: &Path,
     identity: CacheIdentity,
     window: Option<(u64, u64)>,
 ) -> Result<Lookup, DomainError> {
@@ -154,20 +154,14 @@ pub(super) fn read_cached(
                         document.fidelity.tick_rate,
                     )))
     }) {
-        if !capability_file_matches_name(directory, &name, &file)
-            .map_err(|error| cache_io_error("verify read entry", &error))?
-        {
-            return Err(DomainError::Conflict(
-                "replay cache entry changed while it was read".to_owned(),
-            ));
-        }
         return Ok(Lookup::Hit(document.into_payload(
             ReplayCacheState::Hit,
             metadata.len(),
             false,
         )));
     }
-    remove_verified_file(directory, &name, &file)
+    drop(file);
+    remove_verified_file(directory, &name)
         .map_err(|error| cache_io_error("remove invalid entry", &error))?;
     Ok(Lookup::Miss {
         identity,

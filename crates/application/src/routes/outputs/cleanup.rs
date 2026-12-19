@@ -10,7 +10,6 @@ use crate::{ApiJson, ApiResult, AppState};
 use super::{
     MAXIMUM_OUTPUT_SCAN_PER_KIND, MAXIMUM_STAGED_CLEANUP, delete_output_record,
     filesystem::{ManagedRoots, inspect_output_path, managed_trash_directory},
-    publish_output_change,
     types::{OutputAvailability, OutputKind, StoredOutput},
 };
 
@@ -91,7 +90,6 @@ pub(super) async fn cleanup_missing_outputs(
     for output in missing.outputs {
         if delete_output_record(&state, &output).await? {
             deleted += 1;
-            publish_output_change(&state, output.kind(), output.id(), "deleted");
         }
     }
     Ok(Json(CleanupMissingResponse {

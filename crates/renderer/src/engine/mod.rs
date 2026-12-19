@@ -17,6 +17,7 @@ mod karis_resolve;
 mod lifecycle;
 mod metering;
 mod mount_select;
+mod pass_trace;
 mod post_passes;
 mod post_readback;
 mod primitive_uniforms;
@@ -126,6 +127,7 @@ pub struct NativeSceneEngine {
 
     pub(super) sessions: HashMap<String, ViewportSession>,
     pub(super) output_format: wgpu::TextureFormat,
+    pass_trace: pass_trace::PassTrace,
 }
 
 impl std::fmt::Debug for NativeSceneEngine {
@@ -227,6 +229,8 @@ impl NativeSceneEngine {
         self.refresh_replay_snapshot(viewport_id, t_frame_start, live_present);
         if self.prime_flash_afterimage(viewport_id) {
             // #50: The flash onset is drawn once, never shown, and only fills the afterimage.
+            // Keep this hidden priming frame out of the optional capture trace.
+            self.pass_trace.skip_next_frame();
             let (encoder, ..) = self.encode_world_frame_body(
                 viewport_id,
                 css_width,
@@ -360,6 +364,19 @@ impl NativeSceneEngine {
                 .expect("session exists")
                 .snapshot,
         );
+
+        self.pass_trace.begin_frame(pass_trace::FrameInput {
+            viewport_id,
+            map: self.map_name.as_deref(),
+            tick: snapshot.tick,
+            tick_rate: snapshot.tick_rate,
+            render_size: [render_w, render_h],
+            output_size: [output_w, output_h],
+            samples,
+            camera_mode: format!("{camera_mode:?}"),
+            cam: &cam,
+        });
+        self.pass_trace.mark("frame.begin");
 
         stage_marks[1] = Instant::now();
 
@@ -515,6 +532,7 @@ impl NativeSceneEngine {
             let legs = resolve_draws(&actors.local_pov_legs);
 
             // Pass 0a: Dual-Cascade Sun CSM + 2x2 Local Shadow Atlas (borrows `self.shadows` mutably).
+            self.pass_trace.mark("shadow-map");
             let actor_shadow_list =
                 (!shadow_cosmetic_draws.is_empty()).then_some(ShadowActorRenderList {
                     draws: &shadow_cosmetic_draws,
@@ -539,6 +557,7 @@ impl NativeSceneEngine {
                 &shadow_cosmetic_draws,
                 &draw_prep,
             );
+            self.pass_trace.mark("world");
             self.encode_water_and_pre_smoke_vfx(
                 &mut encoder,
                 viewport_id,
@@ -549,8 +568,10 @@ impl NativeSceneEngine {
                 &shadow_cosmetic_draws,
                 &draw_prep,
             );
+            self.pass_trace.mark("transparent-vfx");
         }
 
+        self.pass_trace.mark("smoke-post-overlay");
         let encoder = self.encode_smoke_post_and_overlay(
             encoder,
             viewport_id,
@@ -572,6 +593,8 @@ impl NativeSceneEngine {
             vm.pov_wpn_ref.as_ref(),
             &vm.pov_overlay_state,
         );
+        self.pass_trace.mark("frame.encoded");
+        self.pass_trace.finish_frame();
         self.actor_prep.recycle(actors);
         (
             encoder,

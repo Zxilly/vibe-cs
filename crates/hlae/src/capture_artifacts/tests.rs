@@ -105,6 +105,39 @@ fn binds_a_contiguous_managed_take_and_decodes_bgra() {
 }
 
 #[test]
+fn binds_hlae_multi_stream_take_and_keeps_screen_as_encoder_frames() {
+    let temporary = tempfile::tempdir().unwrap();
+    let managed = temporary.path().join("captures");
+    let take = managed.join("job-1").join("take0000");
+    fs::create_dir_all(take.join("screen")).unwrap();
+    fs::create_dir_all(take.join("vibe_world")).unwrap();
+    fs::create_dir_all(take.join("vibe_depth")).unwrap();
+    for stream in ["screen", "vibe_world", "vibe_depth"] {
+        write_tga(&take.join(stream).join("00000.tga"), 1, 1, &[1, 2, 3]);
+        write_tga(&take.join(stream).join("00001.tga"), 1, 1, &[4, 5, 6]);
+    }
+    fs::write(take.join("audio.wav"), b"RIFF----WAVE").unwrap();
+
+    let inventory = inspect_hlae_take(
+        &managed,
+        &take,
+        HlaeTakeExpectation {
+            width: 1,
+            height: 1,
+            require_audio: true,
+            maximum_frames: 60,
+        },
+    )
+    .unwrap();
+
+    assert_eq!(inventory.frames.len(), 2);
+    assert_eq!(inventory.passes.len(), 3);
+    assert_eq!(inventory.passes["vibe_world"].frames.len(), 2);
+    assert_eq!(inventory.passes["vibe_depth"].frames.len(), 2);
+    assert_eq!(inventory.passes["screen"].frames, inventory.frames);
+}
+
+#[test]
 fn rejects_a_take_with_a_missing_frame_instead_of_encoding_partial_video() {
     let temporary = tempfile::tempdir().unwrap();
     let managed = temporary.path().join("captures");

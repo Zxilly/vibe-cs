@@ -216,6 +216,7 @@ impl NativeSceneEngine {
         pov_overlay_state: &PovOverlayState,
     ) -> wgpu::CommandEncoder {
         // Pass 4: Volumetric 32^3 Smoke Raymarch & Bilateral Depth-Aware Resolve onto `resolve_hdr_view`.
+        self.pass_trace.mark("volumetric-smoke");
         {
             // Smoke raymarch uses the unjittered camera (stable volumetrics under FSR 3 jitter).
             let smoke_vp = self
@@ -255,9 +256,11 @@ impl NativeSceneEngine {
         }
 
         // #32-#33 Post-smoke forward translucency & glass AFTER volumetric smoke.
+        self.pass_trace.mark("post-smoke-translucency");
         self.encode_post_smoke_translucency(&mut encoder, viewport_id, aperture);
 
         // #36 Camera-in-smoke overlay: accumulate + draw_world before viewmodel, draw_viewmodel after.
+        self.pass_trace.mark("world-smoke-overlay");
         self.encode_world_smoke_overlay(
             &mut encoder,
             viewport_id,
@@ -268,6 +271,7 @@ impl NativeSceneEngine {
             pov_overlay_state,
         );
         if is_pov {
+            self.pass_trace.mark("viewmodel");
             self.encode_viewmodel_and_muzzle(
                 &mut encoder,
                 viewport_id,
@@ -275,10 +279,12 @@ impl NativeSceneEngine {
                 pov_arms_ref,
                 pov_wpn_ref,
             );
+            self.pass_trace.mark("viewmodel-smoke-overlay");
             self.encode_viewmodel_smoke_overlay(&mut encoder, viewport_id, aperture, render_w);
         }
 
         // #39 Isolated effects-bloom AFTER smoke volume and viewmodel (includes 1P viewmodel sprites).
+        self.pass_trace.mark("effects-bloom");
         self.encode_isolated_effects_bloom(
             &mut encoder,
             viewport_id,
@@ -290,9 +296,11 @@ impl NativeSceneEngine {
             is_pov,
         );
         // #40/#41/#42 Screen particles combine, iron-sight blur, and DOF2/OutlineGlows scheduling.
+        self.pass_trace.mark("pre-post-effects");
         self.encode_pre_post_pass_effects(&mut encoder, viewport_id, is_pov, pov_overlay_state);
 
         // Pass 5: Full Multi-Pass Post-Processing Stack + per-object actor/viewmodel motion vectors.
+        self.pass_trace.mark("post-process");
         {
             let resolve = |r: &ModelRef| {
                 resolve_model_ref_parts(
@@ -452,6 +460,7 @@ impl NativeSceneEngine {
 
             // Pass 6: POV Optics (Sniper Scope, AUG/SG553 Red-Dot) + #48 Official CS2 Flashbang Overlay.
             if is_pov {
+                self.pass_trace.mark("pov-optics");
                 let optics_only = PovOverlayState {
                     flash_remaining: 0.0,
                     flash_max_alpha: 0.0,
@@ -472,6 +481,7 @@ impl NativeSceneEngine {
             }
         }
         if is_pov {
+            self.pass_trace.mark("flashbang-overlay");
             self.encode_pov_flashbang_overlay(&mut encoder, viewport_id, pov_overlay_state);
         }
         encoder

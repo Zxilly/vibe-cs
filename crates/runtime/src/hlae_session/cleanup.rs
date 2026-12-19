@@ -309,35 +309,7 @@ pub(super) fn remove_successful_capture_tree(
             .into());
         }
         found_bound_take |= canonical_entry == canonical_take;
-        for entry in
-            fs::read_dir(&canonical_entry).map_err(|source| RuntimeHlaeSessionError::Io {
-                operation: "enumerating successful HLAE take at",
-                path: canonical_entry.clone(),
-                source,
-            })?
-        {
-            let entry = entry.map_err(|source| RuntimeHlaeSessionError::Io {
-                operation: "reading successful HLAE take entry at",
-                path: canonical_entry.clone(),
-                source,
-            })?;
-            let metadata = fs::symlink_metadata(entry.path()).map_err(|source| {
-                RuntimeHlaeSessionError::Io {
-                    operation: "revalidating successful HLAE take entry at",
-                    path: entry.path(),
-                    source,
-                }
-            })?;
-            if metadata.file_type().is_symlink()
-                || metadata_is_reparse_point(&metadata)
-                || !metadata.is_file()
-            {
-                return Err(HlaeError::InvalidPlan(
-                    "successful HLAE take contains a linked or non-file entry".to_owned(),
-                )
-                .into());
-            }
-        }
+        validate_successful_take_entries(&canonical_entry)?;
     }
     if !found_bound_take {
         return Err(HlaeError::InvalidPlan(
@@ -350,4 +322,77 @@ pub(super) fn remove_successful_capture_tree(
         path: canonical_capture,
         source,
     })
+}
+
+/// Revalidates the disposable HLAE take immediately before removing it.
+///
+/// HLAE's classic screen stream may be written directly in the take root,
+/// while named render passes are written one directory below it. Both forms
+/// are owned by the capture session. Nested directories deeper than one stream
+/// level remain rejected so cleanup cannot follow an unexpected tree.
+fn validate_successful_take_entries(take_directory: &Path) -> Result<(), RuntimeHlaeSessionError> {
+    for entry in fs::read_dir(take_directory).map_err(|source| RuntimeHlaeSessionError::Io {
+        operation: "enumerating successful HLAE take at",
+        path: take_directory.to_path_buf(),
+        source,
+    })? {
+        let entry = entry.map_err(|source| RuntimeHlaeSessionError::Io {
+            operation: "reading successful HLAE take entry at",
+            path: take_directory.to_path_buf(),
+            source,
+        })?;
+        let path = entry.path();
+        let metadata =
+            fs::symlink_metadata(&path).map_err(|source| RuntimeHlaeSessionError::Io {
+                operation: "revalidating successful HLAE take entry at",
+                path: path.clone(),
+                source,
+            })?;
+        if metadata.file_type().is_symlink() || metadata_is_reparse_point(&metadata) {
+            return Err(HlaeError::InvalidPlan(
+                "successful HLAE take contains a linked entry".to_owned(),
+            )
+            .into());
+        }
+        if metadata.is_dir() {
+            validate_successful_hlae_stream(&path)?;
+        } else if !metadata.is_file() {
+            return Err(HlaeError::InvalidPlan(
+                "successful HLAE take contains a non-file entry".to_owned(),
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
+fn validate_successful_hlae_stream(stream_directory: &Path) -> Result<(), RuntimeHlaeSessionError> {
+    for entry in fs::read_dir(stream_directory).map_err(|source| RuntimeHlaeSessionError::Io {
+        operation: "enumerating successful HLAE render pass at",
+        path: stream_directory.to_path_buf(),
+        source,
+    })? {
+        let entry = entry.map_err(|source| RuntimeHlaeSessionError::Io {
+            operation: "reading successful HLAE render pass entry at",
+            path: stream_directory.to_path_buf(),
+            source,
+        })?;
+        let path = entry.path();
+        let metadata =
+            fs::symlink_metadata(&path).map_err(|source| RuntimeHlaeSessionError::Io {
+                operation: "revalidating successful HLAE render pass entry at",
+                path: path.clone(),
+                source,
+            })?;
+        if metadata.file_type().is_symlink()
+            || metadata_is_reparse_point(&metadata)
+            || !metadata.is_file()
+        {
+            return Err(HlaeError::InvalidPlan(
+                "successful HLAE render pass contains a linked or non-file entry".to_owned(),
+            )
+            .into());
+        }
+    }
+    Ok(())
 }

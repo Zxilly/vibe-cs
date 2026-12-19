@@ -161,6 +161,7 @@ impl NativeSceneEngine {
             prim_alpha_cap: 0,
             sessions: HashMap::new(),
             output_format,
+            pass_trace: super::pass_trace::PassTrace::from_env(),
         }
     }
 

@@ -23,6 +23,27 @@ use super::{
 };
 
 #[tokio::test]
+async fn successful_cleanup_accepts_named_render_pass_directories() {
+    let directory = tempfile::tempdir().unwrap();
+    let job = directory.path().join("job-001");
+    let capture = job.join("capture");
+    let take = capture.join("take0000");
+    fs::create_dir_all(take.join("screen")).unwrap();
+    fs::create_dir_all(take.join("vibe_world")).unwrap();
+    fs::write(take.join("screen/00000.tga"), b"screen").unwrap();
+    fs::write(take.join("vibe_world/00000.tga"), b"world").unwrap();
+    fs::write(take.join("audio.wav"), b"audio").unwrap();
+    let output = directory.path().join("clip.mp4");
+    fs::write(&output, b"published").unwrap();
+
+    super::super::cleanup::remove_successful_capture_tree(&job, &take, &output)
+        .expect("named render-pass streams are owned by the capture tree");
+
+    assert!(!capture.exists());
+    assert!(output.is_file());
+}
+
+#[tokio::test]
 async fn persistent_pov_session_keeps_one_process_until_typed_finish() {
     let directory = tempfile::tempdir().unwrap();
     let request = player_pov_request(&directory);

@@ -228,11 +228,14 @@ where
     })
 }
 
-/// Streams one validated HLAE image sequence into the native Windows MP4 path.
+/// Streams the validated screen sequence from one HLAE take into the native
+/// Windows MP4 path. Additional named render-pass streams are validated at the
+/// same boundary and remain available to diagnostics, but are not part of the
+/// final screen MP4.
 ///
-/// This boundary accepts only a stable, fully flushed, screen-only take. HLAE's
-/// `recordEnd` callback alone is not proof that `endmovie` has finished flushing;
-/// the session finalizer must establish that condition before calling `encode`.
+/// This boundary accepts only a stable, fully flushed take. HLAE's `recordEnd`
+/// callback alone is not proof that `endmovie` has finished flushing. The
+/// session finalizer must establish that condition before calling `encode`.
 #[derive(Debug, Default)]
 pub struct RuntimeHlaeSequenceEncoder;
 

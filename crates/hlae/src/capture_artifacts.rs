@@ -6,6 +6,7 @@ mod tests;
 mod tga;
 
 use std::{
+    collections::BTreeMap,
     fs,
     io::Read as _,
     path::{Path, PathBuf},
@@ -48,6 +49,18 @@ pub struct HlaeTakeInventory {
     pub audio_wav: Option<PathBuf>,
     pub width: u32,
     pub height: u32,
+    /// Every HLAE image stream emitted below the take, keyed by stream name.
+    /// The `screen` stream is also exposed through `frames` for the encoder.
+    pub passes: BTreeMap<String, HlaePassInventory>,
+}
+
+/// One validated HLAE image stream inside a take.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HlaePassInventory {
+    pub directory: PathBuf,
+    pub frames: Vec<PathBuf>,
+    pub width: u32,
+    pub height: u32,
 }
 
 /// Errors raised while binding or decoding HLAE capture output.
@@ -64,8 +77,10 @@ pub enum HlaeCaptureArtifactError {
 /// # Errors
 ///
 /// Returns an error when the take escapes the managed root, contains anything
-/// other than a contiguous `00000.tga` sequence and optional `audio.wav`, or
-/// disagrees with the expected dimensions and audio contract.
+/// other than contiguous TGA streams and optional `audio.wav`, or disagrees
+/// with the expected dimensions and audio contract. HLAE writes each named
+/// stream below the take directory, so `screen`, `vibe_world` and `vibe_depth`
+/// are inventories rather than unrelated take artifacts.
 pub fn inspect_hlae_take(
     managed_output_root: &Path,
     reported_take_directory: &Path,
@@ -82,13 +97,30 @@ pub fn inspect_hlae_take(
         return invalid("take directory must be a strict descendant of the managed root");
     }
 
-    let mut indexed_frames = Vec::new();
+    let mut root_frames = Vec::new();
+    let mut passes = BTreeMap::new();
     let mut audio_wav = None;
     for entry in fs::read_dir(&take_directory)? {
         let entry = entry?;
         let path = entry.path();
         let metadata = fs::symlink_metadata(&path)?;
-        if metadata.file_type().is_symlink() || !metadata.is_file() {
+        if metadata.file_type().is_symlink() {
+            return invalid(format!(
+                "unexpected symlink take artifact: {}",
+                path.display()
+            ));
+        }
+        if metadata.is_dir() {
+            let name = entry.file_name().into_string().map_err(|_| {
+                HlaeCaptureArtifactError::Invalid("HLAE stream names must be UTF-8".into())
+            })?;
+            let pass = inspect_hlae_stream(&path, &name, expectation)?;
+            if passes.insert(name.clone(), pass).is_some() {
+                return invalid(format!("duplicate HLAE stream: {name}"));
+            }
+            continue;
+        }
+        if !metadata.is_file() {
             return invalid(format!(
                 "unexpected non-file take artifact: {}",
                 path.display()
@@ -115,26 +147,34 @@ pub fn inspect_hlae_take(
         if format!("{index:05}") != stem {
             return invalid(format!("non-canonical HLAE frame name: {name}"));
         }
-        if indexed_frames.len() >= expectation.maximum_frames {
+        if root_frames.len() >= expectation.maximum_frames {
             return invalid(format!(
                 "HLAE take exceeds the {} frame limit",
                 expectation.maximum_frames
             ));
         }
         validate_tga_file(&path, expectation.width, expectation.height)?;
-        indexed_frames.push((index, path));
+        root_frames.push((index, path));
     }
-    indexed_frames.sort_by_key(|(index, _)| *index);
-    if indexed_frames.is_empty() {
-        return invalid("HLAE take contains no screen frames");
+    let root_frames = validate_frame_sequence(root_frames, "take root")?;
+    if !root_frames.is_empty()
+        && passes
+            .insert(
+                "screen".to_owned(),
+                HlaePassInventory {
+                    directory: take_directory.clone(),
+                    frames: root_frames.clone(),
+                    width: expectation.width,
+                    height: expectation.height,
+                },
+            )
+            .is_some()
+    {
+        return invalid("duplicate screen stream");
     }
-    for (expected, (actual, _)) in indexed_frames.iter().enumerate() {
-        if expected != *actual {
-            return invalid(format!(
-                "HLAE frame sequence has a gap: expected {expected:05}, found {actual:05}"
-            ));
-        }
-    }
+    let screen = passes.get("screen").ok_or_else(|| {
+        HlaeCaptureArtifactError::Invalid("HLAE take contains no screen stream".into())
+    })?;
     if expectation.require_audio && audio_wav.is_none() {
         return invalid("HLAE take is missing required audio.wav");
     }
@@ -143,11 +183,87 @@ pub fn inspect_hlae_take(
     }
     Ok(HlaeTakeInventory {
         directory: take_directory,
-        frames: indexed_frames.into_iter().map(|(_, path)| path).collect(),
+        frames: screen.frames.clone(),
         audio_wav,
         width: expectation.width,
         height: expectation.height,
+        passes,
     })
+}
+
+fn inspect_hlae_stream(
+    directory: &Path,
+    name: &str,
+    expectation: HlaeTakeExpectation,
+) -> Result<HlaePassInventory, HlaeCaptureArtifactError> {
+    if name.is_empty() || name == "." || name == ".." || name.len() > 64 {
+        return invalid(format!("invalid HLAE stream name: {name:?}"));
+    }
+    let mut indexed_frames = Vec::new();
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let path = entry.path();
+        let metadata = fs::symlink_metadata(&path)?;
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return invalid(format!(
+                "unexpected {name} stream artifact: {}",
+                path.display()
+            ));
+        }
+        let file_name = entry.file_name().into_string().map_err(|_| {
+            HlaeCaptureArtifactError::Invalid(format!("{name} stream artifact names must be UTF-8"))
+        })?;
+        let Some(stem) = file_name.strip_suffix(".tga") else {
+            return invalid(format!("unexpected {name} stream artifact: {file_name}"));
+        };
+        let index = parse_frame_index(stem, &file_name)?;
+        if indexed_frames.len() >= expectation.maximum_frames {
+            return invalid(format!(
+                "HLAE {name} stream exceeds the {} frame limit",
+                expectation.maximum_frames
+            ));
+        }
+        validate_tga_file(&path, expectation.width, expectation.height)?;
+        indexed_frames.push((index, path));
+    }
+    let frames = validate_frame_sequence(indexed_frames, name)?;
+    if frames.is_empty() {
+        return invalid(format!("HLAE {name} stream contains no frames"));
+    }
+    Ok(HlaePassInventory {
+        directory: directory.to_path_buf(),
+        frames,
+        width: expectation.width,
+        height: expectation.height,
+    })
+}
+
+fn parse_frame_index(stem: &str, name: &str) -> Result<usize, HlaeCaptureArtifactError> {
+    if stem.len() < 5 || !stem.bytes().all(|byte| byte.is_ascii_digit()) {
+        return invalid(format!("invalid HLAE frame name: {name}"));
+    }
+    let index = stem.parse::<usize>().map_err(|_| {
+        HlaeCaptureArtifactError::Invalid(format!("invalid HLAE frame index: {name}"))
+    })?;
+    if format!("{index:05}") != stem {
+        return invalid(format!("non-canonical HLAE frame name: {name}"));
+    }
+    Ok(index)
+}
+
+fn validate_frame_sequence(
+    mut indexed_frames: Vec<(usize, PathBuf)>,
+    stream_name: &str,
+) -> Result<Vec<PathBuf>, HlaeCaptureArtifactError> {
+    indexed_frames.sort_by_key(|(index, _)| *index);
+    for (expected, (actual, _)) in indexed_frames.iter().enumerate() {
+        if expected != *actual {
+            return invalid(format!(
+                "HLAE {stream_name} frame sequence has a gap: expected {expected:05}, found {actual:05}"
+            ));
+        }
+    }
+    Ok(indexed_frames.into_iter().map(|(_, path)| path).collect())
 }
 
 fn validate_expectation(expectation: HlaeTakeExpectation) -> Result<(), HlaeCaptureArtifactError> {

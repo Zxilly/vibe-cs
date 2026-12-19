@@ -57,13 +57,12 @@ struct HlaeTakeSnapshotEntry {
     modified_at: SystemTime,
 }
 
-/// Waits until an HLAE screen-only take has stopped changing on disk.
+/// Waits until an HLAE take and all of its image streams have stopped changing on disk.
 ///
 /// HLAE emits `recordEnd` before its final `endmovie`/capture flush completes,
 /// so callers must cross this boundary before opening frames for encoding.
-/// Only regular direct entries from the managed `afxClassic` contract are
-/// observed. Once stable, the existing strict take inspector supplies the
-/// returned inventory.
+/// Root audio and frames plus each named stream directory are observed. Once
+/// stable, the existing strict take inspector supplies the returned inventory.
 ///
 /// # Errors
 ///
@@ -177,15 +176,13 @@ fn snapshot_hlae_take(
     }
 
     let mut entries = Vec::new();
+    let mut stream_count = 0_usize;
     for entry in fs::read_dir(&take_directory).map_err(capture_io)? {
         let entry = entry.map_err(capture_io)?;
         let metadata = fs::symlink_metadata(entry.path()).map_err(capture_io)?;
-        if metadata.file_type().is_symlink()
-            || metadata_is_reparse_point(&metadata)
-            || !metadata.is_file()
-        {
+        if metadata.file_type().is_symlink() || metadata_is_reparse_point(&metadata) {
             return capture_invalid(format!(
-                "unexpected non-file take artifact: {}",
+                "unexpected symlink take artifact: {}",
                 entry.path().display()
             ));
         }
@@ -194,6 +191,20 @@ fn snapshot_hlae_take(
                 "take artifact names must be UTF-8".to_owned(),
             ))
         })?;
+        if metadata.is_dir() {
+            stream_count += 1;
+            if stream_count > 16 {
+                return capture_invalid("HLAE take contains too many streams");
+            }
+            snapshot_hlae_stream(&entry.path(), &name, expectation, &mut entries)?;
+            continue;
+        }
+        if !metadata.is_file() {
+            return capture_invalid(format!(
+                "unexpected non-file take artifact: {}",
+                entry.path().display()
+            ));
+        }
         let kind = if name == "audio.wav" {
             HlaeTakeSnapshotKind::Audio
         } else {
@@ -205,12 +216,60 @@ fn snapshot_hlae_take(
             byte_length: metadata.len(),
             modified_at: metadata.modified().map_err(capture_io)?,
         });
-        if entries.len() > expectation.maximum_frames.saturating_add(1) {
+        if entries.len()
+            > expectation
+                .maximum_frames
+                .saturating_mul(17)
+                .saturating_add(1)
+        {
             return capture_invalid("HLAE take exceeds its bounded direct-entry budget");
         }
     }
     entries.sort_unstable();
     Ok(entries)
+}
+
+fn snapshot_hlae_stream(
+    directory: &Path,
+    stream_name: &str,
+    expectation: HlaeTakeExpectation,
+    entries: &mut Vec<HlaeTakeSnapshotEntry>,
+) -> Result<(), HlaeTakeStabilityError> {
+    if stream_name.is_empty() || stream_name == "." || stream_name == ".." || stream_name.len() > 64
+    {
+        return capture_invalid(format!("invalid HLAE stream name: {stream_name:?}"));
+    }
+    let mut frame_count = 0_usize;
+    for entry in fs::read_dir(directory).map_err(capture_io)? {
+        let entry = entry.map_err(capture_io)?;
+        let metadata = fs::symlink_metadata(entry.path()).map_err(capture_io)?;
+        if metadata.file_type().is_symlink()
+            || metadata_is_reparse_point(&metadata)
+            || !metadata.is_file()
+        {
+            return capture_invalid(format!(
+                "unexpected {stream_name} stream artifact: {}",
+                entry.path().display()
+            ));
+        }
+        let frame_name = entry.file_name().into_string().map_err(|_| {
+            HlaeTakeStabilityError::Capture(HlaeCaptureArtifactError::Invalid(format!(
+                "{stream_name} stream artifact names must be UTF-8"
+            )))
+        })?;
+        let index = parse_hlae_frame_name(&frame_name)?;
+        frame_count += 1;
+        if frame_count > expectation.maximum_frames {
+            return capture_invalid(format!("HLAE {stream_name} stream exceeds its frame limit"));
+        }
+        entries.push(HlaeTakeSnapshotEntry {
+            name: format!("{stream_name}/{frame_name}"),
+            kind: HlaeTakeSnapshotKind::Frame(index),
+            byte_length: metadata.len(),
+            modified_at: metadata.modified().map_err(capture_io)?,
+        });
+    }
+    Ok(())
 }
 
 fn parse_hlae_frame_name(name: &str) -> Result<usize, HlaeTakeStabilityError> {

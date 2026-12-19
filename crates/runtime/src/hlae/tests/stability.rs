@@ -239,13 +239,16 @@ async fn take_stability_rejects_a_linked_take_even_when_its_target_is_managed() 
 }
 
 #[tokio::test]
-async fn take_stability_rejects_nested_or_unexpected_direct_entries_before_polling() {
+async fn take_stability_accepts_named_streams_and_rejects_unexpected_direct_entries() {
     let directory = tempfile::tempdir().expect("temporary directory");
     let managed_root = directory.path().join("managed");
     let take_directory = managed_root.join("take0000");
-    std::fs::create_dir_all(take_directory.join("vibe_world")).expect("unsupported world layer");
+    std::fs::create_dir_all(take_directory.join("screen")).expect("screen stream");
+    std::fs::create_dir_all(take_directory.join("vibe_world")).expect("world stream");
+    write_test_tga(&take_directory.join("screen/00000.tga"), 1, 1);
+    write_test_tga(&take_directory.join("vibe_world/00000.tga"), 1, 1);
 
-    let error = wait_for_stable_hlae_take(
+    let inventory = wait_for_stable_hlae_take(
         &managed_root,
         &take_directory,
         HlaeTakeExpectation {
@@ -254,14 +257,19 @@ async fn take_stability_rejects_nested_or_unexpected_direct_entries_before_polli
             require_audio: false,
             maximum_frames: 60,
         },
-        HlaeTakeStabilityPolicy::default(),
+        HlaeTakeStabilityPolicy {
+            poll_interval: Duration::from_millis(2),
+            required_unchanged_polls: 2,
+            timeout: Duration::from_secs(1),
+        },
         &ProcessCancellation::default(),
     )
     .await
-    .expect_err("nested layer output is outside the screen-only contract");
-    assert!(error.to_string().contains("unexpected non-file"));
+    .expect("named HLAE streams are part of the take contract");
+    assert_eq!(inventory.frames.len(), 1);
+    assert_eq!(inventory.passes.len(), 2);
 
-    std::fs::remove_dir(take_directory.join("vibe_world")).expect("remove layer directory");
+    std::fs::remove_dir_all(take_directory.join("vibe_world")).expect("remove layer directory");
     std::fs::write(take_directory.join("capture.log"), b"unexpected")
         .expect("unexpected direct artifact");
     let error = wait_for_stable_hlae_take(

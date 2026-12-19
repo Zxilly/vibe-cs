@@ -315,20 +315,21 @@ fn capture_start_command(plan: &HlaePlan) -> Result<String, HlaeError> {
     ];
     if plan.capture.layers.world {
         commands.extend([
-            "mirv_streams remove vibe_world".to_owned(),
-            "mirv_streams add normal vibe_world".to_owned(),
-            "mirv_streams edit vibe_world capture beforeUi".to_owned(),
-            "mirv_streams edit vibe_world settings afxClassic".to_owned(),
+            "mirv_streams remove vibeWorld".to_owned(),
+            "mirv_streams add normal vibeWorld".to_owned(),
+            "mirv_streams edit vibeWorld drawHud 0".to_owned(),
+            "mirv_streams edit vibeWorld drawViewmodel 0".to_owned(),
+            "mirv_streams edit vibeWorld settings afxClassic".to_owned(),
         ]);
     }
     if plan.capture.layers.depth {
         commands.extend([
-            "mirv_streams remove vibe_depth".to_owned(),
-            "mirv_streams add depth vibe_depth".to_owned(),
-            "mirv_streams edit vibe_depth captureType depthF".to_owned(),
-            "mirv_streams edit vibe_depth depthChannels gray".to_owned(),
-            "mirv_streams edit vibe_depth depthMode pyramidalLinear".to_owned(),
-            "mirv_streams edit vibe_depth settings afxClassic".to_owned(),
+            "mirv_streams remove vibeDepth".to_owned(),
+            "mirv_streams add depth vibeDepth".to_owned(),
+            "mirv_streams edit vibeDepth captureType depthF".to_owned(),
+            "mirv_streams edit vibeDepth depthChannels gray".to_owned(),
+            "mirv_streams edit vibeDepth depthMode pyramidalLinear".to_owned(),
+            "mirv_streams edit vibeDepth settings afxClassic".to_owned(),
         ]);
     }
     commands.push("mirv_streams record start".to_owned());
@@ -346,10 +347,10 @@ fn capture_stop_command(plan: &HlaePlan) -> String {
         "mirv_streams record screen enabled 0".to_owned(),
     ];
     if plan.capture.layers.world {
-        commands.push("mirv_streams remove vibe_world".to_owned());
+        commands.push("mirv_streams remove vibeWorld".to_owned());
     }
     if plan.capture.layers.depth {
-        commands.push("mirv_streams remove vibe_depth".to_owned());
+        commands.push("mirv_streams remove vibeDepth".to_owned());
     }
     // One managed session records several takes, so the scene this take
     // changed has to be handed back unchanged.

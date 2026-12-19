@@ -364,6 +364,18 @@ impl NativeSceneEngine {
                 .expect("session exists")
                 .snapshot,
         );
+        // Replay-authored world animation must be a function of the Demo clock rather than the
+        // number of render calls since the viewport was created. The latter is intentionally kept
+        // for temporal post/VFX state, while sky, ambient emitters, foliage wind and untracked
+        // rotating map props need a stable same-tick phase for capture and seek reproducibility.
+        let world_time_sec = if snapshot.tick.is_finite()
+            && snapshot.tick_rate.is_finite()
+            && snapshot.tick_rate > 0.0
+        {
+            (snapshot.tick / snapshot.tick_rate) as f32
+        } else {
+            elapsed_sec
+        };
 
         self.pass_trace.begin_frame(pass_trace::FrameInput {
             viewport_id,
@@ -382,7 +394,7 @@ impl NativeSceneEngine {
 
         // ── 2. Update Map Dynamic Props, Local Lights & VXVS PVS + Frustum Visibility ──
         if let Some(map) = &mut self.map {
-            map.apply_dynamic_props(&self.gpu.queue, &snapshot.dynamic_props, elapsed_sec);
+            map.apply_dynamic_props(&self.gpu.queue, &snapshot.dynamic_props, world_time_sec);
             let cull_key = (
                 [
                     cam.eye.x.to_bits(),
@@ -488,7 +500,7 @@ impl NativeSceneEngine {
             render_w,
             render_h,
             samples,
-            elapsed_sec,
+            world_time_sec,
         );
         self.prepare_fire_heat_haze(viewport_id);
         let run_depth_prepass = self.prepare_frame_sao(

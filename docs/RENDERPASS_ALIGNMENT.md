@@ -32,17 +32,19 @@ pnpm hlae:bootstrap
 ```
 
 HLAE writes named streams below each take. A multi-stream take has this shape.
+The managed stream names stay alphanumeric because the current Source 2 hook
+rejects underscores in stream identifiers.
 
 ```text
 takeNNNN/
   screen/00000.tga
-  vibe_world/00000.tga
-  vibe_depth/00000.tga
+  vibeWorld/00000.tga
+  vibeDepth/00000.tga
   audio.wav
 ```
 
 The application validates every stream and keeps `screen` as the sequence sent
-to the MP4 encoder. `vibe_world` and `vibe_depth` remain available in the take
+to the MP4 encoder. `vibeWorld` and `vibeDepth` remain available in the take
 directory for pass-level diagnostics while the capture job is still staged.
 HLAE must be launched through the managed isolated profile with
 `-afxDisableSteamStorage` and a job-owned `USRLOCALCSGO` directory. The global
@@ -75,7 +77,7 @@ pnpm renderpass:compare -- `
 `scripts/compare-renderpasses.py` compares every matching pass and reports
 encoded-byte MAE, sRGB-linearized MAE, RMSE, edge error, exact-pixel coverage,
 changed-pixel bounds and SHA-256 values. Nested stream names are retained in
-the diff output, so `screen/00000` and `vibe_depth/00000` cannot overwrite one
+the diff output, so `screen/00000` and `vibeDepth/00000` cannot overwrite one
 another. EXR input produces an explicit unsupported-format result when Pillow
 has no EXR decoder.
 

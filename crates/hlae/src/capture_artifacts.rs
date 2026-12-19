@@ -79,7 +79,7 @@ pub enum HlaeCaptureArtifactError {
 /// Returns an error when the take escapes the managed root, contains anything
 /// other than contiguous TGA streams and optional `audio.wav`, or disagrees
 /// with the expected dimensions and audio contract. HLAE writes each named
-/// stream below the take directory, so `screen`, `vibe_world` and `vibe_depth`
+/// stream below the take directory, so `screen`, `vibeWorld` and `vibeDepth`
 /// are inventories rather than unrelated take artifacts.
 pub fn inspect_hlae_take(
     managed_output_root: &Path,

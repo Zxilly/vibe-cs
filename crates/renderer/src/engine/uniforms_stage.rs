@@ -46,8 +46,14 @@ impl NativeSceneEngine {
         render_w: u32,
         render_h: u32,
         samples: u32,
-        elapsed_sec: f32,
+        world_time_sec: f32,
     ) -> FrameDrawPrep {
+        // Effects retain the viewport's render clock. World animation uses the deterministic
+        // Demo clock supplied by the caller below.
+        let elapsed_sec = self
+            .sessions
+            .get(viewport_id)
+            .map_or(world_time_sec, |session| session.elapsed_sec);
         let shadow_mode_all = if quality.shadow_mode == ShadowMode::All {
             1.0
         } else {
@@ -70,7 +76,7 @@ impl NativeSceneEngine {
                 .wind
                 .as_ref()
                 .map_or(DEFAULT_FOLIAGE_WIND_STRENGTH, |w| {
-                    sample_map_wind(Some(w), elapsed_sec) / FOLIAGE_WIND_SPEED_DIVISOR
+                    sample_map_wind(Some(w), world_time_sec) / FOLIAGE_WIND_SPEED_DIVISOR
                 });
             let wind_dir_src: [f32; 3] = map
                 .wind
@@ -80,7 +86,7 @@ impl NativeSceneEngine {
                 view_proj: cam.view_proj.to_cols_array_2d(),
                 view: cam.view.to_cols_array_2d(),
                 proj: cam.proj.to_cols_array_2d(),
-                eye_pos: [cam.eye.x, cam.eye.y, cam.eye.z, elapsed_sec],
+                eye_pos: [cam.eye.x, cam.eye.y, cam.eye.z, world_time_sec],
                 sun_dir: [
                     map.sun_dir.x,
                     map.sun_dir.y,
@@ -181,7 +187,7 @@ impl NativeSceneEngine {
                     view_proj: sky_vp.to_cols_array_2d(),
                     view: sky_view.to_cols_array_2d(),
                     proj: cam.proj.to_cols_array_2d(),
-                    eye_pos: [sky_eye.x, sky_eye.y, sky_eye.z, elapsed_sec],
+                    eye_pos: [sky_eye.x, sky_eye.y, sky_eye.z, world_time_sec],
                     sun_dir: [map.sky_sun_dir.x, map.sky_sun_dir.y, map.sky_sun_dir.z, 0.0],
                     sun_color: [
                         map.sky_sun_color.x,
@@ -225,7 +231,7 @@ impl NativeSceneEngine {
                         sky_vp,
                         cam.proj.inverse(),
                         sky_eye,
-                        elapsed_sec,
+                        world_time_sec,
                         aperture.vp_w as f32,
                         aperture.vp_h as f32,
                     );
@@ -262,7 +268,12 @@ impl NativeSceneEngine {
                 );
             }
             if let Some(particles) = &map.ambient_particles {
-                particles.update_camera_and_time(&self.gpu.queue, cam.view, cam.proj, elapsed_sec);
+                particles.update_camera_and_time(
+                    &self.gpu.queue,
+                    cam.view,
+                    cam.proj,
+                    world_time_sec,
+                );
             }
         }
 

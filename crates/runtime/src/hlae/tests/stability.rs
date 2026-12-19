@@ -244,9 +244,9 @@ async fn take_stability_accepts_named_streams_and_rejects_unexpected_direct_entr
     let managed_root = directory.path().join("managed");
     let take_directory = managed_root.join("take0000");
     std::fs::create_dir_all(take_directory.join("screen")).expect("screen stream");
-    std::fs::create_dir_all(take_directory.join("vibe_world")).expect("world stream");
+    std::fs::create_dir_all(take_directory.join("vibeWorld")).expect("world stream");
     write_test_tga(&take_directory.join("screen/00000.tga"), 1, 1);
-    write_test_tga(&take_directory.join("vibe_world/00000.tga"), 1, 1);
+    write_test_tga(&take_directory.join("vibeWorld/00000.tga"), 1, 1);
 
     let inventory = wait_for_stable_hlae_take(
         &managed_root,
@@ -269,7 +269,7 @@ async fn take_stability_accepts_named_streams_and_rejects_unexpected_direct_entr
     assert_eq!(inventory.frames.len(), 1);
     assert_eq!(inventory.passes.len(), 2);
 
-    std::fs::remove_dir_all(take_directory.join("vibe_world")).expect("remove layer directory");
+    std::fs::remove_dir_all(take_directory.join("vibeWorld")).expect("remove layer directory");
     std::fs::write(take_directory.join("capture.log"), b"unexpected")
         .expect("unexpected direct artifact");
     let error = wait_for_stable_hlae_take(

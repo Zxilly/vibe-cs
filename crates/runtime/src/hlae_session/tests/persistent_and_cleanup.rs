@@ -29,9 +29,9 @@ async fn successful_cleanup_accepts_named_render_pass_directories() {
     let capture = job.join("capture");
     let take = capture.join("take0000");
     fs::create_dir_all(take.join("screen")).unwrap();
-    fs::create_dir_all(take.join("vibe_world")).unwrap();
+    fs::create_dir_all(take.join("vibeWorld")).unwrap();
     fs::write(take.join("screen/00000.tga"), b"screen").unwrap();
-    fs::write(take.join("vibe_world/00000.tga"), b"world").unwrap();
+    fs::write(take.join("vibeWorld/00000.tga"), b"world").unwrap();
     fs::write(take.join("audio.wav"), b"audio").unwrap();
     let output = directory.path().join("clip.mp4");
     fs::write(&output, b"published").unwrap();

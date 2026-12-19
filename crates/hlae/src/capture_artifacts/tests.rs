@@ -110,9 +110,9 @@ fn binds_hlae_multi_stream_take_and_keeps_screen_as_encoder_frames() {
     let managed = temporary.path().join("captures");
     let take = managed.join("job-1").join("take0000");
     fs::create_dir_all(take.join("screen")).unwrap();
-    fs::create_dir_all(take.join("vibe_world")).unwrap();
-    fs::create_dir_all(take.join("vibe_depth")).unwrap();
-    for stream in ["screen", "vibe_world", "vibe_depth"] {
+    fs::create_dir_all(take.join("vibeWorld")).unwrap();
+    fs::create_dir_all(take.join("vibeDepth")).unwrap();
+    for stream in ["screen", "vibeWorld", "vibeDepth"] {
         write_tga(&take.join(stream).join("00000.tga"), 1, 1, &[1, 2, 3]);
         write_tga(&take.join(stream).join("00001.tga"), 1, 1, &[4, 5, 6]);
     }
@@ -132,8 +132,8 @@ fn binds_hlae_multi_stream_take_and_keeps_screen_as_encoder_frames() {
 
     assert_eq!(inventory.frames.len(), 2);
     assert_eq!(inventory.passes.len(), 3);
-    assert_eq!(inventory.passes["vibe_world"].frames.len(), 2);
-    assert_eq!(inventory.passes["vibe_depth"].frames.len(), 2);
+    assert_eq!(inventory.passes["vibeWorld"].frames.len(), 2);
+    assert_eq!(inventory.passes["vibeDepth"].frames.len(), 2);
     assert_eq!(inventory.passes["screen"].frames, inventory.frames);
 }
 

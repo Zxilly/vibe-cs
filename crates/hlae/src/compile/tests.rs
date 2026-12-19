@@ -86,7 +86,12 @@ fn capture_uses_lossless_sequences_and_fixed_whitelisted_commands() {
 
     let xml = &compiled.command_system.contents;
     assert!(xml.contains("afxClassic"));
-    assert!(xml.contains("vibe_depth"));
+    assert!(xml.contains("vibeDepth"));
+    assert!(xml.contains("vibeWorld"));
+    assert!(xml.contains("mirv_streams edit vibeWorld drawHud 0"));
+    assert!(xml.contains("mirv_streams edit vibeWorld drawViewmodel 0"));
+    assert!(!xml.contains("vibe_world"));
+    assert!(!xml.contains("vibe_depth"));
     assert!(xml.contains("demo_ui_mode 0; gameui_hide; cl_showdemooverlay 0"));
     assert!(xml.contains("record start"));
     assert!(xml.contains("record end"));

@@ -6,6 +6,7 @@ use std::{
 use serde::Serialize;
 use vibe_cs_demo::{
     DemoEngine, DemoError, ParseCancellation, extract_replay, extract_round_replay,
+    run_with_parser_stack,
     worker_protocol::{
         BUFFER_BYTES, REQUEST_BYTES, RESPONSE_BYTES, WorkerFailure, WorkerFailureCode,
         WorkerRequest, WorkerResponse, read_message, write_message,
@@ -67,16 +68,20 @@ async fn execute(request: WorkerRequest) -> Result<WorkerOutput, WorkerFailure> 
             if demo_path.trim().is_empty() {
                 return Err(invalid("replay requires a non-empty demo_path"));
             }
-            let replay = extract_replay(demo_path, &request, &ParseCancellation::default())
-                .map_err(|error| demo_failure(&error))?;
+            let replay = run_with_parser_stack(move || {
+                extract_replay(demo_path, &request, &ParseCancellation::default())
+            })
+            .map_err(|error| demo_failure(&error))?;
             Ok(WorkerOutput::Replay(replay))
         }
         WorkerRequest::ReplayRound { demo_path, request } => {
             if demo_path.trim().is_empty() {
                 return Err(invalid("replay_round requires a non-empty demo_path"));
             }
-            let replay = extract_round_replay(demo_path, &request, &ParseCancellation::default())
-                .map_err(|error| demo_failure(&error))?;
+            let replay = run_with_parser_stack(move || {
+                extract_round_replay(demo_path, &request, &ParseCancellation::default())
+            })
+            .map_err(|error| demo_failure(&error))?;
             Ok(WorkerOutput::ReplayRound(replay))
         }
     }

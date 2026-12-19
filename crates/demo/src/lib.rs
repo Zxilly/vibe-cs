@@ -32,3 +32,23 @@ pub use recovery::*;
 pub use replay::*;
 pub use round_replay::*;
 pub use validation::*;
+
+/// Runs one Source 2 parser operation on a bounded, large-stack thread.
+///
+/// The parser walks deeply nested protobuf/entity state. Tokio's blocking pool
+/// uses a smaller worker stack on Windows, which can overflow on a full-match
+/// replay even though the same input is valid. Keeping this boundary here
+/// makes worker and in-process callers use the same parser execution contract.
+pub fn run_with_parser_stack<T, F>(operation: F) -> DemoResult<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> DemoResult<T> + Send + 'static,
+{
+    std::thread::Builder::new()
+        .name("vibe-cs-demo-parser".to_owned())
+        .stack_size(64 * 1024 * 1024)
+        .spawn(operation)
+        .map_err(|error| DemoError::Join(error.to_string()))?
+        .join()
+        .map_err(|_| DemoError::ParserPanicked)?
+}

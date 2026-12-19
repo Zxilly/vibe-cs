@@ -9,7 +9,10 @@ use tokio::sync::OwnedSemaphorePermit;
 use uuid::Uuid;
 use vibe_cs_application::{AnalysisCancellation, AnalysisProgressReporter};
 use vibe_cs_demo::worker_protocol::WorkerRequest;
-use vibe_cs_demo::{DemoError, ParseCancellation, create_terminal_tail_repair_copy_cancellable};
+use vibe_cs_demo::{
+    DemoError, ParseCancellation, create_terminal_tail_repair_copy_cancellable,
+    run_with_parser_stack,
+};
 use vibe_cs_domain::{DemoRecord, DomainError, MatchAnalysis};
 
 use super::{DemoWorkerSidecar, RuntimeAnalysisPort, map_demo_error};
@@ -222,7 +225,9 @@ where
 {
     let parse_cancellation = ParseCancellation::default();
     let operation_cancellation = parse_cancellation.clone();
-    let mut task = tokio::task::spawn_blocking(move || operation(operation_cancellation));
+    let mut task = tokio::task::spawn_blocking(move || {
+        run_with_parser_stack(|| operation(operation_cancellation))
+    });
     tokio::select! {
         result = &mut task => result
             .map_err(|error| DomainError::Internal(format!("{context} task failed: {error}")))?

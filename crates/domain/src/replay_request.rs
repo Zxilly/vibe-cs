@@ -41,7 +41,22 @@ impl ReplayRequest {
         input: AnalysisInputFingerprint,
         analysis: &MatchAnalysis,
     ) -> Result<Self, DomainError> {
-        let verified_total_ticks = analysis
+        // Older stored analyses and direct parser output label teams by their
+        // live CT/T sides. Replay identities use the stable A/B slots because
+        // those slots survive halftime. Normalize once at this producer seam
+        // instead of making every replay consumer carry a side translator.
+        let mut canonical = analysis.clone();
+        if canonical
+            .players
+            .iter()
+            .any(|player| !matches!(player.team.as_str(), "A" | "B"))
+            && !canonical.normalize_team_continuity()
+        {
+            return Err(DomainError::DependencyUnavailable(
+                "analysis lacks a complete stable team roster for replay".to_owned(),
+            ));
+        }
+        let verified_total_ticks = canonical
             .verified_total_ticks
             .filter(|ticks| *ticks > 0)
             .ok_or_else(|| {
@@ -50,11 +65,11 @@ impl ReplayRequest {
                 )
             })?;
         Ok(Self {
-            demo_id: analysis.demo_id,
+            demo_id: canonical.demo_id,
             input,
-            tick_rate: analysis.tick_rate,
+            tick_rate: canonical.tick_rate,
             verified_total_ticks,
-            roster: analysis
+            roster: canonical
                 .players
                 .iter()
                 .map(|player| ReplayIdentity {
@@ -63,13 +78,13 @@ impl ReplayRequest {
                     team: player.team.clone(),
                 })
                 .collect(),
-            rounds: analysis
+            rounds: canonical
                 .rounds
                 .iter()
                 .map(|round| {
                     [
                         round.start_tick,
-                        analysis
+                        canonical
                             .round_capture_bounds(round.number, None)
                             .expect("round belongs to this analysis")
                             .recordable_end_tick
@@ -77,17 +92,17 @@ impl ReplayRequest {
                     ]
                 })
                 .collect(),
-            highlights: analysis
+            highlights: canonical
                 .highlights
                 .iter()
                 .map(|highlight| [highlight.start_tick, highlight.end_tick])
                 .collect(),
-            event_ticks: analysis
+            event_ticks: canonical
                 .rounds
                 .iter()
                 .flat_map(|round| round.events.iter().map(|event| event.tick))
                 .collect(),
-            utility_events: analysis
+            utility_events: canonical
                 .rounds
                 .iter()
                 .flat_map(|round| round.events.iter())

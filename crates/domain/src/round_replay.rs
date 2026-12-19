@@ -45,7 +45,18 @@ impl RoundReplayRequest {
         analysis: &MatchAnalysis,
         round_number: u32,
     ) -> Result<Self, DomainError> {
-        let matching_rounds = analysis
+        let mut canonical = analysis.clone();
+        if canonical
+            .players
+            .iter()
+            .any(|player| !matches!(player.team.as_str(), "A" | "B"))
+            && !canonical.normalize_team_continuity()
+        {
+            return Err(DomainError::DependencyUnavailable(
+                "analysis lacks a complete stable team roster for selected-round replay".to_owned(),
+            ));
+        }
+        let matching_rounds = canonical
             .rounds
             .iter()
             .filter(|round| round.number == round_number)
@@ -67,7 +78,7 @@ impl RoundReplayRequest {
                 "analysis round contains noncanonical event identity or bounds".to_owned(),
             ));
         }
-        let verified_total_ticks = analysis.verified_total_ticks.ok_or_else(|| {
+        let verified_total_ticks = canonical.verified_total_ticks.ok_or_else(|| {
             DomainError::DependencyUnavailable(
                 "analysis does not carry a verified replay tick boundary".to_owned(),
             )
@@ -91,7 +102,7 @@ impl RoundReplayRequest {
                     "analysis round roster is unavailable".to_owned(),
                 )
             })?;
-        let player_by_id = analysis
+        let player_by_id = canonical
             .players
             .iter()
             .map(|player| (player.steam_id.as_str(), player))
@@ -129,14 +140,14 @@ impl RoundReplayRequest {
             .collect();
         Ok(Self {
             producer_run_id,
-            demo_id: analysis.demo_id,
+            demo_id: canonical.demo_id,
             input_sha256: fingerprint.sha256.clone(),
             input_size: fingerprint.size,
             round: round.number,
             start_tick: round.start_tick,
             end_tick: round.end_tick,
             verified_total_ticks: u64::from(verified_total_ticks),
-            tick_rate: analysis.tick_rate,
+            tick_rate: canonical.tick_rate,
             event_ticks,
             roster,
         })

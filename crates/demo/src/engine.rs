@@ -74,13 +74,15 @@ impl DemoEngine {
         let path = path.as_ref().to_path_buf();
         let config = self.config;
         tokio::task::spawn_blocking(move || {
-            let result = catch_unwind(AssertUnwindSafe(|| {
-                analyze_fast(&path, demo_id, config, &cancellation)
-            }));
-            match result {
-                Ok(result) => result,
-                Err(_) => Err(DemoError::ParserPanicked),
-            }
+            crate::run_with_parser_stack(move || {
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    analyze_fast(&path, demo_id, config, &cancellation)
+                }));
+                match result {
+                    Ok(result) => result,
+                    Err(_) => Err(DemoError::ParserPanicked),
+                }
+            })
         })
         .await
         .map_err(|error| DemoError::Join(error.to_string()))?

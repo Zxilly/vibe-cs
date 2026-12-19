@@ -85,3 +85,53 @@ fn installed_mirage_agent_capsules_darken_the_floor() {
     assert!(off == repeat, "floor changed between control frames");
     assert!(mean(&on) < mean(&off));
 }
+
+#[test]
+#[ignore = "manual real replay render"]
+fn render_real_mirage_alignment_frame() {
+    use crate::replay_store::{
+        NativeReplayData, NativeReplayStore, ReplayPlaybackControl, ReplayViewControl,
+    };
+    use std::sync::Arc;
+    let cs2_root = std::env::var_os("VIBE_CS2_INSTALL").expect("VIBE_CS2_INSTALL");
+    let arpl = std::env::var_os("VIBE_ALIGNMENT_ARPL").expect("VIBE_ALIGNMENT_ARPL");
+    let output = std::env::var_os("VIBE_ALIGNMENT_PNG").expect("VIBE_ALIGNMENT_PNG");
+    let store = Arc::new(Cs2AssetStore::open(cs2_root).expect("open CS2 store"));
+    let scene = load_native_map_scene(
+        &store
+            .map_scene_sources("de_mirage")
+            .expect("mirage sources"),
+    )
+    .expect("load de_mirage");
+    let mut engine = NativeSceneEngine::new_headless(None).expect("headless engine");
+    engine.set_asset_store(Arc::clone(&store));
+    engine.load_map_scene("de_mirage".to_owned(), &scene);
+    engine.load_actor_pack(&store.load_native_actor_pack().expect("actor pack"));
+    engine.create_viewport(DEFAULT_VIEWPORT_ID, None);
+    let data = Arc::new(
+        NativeReplayData::decode(&std::fs::read(arpl).expect("read ARPL")).expect("decode ARPL"),
+    );
+    let replay =
+        Arc::new(NativeReplayStore::new(data, ReplaySupplements::default()).expect("replay store"));
+    engine.load_replay_for(DEFAULT_VIEWPORT_ID, replay);
+    engine.set_replay_control_for(
+        DEFAULT_VIEWPORT_ID,
+        ReplayPlaybackControl {
+            tick: 160_770.0,
+            playing: false,
+            rate: 1.0,
+            seek_revision: 1,
+            view: ReplayViewControl {
+                mode: Some(CameraMode::Pov),
+                selected_player_id: Some("76561198134401925".to_owned()),
+                show_players: true,
+                show_utilities: true,
+                show_bomb: true,
+                ..ReplayViewControl::default()
+            },
+        },
+    );
+    engine
+        .render_headless_png(1280, 720, std::path::Path::new(&output))
+        .expect("render PNG");
+}

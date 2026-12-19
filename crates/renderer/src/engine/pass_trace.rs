@@ -59,12 +59,39 @@ pub(super) struct FrameInput<'a> {
 
 impl PassTrace {
     pub(super) fn from_env() -> Self {
-        let path = std::env::var_os("VIBE_CS_PASS_TRACE").map(PathBuf::from);
-        if let Some(path) = &path {
-            tracing::info!(path = %path.display(), "native renderer pass trace enabled");
+        let Some(path) = std::env::var_os("VIBE_CS_PASS_TRACE").map(PathBuf::from) else {
+            return Self::default();
+        };
+        Self::from_path(path)
+    }
+
+    fn from_path(path: PathBuf) -> Self {
+        // A trace is a capture artifact, so every renderer process must start a
+        // fresh JSONL document. Appending to a previous run silently mixes ticks,
+        // camera poses and pass lists and makes an otherwise valid comparison
+        // impossible to audit.
+        let initialized = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| {
+                OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .truncate(true)
+                    .open(&path)
+                    .map(|_| ())
+            });
+        if let Err(error) = initialized {
+            tracing::warn!(path = %path.display(), %error, "disabling native renderer pass trace after initialization failure");
+            return Self {
+                disabled_after_error: true,
+                ..Self::default()
+            };
         }
+        tracing::info!(path = %path.display(), "native renderer pass trace enabled");
         Self {
-            path,
+            path: Some(path),
             ..Self::default()
         }
     }
@@ -140,5 +167,27 @@ impl PassTrace {
             self.disabled_after_error = true;
             tracing::warn!(path = %path.display(), %error, "disabling native renderer pass trace after write failure");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PassTrace;
+
+    #[test]
+    fn opening_a_trace_starts_a_fresh_document() {
+        let root = std::env::temp_dir().join(format!(
+            "vibe-cs-pass-trace-{}",
+            std::process::id(),
+        ));
+        let path = root.join("nested/trace.jsonl");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"{\"stale\":true}\n").unwrap();
+
+        let trace = PassTrace::from_path(path.clone());
+
+        assert!(trace.path.is_some());
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

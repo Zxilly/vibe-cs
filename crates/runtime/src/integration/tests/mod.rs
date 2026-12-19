@@ -21,8 +21,7 @@ use vibe_cs_integrations::{
 };
 
 use super::{
-    RuntimeIntegrationPort,
-    playback_tracking::{ActivePlayback, TrackedPlaybackState},
+    RuntimeIntegrationPort, playback_tracking::TrackedPlaybackState,
     steam_history::RuntimeSteamBackend,
 };
 
@@ -238,16 +237,12 @@ async fn assert_tracked_playback_is_running(
 ) {
     let mut tracked = port.tracked_playback.lock().await;
     match &mut *tracked {
-        TrackedPlaybackState::Active(ActivePlayback {
-            token,
-            process_id,
-            child,
-            ..
-        }) => {
-            assert_eq!(*token, expected_token);
-            assert_eq!(*process_id, expected_process_id);
+        TrackedPlaybackState::Active(active) => {
+            assert_eq!(active.token, expected_token);
+            assert_eq!(active.process_id, expected_process_id);
             assert!(
-                child
+                active
+                    .child
                     .try_wait()
                     .expect("inspect tracked test child")
                     .is_none(),

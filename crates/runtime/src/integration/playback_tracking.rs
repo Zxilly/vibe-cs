@@ -15,7 +15,7 @@ pub(super) struct ActivePlayback {
 pub(super) enum TrackedPlaybackState {
     #[default]
     Idle,
-    Active(ActivePlayback),
+    Active(Box<ActivePlayback>),
     Stopped {
         token: Uuid,
         process_id: u32,

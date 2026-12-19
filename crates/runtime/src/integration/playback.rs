@@ -145,12 +145,13 @@ impl RuntimeIntegrationPort {
                 "managed HLAE demo playback exited before exposing a process ID".to_owned(),
             )
         })?;
-        *self.tracked_playback.lock().await = TrackedPlaybackState::Active(ActivePlayback {
-            token: request.session_token,
-            process_id,
-            child,
-            isolated_root: Some(isolated_root),
-        });
+        *self.tracked_playback.lock().await =
+            TrackedPlaybackState::Active(Box::new(ActivePlayback {
+                token: request.session_token,
+                process_id,
+                child,
+                isolated_root: Some(isolated_root),
+            }));
         Ok(DemoPlaybackLaunch {
             started: true,
             process_id,

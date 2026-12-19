@@ -27,9 +27,9 @@ pub(super) struct Disk {
 }
 
 impl Disk {
-    pub(super) fn new(root: PathBuf) -> Self {
+    pub(super) fn new(root: &Path) -> Self {
         Self {
-            directory: initialize_cache_directory(&root).map_err(|error| error.to_string()),
+            directory: initialize_cache_directory(root).map_err(|error| error.to_string()),
         }
     }
 }

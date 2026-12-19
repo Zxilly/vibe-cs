@@ -40,12 +40,12 @@ async fn playback_stop_rejects_a_stale_session_token_without_signalling_the_proc
     let token = Uuid::new_v4();
     let child = spawn_running_playback_test_child();
     let process_id = child.id().expect("test child process identifier");
-    *port.tracked_playback.lock().await = TrackedPlaybackState::Active(ActivePlayback {
+    *port.tracked_playback.lock().await = TrackedPlaybackState::Active(Box::new(ActivePlayback {
         token,
         process_id,
         child,
         isolated_root: None,
-    });
+    }));
 
     let error = port
         .stop_demo(Uuid::new_v4())
@@ -69,12 +69,12 @@ async fn playback_stop_terminates_the_exact_tracked_child_and_is_retryable() {
     let token = Uuid::new_v4();
     let child = spawn_running_playback_test_child();
     let process_id = child.id().expect("test child process identifier");
-    *port.tracked_playback.lock().await = TrackedPlaybackState::Active(ActivePlayback {
+    *port.tracked_playback.lock().await = TrackedPlaybackState::Active(Box::new(ActivePlayback {
         token,
         process_id,
         child,
         isolated_root: None,
-    });
+    }));
 
     let stopped = port
         .stop_demo(token)
@@ -105,12 +105,12 @@ async fn playback_stop_observes_an_exited_child_before_attempting_termination() 
     let token = Uuid::new_v4();
     let child = spawn_exiting_playback_test_child();
     let process_id = child.id().expect("test child process identifier");
-    *port.tracked_playback.lock().await = TrackedPlaybackState::Active(ActivePlayback {
+    *port.tracked_playback.lock().await = TrackedPlaybackState::Active(Box::new(ActivePlayback {
         token,
         process_id,
         child,
         isolated_root: None,
-    });
+    }));
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let exited = {

@@ -27,7 +27,7 @@ async fn canceled_request_keeps_disk_locked_until_blocking_io_completes() {
 async fn pruning_retains_the_protected_entry_and_leaves_unmanaged_files_alone() {
     let temporary = TempDir::new().unwrap();
     let root = temporary.path();
-    let cache = ReplayCache::new(root.to_owned());
+    let cache = ReplayCache::new(root);
     let protected = format!("{:064x}.arpl", 0);
     fs::write(root.join(&protected), b"current").unwrap();
     fs::write(root.join("sentinel"), b"unmanaged").unwrap();

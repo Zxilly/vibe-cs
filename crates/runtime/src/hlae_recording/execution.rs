@@ -308,7 +308,7 @@ fn hash_output_file(path: &std::path::Path, expected_bytes: u64) -> Result<Strin
         ))
     })?;
     let mut hash = Sha256::new();
-    let mut buffer = [0_u8; 64 * 1024];
+    let mut buffer = vec![0_u8; 64 * 1024];
     let mut total = 0_u64;
     loop {
         let count = file.read(&mut buffer).map_err(|error| {

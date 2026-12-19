@@ -9,7 +9,7 @@ mod tests;
 mod validation;
 mod wire;
 
-use std::{future::Future, path::PathBuf, sync::Arc};
+use std::{future::Future, path::Path, sync::Arc};
 
 use bytes::Bytes;
 use tokio::sync::Mutex;
@@ -37,7 +37,8 @@ pub(crate) struct ReplayCache {
 }
 
 impl ReplayCache {
-    pub(crate) fn new(root: PathBuf) -> Self {
+    pub(crate) fn new(root: impl AsRef<Path>) -> Self {
+        let root = root.as_ref();
         Self {
             disk: Arc::new(Mutex::new(Disk::new(root))),
             wire_cache: Mutex::new(None),

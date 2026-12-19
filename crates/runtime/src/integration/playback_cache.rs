@@ -104,11 +104,19 @@ fn prune_playback_cache(cache_dir: &Path, protected: &OsString) {
         let Some(text) = name.to_str() else {
             continue;
         };
-        if text.starts_with('.') && text.ends_with(".tmp") {
+        let path = Path::new(text);
+        if text.starts_with('.')
+            && path
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("tmp"))
+        {
             let _ = std::fs::remove_file(entry.path());
             continue;
         }
-        if !text.ends_with(".dem") {
+        if !path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("dem"))
+        {
             continue;
         }
         let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {

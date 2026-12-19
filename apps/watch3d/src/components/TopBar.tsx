@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   Check,
@@ -19,7 +19,7 @@ import {
   type CstvSourcePreset,
 } from '../types/sandbox';
 
-export function TopBar() {
+export function TopBar({ onConnect }: { readonly onConnect: () => void }) {
   const [open, setOpen] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
   const [guideDismissed, setGuideDismissed] = useState(false);
@@ -41,10 +41,37 @@ export function TopBar() {
   const setSelectedMapId = useWatchStore((s) => s.setSelectedMapId);
   const setLocalDemoFile = useWatchStore((s) => s.setLocalDemoFile);
   const setLocalVideoFile = useWatchStore((s) => s.setLocalVideoFile);
-  const requestConnect = useWatchStore((s) => s.requestConnect);
 
+  const headerRef = useRef<HTMLElement>(null);
+  const guideRef = useRef<HTMLElement>(null);
   const demoInputRef = useRef<HTMLInputElement>(null);
   const videoInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!open && !guideOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      if (guideOpen) setGuideOpen(false);
+      else setOpen(false);
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (target === null) return;
+      if (open && headerRef.current && !headerRef.current.contains(target)) {
+        setOpen(false);
+      }
+      if (guideOpen && guideRef.current && !guideRef.current.contains(target)) {
+        setGuideOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('pointerdown', onPointerDown);
+    };
+  }, [open, guideOpen]);
 
   const currentMap = ACTIVE_DUTY_MAPS.find((m) => m.id === selectedMapId);
   const showToast = Boolean(errorMessage) || (
@@ -53,13 +80,13 @@ export function TopBar() {
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
-    requestConnect();
+    onConnect();
     setOpen(false);
   };
 
   return (
     <>
-      <header className="pointer-events-none fixed top-5 left-5 z-30 flex flex-col items-start gap-2.5">
+      <header ref={headerRef} className="pointer-events-none fixed top-5 left-5 z-30 flex flex-col items-start gap-2.5">
       {/* Minimal spatial brand + source trigger pill */}
       <button
         type="button"
@@ -230,26 +257,6 @@ export function TopBar() {
         </form>
       )}
 
-      {/* Hidden inputs remain accessible even when drawer is closed */}
-      {!open && (
-        <>
-          <input
-            ref={demoInputRef}
-            type="file"
-            accept=".dem"
-            className="hidden"
-            onChange={(e) => setLocalDemoFile(e.target.files?.[0] ?? null)}
-          />
-          <input
-            ref={videoInputRef}
-            type="file"
-            accept="video/*"
-            className="hidden"
-            onChange={(e) => setLocalVideoFile(e.target.files?.[0] ?? null)}
-          />
-        </>
-      )}
-
       {/* Quiet status / error pill */}
       {showToast && (
         <div className="pointer-events-none max-w-sm">
@@ -269,7 +276,7 @@ export function TopBar() {
 
       {/* Explicit Tampermonkey bridge installation / upgrade guide (top-right) */}
       {(!bridgeConnected || bridgeVersion !== BRIDGE_LATEST_VERSION) && !guideDismissed && (
-        <aside className="pointer-events-none fixed top-5 right-5 z-30 flex flex-col items-end gap-2 max-w-[calc(100vw-2.5rem)]">
+        <aside ref={guideRef} className="pointer-events-none fixed top-5 right-5 z-30 flex flex-col items-end gap-2 max-w-[calc(100vw-2.5rem)]">
           <div className="pointer-events-auto watch3d-glass flex flex-wrap items-center gap-2 rounded-full pl-3.5 pr-2 py-1.5 text-xs text-white/85">
             <span className="inline-flex h-2 w-2 rounded-full bg-amber-400 shrink-0" />
             <span className="text-white/80 max-sm:hidden">

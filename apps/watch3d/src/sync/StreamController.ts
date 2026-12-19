@@ -1,19 +1,17 @@
 import { CstvSession } from '../cstv/CstvSession';
 import { DouyuPlayer } from '../player/DouyuPlayer';
 import { useWatchStore } from '../store/useWatchStore';
-import type { Watch3DStreamControllerHandle } from '../types/runtime';
 import { ACTIVE_DUTY_MAPS, type SandboxFrame } from '../types/sandbox';
 import { SyncEngine } from './SyncEngine';
 
 export function createWatch3DStreamController(
   video: HTMLVideoElement,
   onSandboxFrame?: (frame: SandboxFrame | null) => void,
-): Watch3DStreamControllerHandle {
+) {
   const store = useWatchStore.getState;
   const sync = new SyncEngine();
   sync.delaySec = store().videoDelaySec;
   sync.locked = store().syncLocked;
-  sync.offsetMs = store().syncOffsetMs;
   let playing = store().isPlaying;
   let videoId = 0, sessionId = 0;
   let started = false, adjust = true;
@@ -120,7 +118,7 @@ export function createWatch3DStreamController(
 
   return {
     update,
-    async connectDouyu(roomId) {
+    async connectDouyu(roomId: string) {
       const id = resetVideo();
       try {
         await player.connect(roomId);
@@ -134,28 +132,27 @@ export function createWatch3DStreamController(
     },
     connectCstv: loadFrames,
     loadLocalDemo: loadFrames,
-    async loadLocalVideo(file) {
+    async loadLocalVideo(file: File) {
       resetVideo();
       player.loadLocalVideo(file);
       playVideo();
     },
-    setPlaying(value) {
+    setPlaying(value: boolean) {
       playing = value;
       if (!playing) pauseVideo();
       else if (!player.live || !sync.locked && !adjust) playVideo();
       else adjust = true;
     },
-    setVolume(volume, muted) {
+    setVolume(volume: number, muted: boolean) {
       video.volume = volume;
       video.muted = muted;
     },
-    setVideoDelaySec(seconds) {
+    setVideoDelaySec(seconds: number) {
       sync.delaySec = seconds;
       adjust = true;
     },
-    setSyncOffsetMs(ms) { sync.offsetMs = ms; },
-    setSyncLocked(value) { sync.locked = value; },
-    seekDemo(matchTimeSec) {
+    setSyncLocked(value: boolean) { sync.locked = value; },
+    seekDemo(matchTimeSec: number) {
       if (session.live && sync.locked && player.active) {
         sync.locked = false;
         if (store().syncLocked) store().toggleSyncLock();

@@ -20,7 +20,7 @@ export interface MapLoadProgress {
 
 export type CstvSourcePreset = 'singapore-a' | 'singapore-b' | 'custom' | 'demo';
 
-export type RoundPhase =
+type RoundPhase =
   | 'warmup'
   | 'freezetime'
   | 'live'
@@ -109,15 +109,8 @@ export interface SandboxTracer {
   ttlSec: number;
 }
 
-export type BombState =
-  | 'carried'
-  | 'dropped'
-  | 'planted'
-  | 'defused'
-  | 'exploded';
-
 export interface SandboxBomb {
-  state: BombState;
+  state: 'carried' | 'dropped' | 'planted' | 'defused' | 'exploded';
   position: Vec3;
   carrierId?: string;
   site?: 'A' | 'B';
@@ -178,19 +171,7 @@ export interface SandboxFrame {
 
 export type Vec3Tuple = [number, number, number];
 
-export interface MapManifestFloor {
-  name: string;
-  minZ: number;
-  maxZ: number;
-}
-
-export interface MapManifestRadarPos {
-  posX: number;
-  posY: number;
-  scale: number;
-}
-
-export interface FogLayer {
+interface FogLayer {
   enabled: boolean;
   start: number;
   end: number;
@@ -234,8 +215,8 @@ export interface MapManifestEntry {
   playableBoundsMin: Vec3Tuple;
   playableBoundsMax: Vec3Tuple;
   defaultRoofCutZ: number;
-  floors: MapManifestFloor[];
-  radarPos?: MapManifestRadarPos;
+  floors: Array<{ name: string; minZ: number; maxZ: number }>;
+  radarPos?: { posX: number; posY: number; scale: number };
   navMaskUrl?: string;
   navMaskBounds?: [number, number, number, number, number, number];
 }
@@ -246,14 +227,7 @@ export interface MapManifest {
   maps: MapManifestEntry[];
 }
 
-export interface ActiveDutyMapOption {
-  id: string;
-  name: string;
-  shortName: string;
-  defaultRoofCutZ: number;
-}
-
-export const ACTIVE_DUTY_MAPS: readonly ActiveDutyMapOption[] = [
+export const ACTIVE_DUTY_MAPS = [
   { id: 'de_mirage', name: 'Mirage (荒漠迷城)', shortName: 'Mirage', defaultRoofCutZ: 16 },
   { id: 'de_inferno', name: 'Inferno (炼狱小镇)', shortName: 'Inferno', defaultRoofCutZ: 304 },
   { id: 'de_nuke', name: 'Nuke (核子危机)', shortName: 'Nuke', defaultRoofCutZ: -208 },

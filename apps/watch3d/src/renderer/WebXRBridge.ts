@@ -1,5 +1,4 @@
 import { Group, PerspectiveCamera, type WebGPURenderer } from 'three/webgpu';
-import type { RendererEvents } from '../types/runtime';
 import { TABLE_WIDTH } from './coords';
 import { TRANSLUCENT_LAYER } from './quality';
 
@@ -10,7 +9,10 @@ export class WebXRBridge {
   private entering = false;
   private disposed = false;
 
-  constructor(private readonly xr: WebGPURenderer['xr'], private readonly changed: RendererEvents['onXRChange']) {
+  constructor(
+    private readonly xr: WebGPURenderer['xr'],
+    private readonly changed: (supported: boolean, presenting: boolean) => void,
+  ) {
     xr.enabled = true;
     // Local space starts at seated eye level. Ten scene units per metre gives
     // a 1.74 m table, 46 cm below the eyes and 38 cm beyond the viewer.
@@ -25,7 +27,6 @@ export class WebXRBridge {
     void this.probe();
   }
 
-  get isXRSupported() { return this.supported; }
   get isXRPresenting() { return this.xr.isPresenting; }
 
   private notify = () => this.changed(this.supported, this.xr.isPresenting);

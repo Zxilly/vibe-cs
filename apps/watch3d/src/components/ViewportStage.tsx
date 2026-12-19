@@ -1,7 +1,7 @@
 import type { RefObject } from 'react';
 import { useWatchStore } from '../store/useWatchStore';
 
-export interface ViewportStageProps {
+interface ViewportStageProps {
   canvasContainerRef: RefObject<HTMLDivElement | null>;
   videoRef: RefObject<HTMLVideoElement | null>;
   rendererMounted: boolean;

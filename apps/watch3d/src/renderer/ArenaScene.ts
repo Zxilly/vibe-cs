@@ -6,8 +6,7 @@ import {
 import { pass } from 'three/tsl';
 import { createPlinth } from './tabletop';
 import { sourceDirection } from './coords';
-import type { RendererEvents, Watch3DRendererHandle } from '../types/runtime';
-import type { CameraPreset, MapLighting, RenderQuality, SandboxFrame } from '../types/sandbox';
+import type { CameraPreset, MapLighting, MapLoadProgress, RenderQuality, SandboxFrame } from '../types/sandbox';
 import { TIERS, TRANSLUCENT_LAYER } from './quality';
 import { CameraRig } from './CameraRig';
 import { DirectorTracker, type DirectorShot } from './DirectorTracker';
@@ -17,7 +16,14 @@ import { MapSandbox } from './MapSandbox';
 import { TacticalOverlay } from './TacticalOverlay';
 import { createCS2VPost, type VPostController } from './shaders/vpost';
 
-export class ArenaScene implements Watch3DRendererHandle {
+interface ArenaSceneEvents {
+  onFrame(now: number): void;
+  onManualCamera(): void;
+  onXRChange(supported: boolean, presenting: boolean): void;
+  onMapLoadProgress(progress: MapLoadProgress | null): void;
+}
+
+export class ArenaScene {
   private readonly renderer = new WebGPURenderer({
     alpha: true,
     antialias: true,
@@ -47,7 +53,7 @@ export class ArenaScene implements Watch3DRendererHandle {
   private ready = false;
   private disposed = false;
 
-  constructor(container: HTMLElement, video: HTMLVideoElement, events: RendererEvents) {
+  constructor(container: HTMLElement, video: HTMLVideoElement, events: ArenaSceneEvents) {
     this.sandbox = new MapSandbox(events.onMapLoadProgress, () => {
       if (!this.disposed) this.key.shadow.needsUpdate = true;
     });
@@ -192,7 +198,6 @@ export class ArenaScene implements Watch3DRendererHandle {
   }
 
   setVideoElement(video: HTMLVideoElement | null) { this.screen.setVideoElement(video); }
-  get isXRSupported() { return this.xr.isXRSupported; }
   get isXRPresenting() { return this.xr.isXRPresenting; }
   enterXR() { return this.xr.enterXR(); }
   exitXR() { return this.xr.exitXR(); }

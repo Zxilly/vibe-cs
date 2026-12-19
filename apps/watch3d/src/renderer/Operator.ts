@@ -10,7 +10,7 @@ import { HeldItem } from './HeldItem';
 import { disposeTree, radialTexture } from './resources';
 
 export const TEAM = { CT: '#3b82f6', T: '#f59e0b' };
-export const TEAM_LAYER = { CT: 2, T: 3 };
+const TEAM_LAYER = { CT: 2, T: 3 };
 
 type XYZ = [number, number, number];
 interface Asset {

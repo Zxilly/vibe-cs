@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Clock,
   Eye,
@@ -24,10 +24,10 @@ function formatRoundClock(seconds: number): string {
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
-const CAMERA_PRESETS: ReadonlyArray<{ id: CameraPreset; label: string }> = [
-  { id: 'stream', label: '直播' },
-  { id: 'sandbox', label: '沙盘' },
-  { id: 'free', label: '自由' },
+const CAMERA_PRESETS: ReadonlyArray<{ id: CameraPreset; label: string; keyHint: string }> = [
+  { id: 'stream', label: '直播', keyHint: '1' },
+  { id: 'sandbox', label: '沙盘', keyHint: '2' },
+  { id: 'free', label: '自由', keyHint: '3' },
 ];
 
 const QUALITY: ReadonlyArray<[RenderQuality, string]> = [
@@ -40,19 +40,49 @@ interface ControlDockProps {
   xr: { supported: boolean; presenting: boolean };
   xrPending: boolean;
   onToggleXR: () => void;
+  onSelectPreset: (preset: CameraPreset) => void;
+  onResetCamera: () => void;
+  onSeekDemo: (matchTimeSec: number) => void;
 }
 
-export function ControlDock({ xr, xrPending, onToggleXR }: ControlDockProps) {
+export function ControlDock({
+  xr,
+  xrPending,
+  onToggleXR,
+  onSelectPreset,
+  onResetCamera,
+  onSeekDemo,
+}: ControlDockProps) {
   const [popover, setPopover] = useState<PopoverKind>(null);
+  const footerRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    if (popover === null) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      setPopover(null);
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (target !== null && footerRef.current && !footerRef.current.contains(target)) {
+        setPopover(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('pointerdown', onPointerDown);
+    };
+  }, [popover]);
 
   const isPlaying = useWatchStore((s) => s.isPlaying);
   const videoDelaySec = useWatchStore((s) => s.videoDelaySec);
-  const syncOffsetMs = useWatchStore((s) => s.syncOffsetMs);
   const syncLocked = useWatchStore((s) => s.syncLocked);
   const matchScore = useWatchStore((s) => s.matchScore);
   const cameraPreset = useWatchStore((s) => s.cameraPreset);
-  const cameraPresetNonce = useWatchStore((s) => s.cameraPresetNonce);
-  const directorEnabled = useWatchStore(s => s.directorEnabled);
+  const directorEnabled = useWatchStore((s) => s.directorEnabled);
   const directorStatus = useWatchStore(s => s.directorStatus);
   const setDirectorEnabled = useWatchStore(s => s.setDirectorEnabled);
   const vrTitle = xr.presenting ? '退出 VR' : xr.supported ? '进入 VR' : '当前浏览器/设备不支持 WebXR';
@@ -69,27 +99,21 @@ export function ControlDock({ xr, xrPending, onToggleXR }: ControlDockProps) {
   const setVideoDelaySec = useWatchStore((s) => s.setVideoDelaySec);
   const nudgeVideoDelay = useWatchStore((s) => s.nudgeVideoDelay);
   const toggleSyncLock = useWatchStore((s) => s.toggleSyncLock);
-  const setCameraPreset = useWatchStore((s) => s.setCameraPreset);
   const toggleLabels = useWatchStore((s) => s.toggleLabels);
   const toggleSightlines = useWatchStore((s) => s.toggleSightlines);
   const toggleRoofCut = useWatchStore((s) => s.toggleRoofCut);
   const setVolume = useWatchStore((s) => s.setVolume);
   const toggleMuted = useWatchStore((s) => s.toggleMuted);
-  const requestCameraReset = useWatchStore((s) => s.requestCameraReset);
-  const requestDemoSeek = useWatchStore((s) => s.requestDemoSeek);
 
   const togglePopover = (kind: Exclude<PopoverKind, null>) =>
     setPopover((current) => (current === kind ? null : kind));
 
   return (
-    <footer className="pointer-events-none fixed bottom-6 inset-x-2 md:inset-x-4 z-30 flex flex-col items-center gap-2.5">
+    <footer ref={footerRef} className="pointer-events-none fixed bottom-6 inset-x-2 md:inset-x-4 z-30 flex flex-col items-center gap-2.5">
       {/* Contextual YouTube-VR style floating popover above the transport pill */}
       {popover === 'delay' && (
         <div className="pointer-events-auto watch3d-popover flex items-center gap-2.5 rounded-full px-4 py-2 text-xs text-white/85">
-          <span
-            className="font-mono text-[11px] text-white/70 tabular-nums"
-            title={`同步偏移: ${syncOffsetMs >= 0 ? '+' : ''}${syncOffsetMs}ms`}
-          >
+          <span className="font-mono text-[11px] text-white/70 tabular-nums">
             延迟 -{videoDelaySec.toFixed(0)}s
           </span>
           <button
@@ -232,7 +256,7 @@ export function ControlDock({ xr, xrPending, onToggleXR }: ControlDockProps) {
               max={demoTimeline.endSec}
               step={0.1}
               value={clamped}
-              onChange={(e) => requestDemoSeek(Number(e.target.value))}
+              onChange={(e) => onSeekDemo(Number(e.target.value))}
               aria-label="Demo 播放进度条"
               className="watch3d-range flex-1"
             />
@@ -242,7 +266,7 @@ export function ControlDock({ xr, xrPending, onToggleXR }: ControlDockProps) {
             {demoTimeline.isLive && (
               <button
                 type="button"
-                onClick={() => requestDemoSeek(Math.max(demoTimeline.startSec, demoTimeline.endSec - 4.5))}
+                onClick={() => onSeekDemo(Math.max(demoTimeline.startSec, demoTimeline.endSec - 4.5))}
                 className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] font-medium transition-colors cursor-pointer shrink-0 ${
                   atLiveEdge
                     ? 'bg-red-500/20 text-red-300'
@@ -265,6 +289,7 @@ export function ControlDock({ xr, xrPending, onToggleXR }: ControlDockProps) {
           type="button"
           onClick={togglePlaying}
           aria-label={isPlaying ? '暂停' : '播放'}
+          title={isPlaying ? '暂停 (Space)' : '播放 (Space)'}
           className="inline-flex max-md:-order-2 h-8 w-8 items-center justify-center rounded-full bg-white hover:bg-white/90 text-black transition-colors cursor-pointer shrink-0"
         >
           {isPlaying ? <Pause className="h-3.5 w-3.5 fill-current" /> : <Play className="h-3.5 w-3.5 fill-current ml-0.5" />}
@@ -296,13 +321,14 @@ export function ControlDock({ xr, xrPending, onToggleXR }: ControlDockProps) {
 
         {/* View Presets */}
         <div className="flex items-center gap-0.5 rounded-full bg-white/5 p-0.5 min-[360px]:max-md:[&>button]:px-2 max-[360px]:[&>button]:px-1">
-          {CAMERA_PRESETS.map(({ id, label }) => {
-            const active = cameraPresetNonce > 0 && cameraPreset === id;
+          {CAMERA_PRESETS.map(({ id, label, keyHint }) => {
+            const active = !directorEnabled && cameraPreset === id;
             return (
               <button
                 key={id}
                 type="button"
-                onClick={() => setCameraPreset(id)}
+                title={`${label}视角 (${keyHint})`}
+                onClick={() => onSelectPreset(id)}
                 className={`rounded-full px-3 py-1 text-[12px] transition-colors cursor-pointer ${
                   active ? 'bg-white/16 text-white font-medium' : 'text-white/55 hover:text-white'
                 }`}
@@ -347,6 +373,7 @@ export function ControlDock({ xr, xrPending, onToggleXR }: ControlDockProps) {
           type="button"
           onClick={() => togglePopover('delay')}
           aria-label="时移延迟与对齐"
+          aria-expanded={popover === 'delay'}
           className={`inline-flex max-md:-order-1 items-center gap-1.5 rounded-full px-2.5 py-1.5 font-mono text-[11px] tabular-nums transition-colors cursor-pointer ${
             popover === 'delay' ? 'bg-white/16 text-white' : 'text-white/65 hover:text-white hover:bg-white/8'
           }`}
@@ -360,7 +387,7 @@ export function ControlDock({ xr, xrPending, onToggleXR }: ControlDockProps) {
           type="button"
           onClick={() => togglePopover('display')}
           aria-label="沙盘显示选项"
-          title="标签 / 视线 / 屋顶剖切 / 画质"
+          title="标签 (L) / 视线 / 屋顶剖切 (C) / 画质"
           aria-expanded={popover === 'display'}
           className={`inline-flex h-8 w-8 items-center justify-center rounded-full transition-colors cursor-pointer ${
             popover === 'display' ? 'bg-white/16 text-white' : 'text-white/65 hover:text-white hover:bg-white/8'
@@ -374,6 +401,7 @@ export function ControlDock({ xr, xrPending, onToggleXR }: ControlDockProps) {
           type="button"
           onClick={() => togglePopover('volume')}
           aria-label="音量"
+          aria-expanded={popover === 'volume'}
           className={`inline-flex h-8 w-8 items-center justify-center rounded-full transition-colors cursor-pointer ${
             popover === 'volume' ? 'bg-white/16 text-white' : 'text-white/65 hover:text-white hover:bg-white/8'
           }`}
@@ -384,7 +412,7 @@ export function ControlDock({ xr, xrPending, onToggleXR }: ControlDockProps) {
         {/* Reset Camera */}
         <button
           type="button"
-          onClick={requestCameraReset}
+          onClick={onResetCamera}
           aria-label="重置视角"
           title="重置视角 (R)"
           className="inline-flex h-8 w-8 items-center justify-center rounded-full text-white/65 hover:text-white hover:bg-white/8 transition-colors cursor-pointer"

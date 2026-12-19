@@ -2,7 +2,6 @@ import type { CstvSession } from '../cstv/CstvSession';
 
 export class SyncEngine {
   delaySec = 0;
-  offsetMs = 0;
   locked = true;
   private position?: number;
   private demoStart?: number;
@@ -84,9 +83,8 @@ export class SyncEngine {
 
     const time = this.position + elapsed * rate;
     this.position = Math.max(first.matchTimeSec, Math.min(last.matchTimeSec, time));
-    const target = this.position + this.offsetMs / 1000;
-    session.advance(target);
-    return session.timeline.atTime(target);
+    session.advance(this.position);
+    return session.timeline.atTime(this.position);
   }
 
   seek(session: CstvSession, matchTimeSec: number, video?: HTMLVideoElement) {

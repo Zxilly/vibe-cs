@@ -174,7 +174,7 @@
         -173.00003051757812,
         230.9999542236328
       ],
-      "navMaskUrl": "/maps/de_ancient/nav_mask.png",
+      "navMaskUrl": "/maps/de_ancient/nav_mask.png?v=2",
       "playableBoundsMax": [
         1393.4998779296875,
         1769.398681640625,
@@ -367,7 +367,7 @@
         -189.99996948242188,
         156.00001525878906
       ],
-      "navMaskUrl": "/maps/de_anubis/nav_mask.png",
+      "navMaskUrl": "/maps/de_anubis/nav_mask.png?v=2",
       "playableBoundsMax": [
         1801.0096435546875,
         3166.999755859375,
@@ -556,7 +556,7 @@
         1585.9998779296875,
         1906.0
       ],
-      "navMaskUrl": "/maps/de_cache/nav_mask.png",
+      "navMaskUrl": "/maps/de_cache/nav_mask.png?v=2",
       "playableBoundsMax": [
         3304.5009765625,
         2313.5,
@@ -732,7 +732,7 @@
         -182.0,
         196.00001525878906
       ],
-      "navMaskUrl": "/maps/de_dust2/nav_mask.png",
+      "navMaskUrl": "/maps/de_dust2/nav_mask.png?v=2",
       "playableBoundsMax": [
         1785.5,
         3115.5,
@@ -925,7 +925,7 @@
         -68.00006103515625,
         303.99993896484375
       ],
-      "navMaskUrl": "/maps/de_inferno/nav_mask.png",
+      "navMaskUrl": "/maps/de_inferno/nav_mask.png?v=2",
       "playableBoundsMax": [
         2661.5,
         3511,
@@ -1101,7 +1101,7 @@
         -364.0,
         15.99998950958252
       ],
-      "navMaskUrl": "/maps/de_mirage/nav_mask.png",
+      "navMaskUrl": "/maps/de_mirage/nav_mask.png?v=2",
       "playableBoundsMax": [
         1452.5001220703125,
         887.0050048828125,
@@ -1295,7 +1295,7 @@
         -771.9999389648438,
         -16.00002670288086
       ],
-      "navMaskUrl": "/maps/de_nuke/nav_mask.png",
+      "navMaskUrl": "/maps/de_nuke/nav_mask.png?v=2",
       "playableBoundsMax": [
         3495.000244140625,
         931.9999389648438,

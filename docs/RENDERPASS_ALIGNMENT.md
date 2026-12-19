@@ -82,8 +82,11 @@ pnpm renderpass:compare -- `
 encoded-byte MAE, sRGB-linearized MAE, RMSE, edge error, exact-pixel coverage,
 changed-pixel bounds and SHA-256 values. Nested stream names are retained in
 the diff output, so `screen/00000` and `vibeDepth/00000` cannot overwrite one
-another. EXR input produces an explicit unsupported-format result when Pillow
-has no EXR decoder.
+another. When Pillow has no EXR decoder, the comparator still reads each
+OpenEXR `dataWindow`. Identical EXR bytes are reported as an exact encoded-byte
+match with both SHA-256 values. Different EXR bytes produce an explicit
+`unsupported-format` result with hashes and any parsed dimensions, so a pixel
+threshold is never inferred from an undecoded depth frame.
 
 ## Evidence boundary
 

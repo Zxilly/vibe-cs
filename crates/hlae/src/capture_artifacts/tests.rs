@@ -138,6 +138,46 @@ fn binds_hlae_multi_stream_take_and_keeps_screen_as_encoder_frames() {
 }
 
 #[test]
+fn accepts_openexr_depth_frames_in_the_named_depth_stream() {
+    let temporary = tempfile::tempdir().unwrap();
+    let managed = temporary.path().join("captures");
+    let take = managed.join("job-1").join("take0000");
+    fs::create_dir_all(take.join("screen")).unwrap();
+    fs::create_dir_all(take.join("vibeDepth")).unwrap();
+    write_tga(&take.join("screen/00000.tga"), 1, 1, &[1, 2, 3]);
+    let mut exr = vec![0x76, 0x2f, 0x31, 0x01, 0, 0, 0, 0];
+    exr.extend_from_slice(b"dataWindow\0box2i\0");
+    exr.extend_from_slice(&16_u32.to_le_bytes());
+    exr.extend_from_slice(&0_i32.to_le_bytes());
+    exr.extend_from_slice(&0_i32.to_le_bytes());
+    exr.extend_from_slice(&0_i32.to_le_bytes());
+    exr.extend_from_slice(&0_i32.to_le_bytes());
+    exr.push(0);
+    fs::write(take.join("vibeDepth/00000.exr"), exr).unwrap();
+
+    let inventory = inspect_hlae_take(
+        &managed,
+        &take,
+        HlaeTakeExpectation {
+            width: 1,
+            height: 1,
+            require_audio: false,
+            maximum_frames: 60,
+        },
+    )
+    .unwrap();
+
+    assert_eq!(inventory.frames.len(), 1);
+    assert_eq!(inventory.passes["vibeDepth"].frames.len(), 1);
+    assert_eq!(
+        inventory.passes["vibeDepth"].frames[0]
+            .extension()
+            .and_then(|extension| extension.to_str()),
+        Some("exr")
+    );
+}
+
+#[test]
 fn rejects_a_take_with_a_missing_frame_instead_of_encoding_partial_video() {
     let temporary = tempfile::tempdir().unwrap();
     let managed = temporary.path().join("captures");

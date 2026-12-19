@@ -43,6 +43,10 @@ takeNNNN/
   audio.wav
 ```
 
+The managed artifact validator accepts TGA world streams and OpenEXR depth
+frames. The depth stream is retained for diagnostics and is not sent to the
+screen encoder.
+
 The application validates every stream and keeps `screen` as the sequence sent
 to the MP4 encoder. `vibeWorld` and `vibeDepth` remain available in the take
 directory for pass-level diagnostics while the capture job is still staged.

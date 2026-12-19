@@ -29,6 +29,8 @@ pub const HLAE_TAKE_MAX_FRAMES: usize = 2_160_000;
 pub const HLAE_TAKE_MAX_ESTIMATED_BYTES: u64 = 512 * 1_024 * 1_024 * 1_024;
 const HLAE_TGA_HEADER_BYTES: usize = 18;
 const HLAE_TGA_MAX_DECODED_BYTES: usize = 256 * 1_024 * 1_024;
+const HLAE_EXR_MAGIC: [u8; 4] = [0x76, 0x2f, 0x31, 0x01];
+const HLAE_EXR_MAX_BYTES: u64 = 512 * 1_024 * 1_024;
 const HLAE_FRAME_COUNT_LOWER_TOLERANCE: usize = 2;
 const HLAE_FRAME_COUNT_UPPER_TOLERANCE: usize = 3;
 
@@ -77,7 +79,7 @@ pub enum HlaeCaptureArtifactError {
 /// # Errors
 ///
 /// Returns an error when the take escapes the managed root, contains anything
-/// other than contiguous TGA streams and optional `audio.wav`, or disagrees
+/// other than contiguous TGA/EXR streams and optional `audio.wav`, or disagrees
 /// with the expected dimensions and audio contract. HLAE writes each named
 /// stream below the take directory, so `screen`, `vibeWorld` and `vibeDepth`
 /// are inventories rather than unrelated take artifacts.
@@ -200,6 +202,7 @@ fn inspect_hlae_stream(
         return invalid(format!("invalid HLAE stream name: {name:?}"));
     }
     let mut indexed_frames = Vec::new();
+    let mut extension = None;
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
         let path = entry.path();
@@ -213,9 +216,22 @@ fn inspect_hlae_stream(
         let file_name = entry.file_name().into_string().map_err(|_| {
             HlaeCaptureArtifactError::Invalid(format!("{name} stream artifact names must be UTF-8"))
         })?;
-        let Some(stem) = file_name.strip_suffix(".tga") else {
+        let (stem, current_extension) = if let Some(stem) = file_name.strip_suffix(".tga") {
+            (stem, "tga")
+        } else if name == "vibeDepth" {
+            let Some(stem) = file_name.strip_suffix(".exr") else {
+                return invalid(format!("unexpected {name} stream artifact: {file_name}"));
+            };
+            (stem, "exr")
+        } else {
             return invalid(format!("unexpected {name} stream artifact: {file_name}"));
         };
+        if extension
+            .replace(current_extension)
+            .is_some_and(|previous| previous != current_extension)
+        {
+            return invalid(format!("mixed image formats in HLAE {name} stream"));
+        }
         let index = parse_frame_index(stem, &file_name)?;
         if indexed_frames.len() >= expectation.maximum_frames {
             return invalid(format!(
@@ -223,7 +239,11 @@ fn inspect_hlae_stream(
                 expectation.maximum_frames
             ));
         }
-        validate_tga_file(&path, expectation.width, expectation.height)?;
+        if current_extension == "tga" {
+            validate_tga_file(&path, expectation.width, expectation.height)?;
+        } else {
+            validate_exr_file(&path, expectation.width, expectation.height)?;
+        }
         indexed_frames.push((index, path));
     }
     let frames = validate_frame_sequence(indexed_frames, name)?;
@@ -236,6 +256,97 @@ fn inspect_hlae_stream(
         width: expectation.width,
         height: expectation.height,
     })
+}
+
+fn validate_exr_file(
+    path: &Path,
+    expected_width: u32,
+    expected_height: u32,
+) -> Result<(), HlaeCaptureArtifactError> {
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return invalid("HLAE EXR frame must be a regular non-link file");
+    }
+    if metadata.len() < u64::from(HLAE_EXR_MAGIC.len() as u32)
+        || metadata.len() > HLAE_EXR_MAX_BYTES
+    {
+        return invalid(format!(
+            "HLAE EXR frame has an invalid size: {}",
+            path.display()
+        ));
+    }
+    let file = fs::File::open(path)?;
+    let mut header = Vec::with_capacity(64 * 1024);
+    file.take(64 * 1024 + 1).read_to_end(&mut header)?;
+    if header.len() > 64 * 1024 || header.len() < 8 || header[..4] != HLAE_EXR_MAGIC {
+        return invalid(format!(
+            "HLAE EXR frame has an invalid magic: {}",
+            path.display()
+        ));
+    }
+    let mut offset = 8;
+    let mut data_window = None;
+    loop {
+        let name = read_exr_cstring(&header, &mut offset).ok_or_else(|| {
+            HlaeCaptureArtifactError::Invalid("HLAE EXR header is truncated".into())
+        })?;
+        if name.is_empty() {
+            break;
+        }
+        let kind = read_exr_cstring(&header, &mut offset).ok_or_else(|| {
+            HlaeCaptureArtifactError::Invalid("HLAE EXR header is truncated".into())
+        })?;
+        let size = read_exr_u32(&header, &mut offset).ok_or_else(|| {
+            HlaeCaptureArtifactError::Invalid("HLAE EXR header is truncated".into())
+        })? as usize;
+        let end = offset.checked_add(size).ok_or_else(|| {
+            HlaeCaptureArtifactError::Invalid("HLAE EXR attribute size overflow".into())
+        })?;
+        if end > header.len() {
+            return invalid("HLAE EXR attribute extends beyond the bounded header");
+        }
+        if name == "dataWindow" && kind == "box2i" && size == 16 {
+            let min_x = i32::from_le_bytes(header[offset..offset + 4].try_into().unwrap());
+            let min_y = i32::from_le_bytes(header[offset + 4..offset + 8].try_into().unwrap());
+            let max_x = i32::from_le_bytes(header[offset + 8..offset + 12].try_into().unwrap());
+            let max_y = i32::from_le_bytes(header[offset + 12..offset + 16].try_into().unwrap());
+            if max_x < min_x || max_y < min_y {
+                return invalid("HLAE EXR dataWindow is inverted");
+            }
+            data_window = Some((
+                u32::try_from(i64::from(max_x) - i64::from(min_x) + 1).map_err(|_| {
+                    HlaeCaptureArtifactError::Invalid("HLAE EXR dataWindow width is invalid".into())
+                })?,
+                u32::try_from(i64::from(max_y) - i64::from(min_y) + 1).map_err(|_| {
+                    HlaeCaptureArtifactError::Invalid(
+                        "HLAE EXR dataWindow height is invalid".into(),
+                    )
+                })?,
+            ));
+        }
+        offset = end;
+    }
+    if data_window != Some((expected_width, expected_height)) {
+        return invalid("HLAE EXR dataWindow disagrees with the capture dimensions");
+    }
+    Ok(())
+}
+
+fn read_exr_cstring<'a>(bytes: &'a [u8], offset: &mut usize) -> Option<&'a str> {
+    if *offset >= bytes.len() {
+        return None;
+    }
+    let start = *offset;
+    let end = bytes[start..].iter().position(|byte| *byte == 0)? + start;
+    *offset = end + 1;
+    std::str::from_utf8(&bytes[start..end]).ok()
+}
+
+fn read_exr_u32(bytes: &[u8], offset: &mut usize) -> Option<u32> {
+    let end = offset.checked_add(4)?;
+    let value = u32::from_le_bytes(bytes.get(*offset..end)?.try_into().ok()?);
+    *offset = end;
+    Some(value)
 }
 
 fn parse_frame_index(stem: &str, name: &str) -> Result<usize, HlaeCaptureArtifactError> {

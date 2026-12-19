@@ -9,8 +9,8 @@ const dist = process.argv[2]
   : path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../apps/web/dist');
 const JS_FILE = /\.[cm]?js$/u;
 const CHUNK_LIMIT_BYTES = 500_000;
-const ENTRY_FEATURES = /\/node_modules\/(?:react-markdown|remark-gfm|three|flexlayout-react)\//u;
-const EDITOR_FEATURES = /\/node_modules\/(?:react-markdown|remark-gfm|three)\/|\/ProjectAgentPanel\.tsx$/u;
+const ENTRY_FEATURES = /\/node_modules\/(?:react-markdown|remark-gfm|flexlayout-react)\//u;
+const EDITOR_FEATURES = /\/node_modules\/(?:react-markdown|remark-gfm)\/|\/ProjectAgentPanel\.tsx$/u;
 const EDITOR_SOURCE = '/src/pages/editing/editor/ProjectWorkspacePage.tsx';
 
 function checkBundle() {

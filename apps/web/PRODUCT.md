@@ -26,20 +26,13 @@ Turn source CS2 Demo evidence into inspectable match analysis and editable, reco
 - Existing surfaces include the Demo library, match analysis and replay, project editing, outputs and settings.
 - One canonical Editing Document and Project Head govern edits. One Project Timeline Module owns timeline presentation and gestures; shared design/timeline geometry remains authoritative.
 - Program Monitor presentation follows Timeline Transport, with stable clip-keyed media pools. A visual redesign must not replace these authorities.
-- One Rust Agent runtime, conversation projection, Edit Lease and HITL state govern Agent work.
+- One Rust Agent runtime, conversation projection, optimistic `base_revision` concurrency and HITL confirmation state govern Agent work.
 - Preserve all existing functional capabilities, keyboard equivalents, real source media, source Demo files and exported films.
 - The application is unreleased. Follow the repository's AGENTS.md constraints; do not introduce compatibility facades or parallel product implementations.
 
 ## Brand Commitments
 
-Vibe CS. The maintainer selected a unified, clear, light blue-gray professional desktop interface. Redesign in the existing Figma design system first, then implement the design in production code.
-
-## Evidence on Hand
-
-- Existing React design primitives and theme.css.
-- Figma file N05FPVtPTwWV3ONlE48Fwv: current-state frames and reusable components. Current-state captures have known font and native scrollbar fidelity differences; they are evidence, not proof of pixel equivalence.
-- docs/PRODUCT_DESIGN_AUDIT_2026-09-05.md and the associated actual-product screenshots.
-- A real revision-12 editing project and existing output; neither is disposable design sample data.
+Vibe CS. A unified, clear, light blue-gray professional desktop interface implemented over shared React design primitives and `theme.css`.
 
 ## Product Principles
 

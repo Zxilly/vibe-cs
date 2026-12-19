@@ -7,18 +7,17 @@ plan, montage, editor, or conversion pipeline.
 
 ## Editing contract
 
-- Human controls and Agent tools both commit `ProjectPatch` values and produce
-  linear, undoable Change Groups.
+- Human controls and Agent tools both commit `ProjectPatch` values protected by
+  optimistic `base_revision` concurrency and produce linear, undoable Change
+  Groups. Human editing controls stay interactive while the Agent thinks; stale
+  concurrent writes fail cleanly at commit time.
 - Human controls expose small timeline actions. The Agent additionally has the
   high-level `replace_story_timeline` operation, which stages and validates a
   complete Story Track before one atomic commit.
-- An Agent turn acquires the exclusive Project Edit Lease. While it is held,
-  the human may inspect and switch lenses, but every human editing control is
-  read-only. The user can stop the Agent turn.
 - The Agent may directly apply reversible edits. Each completed tool call and
   Change Group is shown in the panel; no separate proposal document exists.
-- The Agent panel is one chronological conversation stream. Human messages,
-  Agent text, live and completed tool calls, Edit Lease state, inline HITL
+- The Agent panel and Global Agent Drawer present one chronological conversation
+  stream. Human messages, Agent text, live and completed tool calls, inline HITL
   requests, and final delivery actions stay in that stream rather than opening
   separate workflow or review pages.
 - Every tool invocation receives one request-scoped stable ID before execution.
@@ -43,45 +42,40 @@ plan, montage, editor, or conversion pipeline.
 
 ## Current Agent tools
 
-- `read_workspace`: reads live Project context with progressive disclosure.
-  Its default `summary` response carries the exact revision, workspace lens,
-  selection, track/clip inventory, markers and bounded material counts. A
-  marker-only edit uses the exact Current Turn Checkpoint marker list or
-  `summary`; when `markersTruncated=false`, its marker list is exact and no
-  track read is allowed. Placement, track, clip, effect,
-  and setting edits use `detail=timeline` with the narrowest known `trackIds`
-  or `clipIds`; omitting selectors is reserved for a deliberate whole-Project
-  operation. A second read in the same Agent turn sees the Head produced by an
-  earlier edit tool rather than the request-start checkpoint.
-- `read_demo_evidence`: queries authoritative persisted Demo analysis referenced
-  by the Project. Player work supplies `playerName` or `playerId` and may narrow
-  `demoIds` and event `kinds`; the host filters raw per-Demo highlights before a
-  1–128 result cap. Multi-Demo prompt context contains only an inventory, never
-  a pre-truncated evidence dump.
-- `read_cinematic_context`: reads producer-bound selected-round spatial evidence,
-  round bounds, and camera feasibility for explicit highlight IDs.
-- `read_project_delivery`: reads the authoritative Delivery Gate and latest
-  Project export. A completed export includes its source Project revision,
-  managed-file availability, size, probed duration, resolution, frame rate,
-  and codecs. `matchesCurrentRevision` prevents an older MP4 from being
-  presented as the current Head's delivery.
-- `apply_project_patch`: applies one small revision-bound Project edit.
-- `replace_story_timeline`: performs one Agent-only whole-story replan. It
-  canonicalizes series-scoped highlight IDs before persistence and rejects a
-  non-POV camera unless the effective in-round capture range contains at least
-  four target-player samples from the same replay contract used by recording.
-  Every canonical Timeline Clip keeps its semantic camera intent and map-space
-  rationale in metadata, while its Capture Intent keeps one of the seven
-  executable HLAE camera styles plus optional per-shot HUD, radar, flash, voice
-  and POV field-of-view treatment.
-  Intent/style pairs are closed and validated at the Agent tool boundary.
-  Compatible recorded Takes are consumed once by Capture Intent fingerprint;
-  their clip identity and editor-only properties survive reordering, and any
-  real-media duration shrink ripples through the replanned Story.
-- `request_project_recording`: creates a human-confirmation request; it never
-  launches CS2.
-- `request_project_export`: creates a human-confirmation request; it never
-  launches FFmpeg.
+Vibe CS exposes **10 orthogonal tools** with full app parity across Demo library,
+Match Analysis, Players/Reviews, Projects, Media/Audio, Editing Documents, live
+UI navigation, and External Execution confirmations:
+
+1. `read_workspace`: reads live Project context, delivery readiness (`read_project_delivery`),
+   editing references, markers, or targeted timeline slices with progressive disclosure.
+   Its default `summary` response carries the exact revision, workspace lens,
+   selection, track/clip inventory, markers and bounded material counts. A second
+   read in the same Agent turn sees the Head produced by an earlier edit tool.
+2. `manage_demos`: lists, searches, scans, imports, analyzes, tags, or inspects
+   Demo records and analysis runs in the local library.
+3. `read_demo_evidence`: queries authoritative persisted Demo analysis, highlights,
+   round events, spatial/cinematic context, and camera feasibility.
+4. `manage_players_and_reviews`: queries player directory/profiles/comparisons,
+   manages review tags/metadata, and reads or updates canonical evidence annotations.
+5. `manage_projects`: lists, creates, duplicates, or inspects Projects, Change
+   Groups, and outputs.
+6. `manage_media`: lists, imports, relinks, extracts audio, analyzes BGM beats,
+   or computes advisory clip beat-alignment for project media assets.
+7. `replace_story_timeline`: performs one Agent-only whole-story replan. It
+   canonicalizes series-scoped highlight IDs before persistence and validates
+   camera feasibility against the same replay/geometry contract used by recording.
+   Compatible recorded Takes are consumed once by Capture Intent fingerprint;
+   their clip identity and editor-only properties survive reordering, and any
+   real-media duration shrink ripples through the replanned Story.
+8. `edit_project`: applies revision-bound `ProjectPatch` operations (tracks, clips,
+   markers, settings, effects, keyframes) or reverts a specific Change Group.
+9. `control_workspace_ui`: navigates routes, switches Editing Lenses, seeks the
+   Timeline Transport, or focuses clips/views in the active workspace without
+   mutating Project Head.
+10. `request_confirmation`: creates an inline HITL confirmation request for
+    External Execution (CS2/HLAE recording, final MP4 export, isolated CS2 demo
+    playback, cosmetic demo rewrite, or destructive deletion); it never launches
+    external processes or destructive operations directly.
 
 The Rig multi-turn tool loop has no fixed turn or wall-clock ceiling. Explicit
 cancellation and a 90-second no-progress watchdog bound liveness. Text,
@@ -109,11 +103,9 @@ into the webview or tool output.
 - The host logs `model_history_messages`, `model_history_bytes` and the larger
   in-process `host_context_bytes` separately so input-token changes can be
   evaluated instead of inferred.
-- Vibe CS keeps one single-agent Rig loop. Eight distinct tools do not justify
-  a generic Tool Search dispatcher: it would discard provider-side schemas and
-  create a second validation surface. Tool Search becomes eligible only when
-  trajectory evals show tool-selection failures or the catalog grows beyond a
-  small, clearly distinct set.
+- Vibe CS keeps one single-agent Rig loop with 10 distinct orthogonal tools,
+  avoiding a generic Tool Search dispatcher that would discard provider-side
+  schemas and create a second validation surface.
 
 This follows the smallest-high-signal-context rule and just-in-time retrieval
 described in Anthropic's [context engineering guidance](https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents),
@@ -164,36 +156,11 @@ test the real Tauri page. A valid UI gate includes:
 
 1. page load and route identity;
 2. browser console and page errors;
-3. Project revision and Edit Lease behavior;
+3. Project revision and optimistic `base_revision` conflict behavior;
 4. Agent tool progress and direct timeline updates;
 5. explicit recording/export confirmation;
 6. final cleanup: close the desktop and verify the desktop, worker, CS2/HLAE,
    FFmpeg, and CDP listener are no longer running.
 
 Browser mock mode is useful for layout work but is not evidence for Tauri IPC,
-Edit Lease enforcement, recording, export, or an end-to-end Demo-to-MP4 result.
-
-## Agent eval harness
-
-Run the focused real-model eval against an already running debug Tauri window:
-
-```powershell
-pnpm agent:eval -- --cdp 9341 --project <project-uuid> --out target/agent-eval.json
-```
-
-Pass `--case workspace-summary` (repeatable) to run only selected cases while
-iterating on one measured regression.
-
-The runner uses `agent-browser` through the existing CDP surface and sends each
-case through the visible Agent input. It then grades the durable Agent Session,
-canonical Project, Change Group, Delivery Gate, and Output list. The four cases
-cover summary reads, clip-scoped disclosure, a marker-only Project Patch, and
-export HITL. The marker Change Group is immediately reverted when no concurrent
-revision intervened; export is always rejected. If a person edits concurrently,
-the runner fails closed instead of applying cleanup over the newer revision.
-
-The JSON report includes case pass/fail, wall time, tool trajectory, and provider
-token metadata. It is a local evaluation artifact and is not a second Agent
-runtime or a synthetic Project host. Add representative cases only when they
-can be graded from authoritative product outcomes. This follows the task/input/
-analysis loop described by the [OpenAI eval guide](https://developers.openai.com/api/docs/guides/evals).
+recording, export, or an end-to-end Demo-to-MP4 result.

@@ -1,27 +1,24 @@
 # Current product surface
 
-This document describes executable behavior that is wired through the desktop or web client,
-the loopback API, a concrete runtime adapter, and persistent storage where applicable. A control
-is not presented as successful when the local evidence or dependency needed to execute it is
-missing.
+This document describes executable behavior that is wired through the Tauri desktop host and React
+client, concrete runtime adapters, and persistent SQLite storage where applicable. A control is not
+presented as successful when the local evidence or dependency needed to execute it is missing.
 
 ## Demo library and local playback
 
-- Import individual `.dem` files or bounded ZIP bundles from the browser or desktop file picker.
-  Imports validate Source 2 magic, regular-file type, size, path safety and SHA-256 before an
-  atomic database batch is committed. Duplicate bytes are not stored twice.
+- Import individual `.dem` files or bounded ZIP bundles from native file selection or native
+  file-drop paths. Imports validate Source 2 magic, regular-file type, size, path safety and
+  SHA-256 before an atomic database batch is committed. Duplicate bytes are not stored twice.
 - Add watched directories. A resident `notify` watcher debounces file events, reconciles changes
   periodically, survives a temporarily missing root, rejects symbolic-link roots and exposes
   status plus an explicit rescan action.
 - Search, filter, sort, annotate, rename, remove and page library records. Missing watched files
   have an explicit state and can return to the library when the same path becomes available.
-- Run a non-launching playback preflight that revalidates the complete demo hash, bounded tick,
-  spectator identity and timescale, then reports the discovered game executable and fresh GSI
-  evidence. A launch repeats the content check and uses a structured argument vector without a
-  shell. Playback and recording acquire one atomic local-runtime session. A launch token remains
-  exclusive through validation and playback, and is released only after an explicit, verified
-  stop (or host restart), never by guessing that a long or paused demo has ended. An explicit stop
-  requires confirmation because it closes the exact game process started for that managed playback.
+- Launch isolated local Demo playback through HLAE with `-insecure -afxDisableSteamStorage` and a
+  dedicated `USRLOCALCSGO` copy so CS2 never mutates global Steam configuration. A launch revalidates
+  the demo hash, bounded tick, spectator identity and timescale and uses a structured argument vector
+  without a shell. Playback and recording share one atomic local-runtime session lock, and an explicit
+  stop closes the exact game process started for that managed playback.
 - Synchronize recent matches through configured Steam credentials, persist bounded match and
   download-job records, stream a cancellable replay download, decompress it with byte limits,
   validate the resulting demo and import it through the same content-identity rules.
@@ -68,36 +65,28 @@ missing.
   through fixed HTTPS endpoints; avatar bytes are MIME-checked and served from a bounded local
   cache rather than exposing a remote image origin to the browser.
 
-## Agent video generation
+## Agent collaboration
 
-- Keep the Agent on structured Vibe CS objects only. Video, edit, and beat alignment each publish a
-  distinct workflow-positioned confirmation linked to the matching proposal from that turn.
-- Render confirmations as conversation cards. Users can inspect risks, preview and execute edits, or
-  reject and return that decision to the Agent. Successful edit results are sent back with project,
-  revision and inserted-clip identities.
-- Offer an explicit Auto switch in the Agent composer. Auto is off by default. When Auto is on,
-  highlight-edit and beat-alignment confirmations run the same signed preview/apply transaction
-  without pausing and return the structured execution result directly to the tool loop.
-- Ask the in-process Rust Agent for a complete highlight video from an analyzed Demo. The Agent
-  selects only persisted evidence and returns a typed `video_render` proposal containing concrete
-  recording requests and an MP4 output contract.
-- Preview revalidates the Demo, highlight IDs, players, ticks and managed HLAE readiness locally.
-  Explicit confirmation starts the durable recording job; the Agent surface follows launch, seek,
-  capture, stabilization and encode stages and links the published output.
-- HLAE is an internal offline capture dependency. It is never presented as the final Agent artifact,
-  and the model cannot provide raw console commands, arbitrary paths, or process arguments.
+- Operate through one in-process Rust Rig Agent loop and 10 orthogonal tools with full app parity
+  across Demo library, Match Analysis, Players/Reviews, Projects, Media/Audio, Editing Documents,
+  live UI navigation, and External Execution confirmations.
+- Apply reversible Project edits directly to the canonical `EditingDocument` as undoable Change
+  Groups protected by optimistic `base_revision` checks, without locking human UI controls.
+- Keep External Execution (CS2/HLAE recording, final MP4 export, isolated CS2 demo playback,
+  cosmetic demo rewrite, or destructive deletion) gated behind inline `request_confirmation` HITL
+  cards in the conversation stream.
+- Keep HLAE as an internal offline capture dependency: the model cannot supply raw console
+  commands, arbitrary paths, or process arguments.
 
 ## Recording
 
-- Build deterministic recording plans with validated demos, tick ranges, per-demo tick rates,
-  pre/post-roll, playback speed, stable player identities and bounded output names. Any queue edit
-  invalidates the previously validated plan.
-- Preview an evidence-backed director plan before capture. Camera switches are coalesced into
-  bounded segments and victim perspectives are offered only when the analysis identifies the
-  corresponding stable player.
-- Preflight the verified CS2 executable, managed HLAE archive, exact demo content, observer
+- Start Project recording directly from canonical Planned Timeline Clips (`POST /api/projects/{id}/record`)
+  using validated demos, tick ranges, per-demo tick rates, pre/post-roll, playback speed, stable
+  player identities and bounded output names.
+- Preflight the verified CS2 executable, bundled HLAE runtime, exact demo content, observer
   evidence, Media Foundation H.264/AAC candidates and managed output directory before capture.
-- Execute a persisted, cancellable queue through the managed HLAE backend. Each segment is bound to
+- Execute a persisted, cancellable recording job through the managed HLAE backend with
+  `-insecure -afxDisableSteamStorage` and an isolated `USRLOCALCSGO` copy. Each segment is bound to
   a stable player identity and spectator slot; the authenticated bridge continuously verifies the
   observer mode and identity instead of treating a console command as proof.
 - Consecutive POV Takes that share one Demo, target player/spectator slot and presentation reuse one
@@ -123,42 +112,28 @@ missing.
   enabled only after a real Sink Writer session succeeds and the result is read back; publication is
   atomic and records duration, request and tick metadata.
 
-## Montage and timeline editing
+## Unified timeline editing and export
 
-- Analyze a managed BGM through in-process libav decoding and bounded local spectral analysis.
-  The result exposes a global BPM estimate and confidence, beat grid, onsets, energy curve,
-  heuristic sections and explicit limitations. A deterministic beat-alignment action returns an
-  explainable advisory clip-timing draft; it never mutates an editor project by itself.
-- Search recorded clips, assemble and reorder a montage, trim every source, retain original audio,
-  render cut/fade/slide transitions, mix looped background music, and render configurable intro
-  and per-clip name cards.
-- Apply typed montage themes, player-avatar name cards and an optional outro. Uploaded packaging
-  media remains managed, bounded and explicitly selected by the user.
-- Select resolution, frame rate and encoder policy, submit a persistent export, observe machine
-  progress reported by the in-process scheduler, cancel cooperatively and retry the complete render with `libopenh264`
-  when an auto-selected QSV/NVENC/AMF encoder fails.
-- Create multi-track editor projects with video, audio, image, text and overlay tracks. Rendering
-  supports source trim, transform, opacity, volume, colour adjustment, fades, bounded export ranges,
-  keyframed supported properties and validated speed segments. Audio carried by sequential video or
-  audio clips is positioned with sample-exact silence before mixing; clip audio therefore follows
-  Timeline placement instead of overlapping at zero and padding the remainder of the export silent.
-- Create projects from typed templates, duplicate projects or clips with fresh identities, record
-  bounded microphone narration, import validated custom fonts, or atomically detach a source audio
-  stream into a linked, time-aligned audio clip while muting the source video. Repeated detach is an
-  explicit idempotent conflict. Clips can align against evidence-backed kill ticks. Additional
-  transitions are exposed only when the FFmpeg render graph implements the corresponding composition.
-- Edit with undo/redo, effective snapping, markers, ripple operations, source slip, multi-selection,
-  grouping and linked movement. Locked related tracks prevent an operation instead of partially
-  applying it. An explicit, bounded project tail can extend beyond the last clip; shortening it
-  removes out-of-range markers in the same undoable edit and duration-only changes are persisted.
-- Store typed, revision-safe presets and apply one to a clip atomically. Project saves use optimistic
-  revisions, a bounded snapshot history and explicit conflict recovery; autosave is debounced and
-  guarded against stale project/session completions.
-- Relink a source through a canonical desktop path or a validated browser upload. Generate real
-  H.264 proxies with persisted generating/ready/failed states, bounded range streaming, retry and
-  ownership-aware cleanup.
-- Export and import portable project packages with a manifest, fresh IDs, SHA-256 for every asset,
-  entry/size/path limits, staging validation and atomic no-overwrite publication.
+- Edit every Project over one revisioned multitrack `EditingDocument` and one `ProjectTimeline`
+  module. Quick and Pro lenses control visibility over the same document without creating separate
+  project kinds or copies.
+- Preview 3D match replays and unrecorded Demo clips natively through the in-process Rust wgpu
+  renderer (`crates/renderer`), with automatic Take recording on export when requested.
+- Analyze managed BGM through in-process libav decoding and bounded RustFFT spectral analysis
+  (BPM, beat grid, onsets, energy curve, sections) and compute explainable advisory clip timing.
+- Author multi-track video, audio, image, text and nested-sequence tracks with source trim,
+  transform, opacity, volume, color adjustment, blur, grayscale, fades, bounded export ranges,
+  keyframed supported properties (including cubic camera curves) and validated speed segments.
+  Audio carried by sequential video or audio clips is positioned with sample-exact silence before
+  mixing so clip audio follows Timeline placement.
+- Select resolution, frame rate, quality and encoder policy, submit a persistent export, observe
+  machine progress, cancel cooperatively and fall back cleanly to `libopenh264` when an
+  auto-selected QSV/NVENC/AMF encoder fails.
+- Edit with Change Group undo/redo, snapping, markers, Story ripple operations, source slip,
+  rolling/slide/rate-stretch trim tools, multi-selection, linked movement, and dockable FlexLayout
+  workspaces.
+- Relink media assets, generate H.264 proxies with persisted states, detach source audio into
+  linked clips, and export/import portable `.vcep` project packages with SHA-256 verification.
 
 ## Outputs, integrations and settings
 
@@ -166,31 +141,22 @@ missing.
   managed files, reveal a path through the desktop shell, remove records independently of external
   files, delete managed files with rollback staging, perform bounded batch deletion and clean stale
   records or staged trash.
-- Inspect detected CS2 and application-managed movie-engine readiness; configure language,
-  appearance, recording defaults, Steam and an
-  OpenAI-compatible provider. Blank secret placeholders retain an existing saved secret and all
-  configuration responses redact secret values.
-- Prepare an immutable HLAE release from its fixed official URL after explicit user action; verify
-  the archive and every extracted artifact before discovery or launch. Users install only CS2; no
-  capture host, scene, password, FFmpeg path or encoder selector is part of the workflow.
-- Receive authenticated CS2 GSI events only on the loopback API, reject stale timestamps, and keep
-  durable recovery information for every managed configuration change.
-- Inspect dependency and storage readiness, clear replay/avatar/proxy caches through ownership-aware
-  operations, and expose recovery state without returning credentials.
-- Switch the main navigation, guide, primary workflow headings/actions/empty states, editor toolbar,
-  montage packaging controls and core settings between typed Simplified Chinese and English
-  resources. Locale and theme drafts become active only after the local configuration save succeeds.
-- Manually check an administrator-configured public HTTPS update manifest with redirects disabled,
-  pinned public DNS results, strict time/size limits and semantic-version validation. A validated
-  download page may be opened by the user; update payloads are never downloaded or executed.
+- Inspect detected CS2 and bundled HLAE movie-engine readiness; configure language, appearance,
+  recording defaults, Steam and an OpenAI-compatible provider. Blank secret placeholders retain an
+  existing saved secret and all configuration responses redact secret values.
+- Inspect dependency and storage readiness, clear replay/avatar/proxy/map-geometry caches through
+  ownership-aware operations, and expose recovery state without returning credentials.
+- Switch the main navigation, guide, primary workflow headings/actions/empty states, editor toolbar
+  and core settings between typed Simplified Chinese and English Lingui catalogs. Locale and theme
+  drafts become active only after the local configuration save succeeds.
 - Write daily local logs with a fourteen-file retention window, open service-owned data/log/recording/export directories through the
   desktop shell, and export a redacted diagnostic JSON snapshot. Browser mode reports its boundary
   instead of pretending it opened a local directory.
 
 ## Deliberate boundaries
 
-- The service and desktop host are local-first and loopback-only. There is no cloud account,
-  collaborative project service or public network API.
+- The desktop host is local-first with no cloud account, collaborative project service, or public
+  network API.
 - Demo bytes that are corrupt or from an unsupported format are rejected. A narrowly defined
   recovery action may create a separate copy by removing only an incomplete terminal message
   after a complete file-info message has been verified; it never changes the source or invents

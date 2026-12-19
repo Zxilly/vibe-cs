@@ -10,18 +10,21 @@ The application core is implemented as a Rust workspace. The user interface is T
 apps/
   demo-worker/  isolated demo-analysis worker
   desktop/      Tauri 2 desktop host
+  watch3d/      standalone WebGL/WebXR 3D watch client
   web/          TypeScript + React application
 crates/
+  agent/        in-process Rig Agent loop, streaming and 10 orthogonal tools
   application/  in-process use cases, validation and desktop command dispatch
   cosmetics/    bounded cosmetic inspection and demo rewrite library
   demo/         demo discovery, indexing, parsing and analysis
   domain/       shared models and errors
+  hlae/         typed movie plans, verified HLAE runtime and launch contracts
   integrations/ Steam, game and LLM adapters
   media/        FFmpeg probing, composition and export planning
-  platform-windows/ safe Windows process, input and recovery primitives
-  recording/    verified CS2 playback and capture-backend-neutral orchestration
-  runtime/      concrete ports and long-running job orchestration
-  source-assets/ bounded VPK, radar and localized cosmetic-catalog access
+  platform-windows/ safe Windows process, input and Media Foundation primitives
+  renderer/     native wgpu 3D preview and replay renderer
+  runtime/      concrete ports, HLAE recording and long-running job orchestration
+  source-assets/ bounded VPK, radar, geometry and localized cosmetic-catalog access
   storage/      SQLite persistence, explicit transactions and recovery
 ```
 
@@ -57,12 +60,12 @@ The desktop build downloads and verifies the FFmpeg 8.1.3 LGPL shared SDK, then 
 `ffmpeg-next` and `ez-ffmpeg`. Probing, waveform decoding, filters, encoding and muxing run inside
 the Rust process without an FFmpeg executable.
 
-Recording uses an application-managed, integrity-pinned portable HLAE release to capture
-Source 2 frames and game audio, followed by Windows Media Foundation H.264/AAC encoding. HLAE
-preparation is an explicit action that downloads the unmodified archive from the reviewed
-AdvancedFX GitHub release; the project does not redistribute the binary. CS2 is located from
-Steam app 730 manifests across Steam library folders. Local CS2 assets supply map-overview
-metadata when available. OBS is not required.
+Recording uses a verified, integrity-pinned portable HLAE release bundled under `runtimes/hlae/`
+(prepared by `pnpm hlae:bootstrap` during desktop builds) to capture Source 2 frames and game audio
+in an isolated `-insecure -afxDisableSteamStorage` CS2 session with a dedicated `USRLOCALCSGO` copy,
+followed by Windows Media Foundation H.264/AAC encoding. CS2 is located from Steam app 730 manifests
+across Steam library folders. Local CS2 assets supply map-overview metadata and 3D scene resources
+when available.
 
 The recording pipeline checks its dependencies and validates captured frames and audio before
 publishing an MP4. Registered encoders and component tests do not establish that a complete
@@ -71,9 +74,7 @@ CS2/HLAE recording will succeed; verify that path with the installed game and ma
 The React client calls Tauri commands through IPC. Demo import uses native file selection or
 native file-drop paths, so match-sized files are read by Rust without crossing WebView memory.
 Replay payloads use raw IPC bytes, media uploads use bounded raw-byte commands, and video/audio/image resources are served by the private
-`vibe-cs-media` protocol with range support. No product API origin or CORS policy exists. The only
-loopback listener is the narrow, token-authenticated CS2 GSI receiver required by the game itself;
-it exposes no UI or product commands.
+`vibe-cs-media` protocol with range support. No product HTTP API origin or CORS policy exists.
 
 The sidecar script builds the isolated analysis worker, publishes it under Tauri's target-triple
 name, and records its SHA-256 digest. Desktop builds bundle that exact worker; the runtime locks
@@ -85,10 +86,6 @@ is present. Release builds fail instead of silently dropping the worker isolatio
 analysis performs a second selected-tick pass for exact per-round rosters. Replay positions are
 extracted on demand from the verified Demo and cached, with separate whole-match and round
 requests. Positioned events also supply sparse replay and heatmap data.
-
-Update checks are opt-in and manual. Configure a public HTTPS manifest URL in Settings. The Rust
-integration rejects redirects and non-public endpoints, bounds connection time and response size, and
-only returns a validated download page; it never downloads or executes an update.
 
 ## Quality gates
 

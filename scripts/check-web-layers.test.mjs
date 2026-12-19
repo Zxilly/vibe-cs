@@ -30,23 +30,21 @@ function fixture(files) {
   return root;
 }
 
-/** A minimal `design/tokens.data.ts` — same shape the real one has (§3.5). */
-const TOKENS_DATA = `export type PanelWidthToken = '--w-nav' | '--w-inspector';
-
-export const PANEL_WIDTH_PX: Record<PanelWidthToken, number> = {
-  '--w-nav': 216,
-  '--w-nav-collapsed': 56,
-  '--w-agent-rail': 46,
-  '--w-subnav': 190,
-  '--w-panel': 340,
-  '--w-inspector': 380,
-  '--w-inspector-wide': 440,
-  '--w-split': 520,
-};
+/** A minimal `design/theme.css` exposing the §3.5 `--w-*` panel width tokens. */
+const THEME_CSS = `:root {
+  --w-nav: 216px;
+  --w-nav-collapsed: 56px;
+  --w-agent-rail: 46px;
+  --w-subnav: 190px;
+  --w-panel: 340px;
+  --w-inspector: 380px;
+  --w-inspector-wide: 440px;
+  --w-split: 520px;
+}
 `;
 
 function run(files) {
-  return checkWebLayers({ root: fixture({ 'design/tokens.data.ts': TOKENS_DATA, ...files }) });
+  return checkWebLayers({ root: fixture({ 'design/theme.css': THEME_CSS, ...files }) });
 }
 
 /** Asserts exactly one failure, and that it names the file, line and reason. */
@@ -153,7 +151,7 @@ describe('rule 4 — no bare hex', () => {
     assert.match(result.failures[1], /HomePage\.tsx:2: bare hex colour #c9a55a/u);
   });
 
-  it('leaves design/** and data/** alone — tokens.data.ts is where hexes live', () => {
+  it('leaves design/** and data/** alone — theme.css is where hexes live', () => {
     const result = run({
       'design/theme.css': ':root { --color-ok: #4d7a5a; }\n',
       'data/keys.ts': 'export const seed = "#4d7a5a";\n',
@@ -222,7 +220,7 @@ describe('rule 5 — arbitrary values carry no font size or colour', () => {
 
   it('reports that it cannot check widths when the token table is missing', () => {
     const result = checkWebLayers({ root: fixture({ 'pages/home/HomePage.tsx': 'const c = "w-[380px]";\n' }) });
-    assert.match(onlyFailure(result), /cannot be checked — design\/tokens\.data\.ts has no PANEL_WIDTH_PX table/u);
+    assert.match(onlyFailure(result), /cannot be checked — design\/theme\.css has no --w-\* panel width tokens/u);
   });
 });
 
@@ -259,7 +257,7 @@ describe('empty and missing trees', () => {
   });
 
   it('passes when every layer directory is still empty', () => {
-    const root = fixture({ 'design/tokens.data.ts': TOKENS_DATA });
+    const root = fixture({ 'design/theme.css': THEME_CSS });
     for (const layer of ['domain', 'pages', 'app', 'data']) fs.mkdirSync(path.join(root, layer));
     assert.deepEqual(checkWebLayers({ root }).failures, []);
   });
@@ -397,7 +395,7 @@ describe('the real apps/web/src tree', () => {
 
   it('has a parseable panel width table', () => {
     const widths = readPanelWidths(root);
-    assert.ok(widths, 'design/tokens.data.ts must expose PANEL_WIDTH_PX');
+    assert.ok(widths, 'design/theme.css must expose --w-* panel width tokens');
     assert.equal(widths.get(380), '--w-inspector');
   });
 

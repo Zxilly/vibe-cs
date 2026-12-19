@@ -86,17 +86,6 @@ results; the wire format remains VMAP v3. This is static collision-based
 previsualization: it does not reconstruct material alpha, individual grate
 holes, moving doors, breakable-state changes or rendered smoke opacity.
 
-For a reproducible local export and persisted round-trip check:
-
-```powershell
-cargo run --release --locked -p vibe-cs-source-assets --example geometry_export -- PATH_TO_MAP.vpk artifacts/simple-3d/map.vmap
-```
-
-The example prints counts, file size and the VPK-read-to-write time. It then
-reads the file back and compares all quantized vertices, indices and shape
-counts. Timing is measured with no Vibe CS geometry-cache lookup; operating
-system file caches can still be warm.
-
 ## VMSC draw sections
 
 Each batch manifest has a `sections` array. An empty array leaves the batch as
@@ -156,48 +145,25 @@ are retired only after a replacement is complete. Directory capabilities prevent
 reads, writes and cleanup from following cache junctions into unrelated files.
 Damaged content is checked and regenerated on load.
 
-These are internal application-dispatcher routes, carried through Tauri IPC:
+These are the internal application-dispatcher routes carried through Tauri IPC for cache inspection and cleanup (map scenes, light probes, utility sprites, and player assets are consumed in-process by the native Rust wgpu renderer in `crates/renderer`):
 
 - `GET /api/source-assets/map-geometry`: generated cache file count and total
   bytes, independent of the current CS2 installation.
-- `GET /api/source-assets/map-scene/<map>`: a verified `VMSC` scene of at most
-  384 MiB, generated when missing or stale; the first generation can take tens of
-  seconds. MIME is `application/vnd.vibe-cs.map-scene`; `no-store` prevents a
-  browser HTTP cache from hiding package updates. A map whose installed content
-  cannot give a scene, or whose scene would exceed the limit, answers 503.
-- `GET /api/source-assets/map-light-probes/<map>` returns the installed map’s `VLPV` artifact, limited to 128 MiB, with MIME `application/vnd.vibe-cs.map-light-probes`. The map packages and the extraction revision identify its cache entry. Clearing the map cache removes both geometry and probe files.
-
 - `DELETE /api/source-assets/map-geometry`: clear generated disk files and the
   resident camera BVH. Returns 204 when complete. The next consumer regenerates
   what it needs.
-- `GET /api/source-assets/utility-sprites` returns the installed main fire, Molotov center and
-  both grenade outline animation atlases, the HE flare texture and the two fire
-  particle snapshots, the CT gas flame sequences, and the sampled RG channels of the 128³ smoke noise.
-  VSPR v6 also stores the red channel of the engine’s 256² screen-space blue noise in `smokeDither`.
-  Its utility manifest includes the cropped BC3 `ctIgnitionBurst` sheet and single-level `heLens` texture.
-  `heFireballSmoke`, `heFireballHeat`, and `heFireballFlame` retain their normalized frame rectangles.
-  The extractor decodes the installed BC7 smoke and BC1 heat and flame to bounded RGBA8 levels.
-  The container cap is 24 MiB.
-  Opening only the CS2 content folder leaves this field null. The response is limited to 16 MiB.
-  `fireEdge` and `fireFiller` have a particle count and offsets to packed
-  float32 arrays for positions, normals and radii in Source coordinates.
-  The filler also carries per-particle opacity and authored scratch values.
-  Both snapshots preserve their original particle order. The response uses
-  `application/octet-stream`, `no-store` and `nosniff`. Its cache key includes
-  the sprite format revision and the fingerprints of the game and available engine packages. Updating the package
-  or clearing the generated cache regenerates the textures on the next request.
 
 Settings expose only usage and one cleanup action. Cache inspection does not
 extract maps and does not wait for a generation in progress. VMAP and scene
 generation hold separate locks, so a scene build does not delay camera queries.
 Cleanup takes both, including when a requesting view closes during extraction;
 workers cannot publish old data after cleanup. Only generated `.vmap`,
-`.vmsc`, `.vpkt`, `.vskm` and `.vspr` files are removed, with directory junctions skipped
+`.vmsc`, `.vlpv`, `.vpkt`, `.vskm` and `.vspr` files are removed, with directory junctions skipped
 and file identities verified.
 
 ## Player assets
 
-The 3D preview's players come from the same cache root, in
+The native 3D preview's players come from the same cache root, in
 `app-data/map-geometry/player-assets/`: one player kit `<key>.vpkt` (skeleton,
 locomotion and weapon actions, and weapon table) and one `<key>.vskm` per agent and per weapon appearance.
 Weapon meshes carry display material labels for the replayed StatTrak count
@@ -211,19 +177,5 @@ agents and weapons each have keys of their own, so one never retires another,
 and those of an older game package stay on disk until the cache is cleared. Builds are serialized
 with scene builds under the same lock, so a request may wait out a scene build;
 a cold kit, agent or weapon takes about a second, a cached one tens of
-milliseconds.
-
-- `GET /api/source-assets/player-kit`
-- `GET /api/source-assets/agents/<character>`: a character item definition, as
-  in `m_nPawnCharacterDefIndex`.
-- `GET /api/source-assets/weapons/<item>?kit=&seed=&wear=`: `kit` omitted or 0
-  is the weapon unskinned, whatever `seed` and `wear` say; any other kit needs
-  both, with `wear` between 0 and 1. It is drawn at two decimals.
-
-Each answers a verified artifact of at most 64 MiB
-(`PLAYER_ASSET_MAX_BYTES`) as `application/vnd.vibe-cs.player-asset`, with
-`no-store` and `nosniff`. A malformed parameter answers 400. Without an
-installation, or when the installed content cannot give that asset, including
-an item that is no agent or weapon, it answers 503 `dependency_unavailable`.
-The web's `usePlayerAssets` treats a missing kit as "player models
-unavailable": no player can be posed without it.
+milliseconds. Each verified artifact is bounded to 64 MiB (`PLAYER_ASSET_MAX_BYTES`)
+and loaded directly by the in-process Rust renderer.

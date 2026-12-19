@@ -1,9 +1,7 @@
 /**
  * Layer and bare-value lint for `apps/web/src`.
  *
- * Enforces the §2.1 constraints of
- * `docs/superpowers/specs/2026-08-15-frontend-redesign-design.md`, plus one
- * (rule 8) that belongs to §3.6:
+ * Enforces the frontend layering and design-token constraints:
  *
  *   1. design/**  must not import domain/** pages/** app/** data/** shared/desktop/**
  *   2. domain/**  must not import pages/** app/**
@@ -11,16 +9,15 @@
  *   4. pages/** app/** domain/** must contain no bare hex colour
  *   5. pages/** app/** must not carry a font size or a colour inside a Tailwind
  *      arbitrary value; a dimension arbitrary value (`w-[380px]`) is allowed only
- *      when the number is in the panel width table of `design/tokens.data.ts`
+ *      when the number is a `--w-*` panel width token in `design/theme.css`
  *   6. pages/** domain/** must not import `shared/desktop/client` directly
  *   7. design/** domain/** pages/** app/** must not put authored Han copy in a
  *      JSX attribute or a known UI prop; it belongs in a `t` / `Trans` macro
  *   8. design/** domain/** pages/** app/** may use the closed radius scale but
  *      must not invent arbitrary radius values
  *
- * Follows the shape of `check-web-i18n.mjs`: walk, collect a `failures` array,
- * print every failure and exit non-zero. Directories that do not exist yet are
- * simply empty — the redesign builds the layers one at a time.
+ * Walks `apps/web/src`, collects a `failures` array, prints every failure and
+ * exits non-zero.
  *
  * The rule engine is exported so `check-web-layers.test.mjs` can run it against
  * a fixture tree; a lint nobody has seen fail is worse than no lint at all.
@@ -54,8 +51,8 @@ const DESKTOP_CLIENT = 'shared/desktop/client';
 
 /**
  * Rules 1, 2, 3: which layers a given layer may not reach. Everything not
- * listed here (`shared/**` other than desktop, `features/**`, npm packages) is
- * outside the layering contract and is left alone.
+ * listed here (`shared/**` other than desktop, npm packages) is outside the
+ * layering contract and is left alone.
  */
 const FORBIDDEN_IMPORTS = {
   design: ['domain', 'pages', 'app', 'data', 'shared/desktop'],
@@ -88,9 +85,9 @@ const MACRO_REQUIRED = new Set(['design', 'domain', 'pages', 'app']);
  * Object keys that carry copy to a component.
  *
  * Deliberately a list rather than "any string with Han in it". This codebase
- * writes Chinese in plenty of places that are not UI copy — the artboard names
- * in `design/tokens.data.ts`, fixture data, the command palette's extra search
- * keywords — and a rule that flagged those would be turned off within a week.
+ * writes Chinese in plenty of places that are not UI copy — fixture data, wire
+ * enum values, and the command palette's extra search keywords — and a rule
+ * that flagged those would be turned off within a week.
  *
  * Every name here was found the hard way: `headerLabel` is a column's
  * accessible name and its row in 列配置, and fifty of them were written as bare
@@ -226,12 +223,11 @@ function layerOf(relativePath) {
  * next, and the second one does not look like it will be rendered. It is — as
  * the column's accessible name, and as its row in 列配置.
  *
- * What this deliberately does not check: any Han string anywhere. The artboard
- * names in `design/tokens.data.ts`, fixture data, wire enum values and the
- * command palette's extra search keywords are all Chinese and all correct. A
- * rule that flagged 685 lines to catch 55 is a rule that gets suppressed.
- * `src/localeCoverage.test.tsx` covers the rest by rendering every page in
- * en-US and failing on any Han character that survives.
+ * What this deliberately does not check: any Han string anywhere. Fixture data,
+ * wire enum values and the command palette's extra search keywords are all
+ * Chinese and all correct. A rule that flagged 685 lines to catch 55 is a rule
+ * that gets suppressed. `src/localeCoverage.test.tsx` covers the rest by
+ * rendering every page in en-US and failing on any Han character that survives.
  */
 function checkUntranslatedCopy({ file, layer, source, failures }) {
   if (!MACRO_REQUIRED.has(layer)) return;
@@ -295,22 +291,19 @@ function lineOf(source, index) {
 /* ── the panel width table (rule 5) ──────────────────────────────────────── */
 
 /**
- * The `PANEL_WIDTH_PX` record of `design/tokens.data.ts`, parsed with a regex
- * rather than imported so the lint stays a plain node script with no TypeScript
- * loader. Returns null when the table is not there yet, which turns rule 5's
+ * The `--w-*` panel width custom properties of `design/theme.css`, parsed
+ * directly so the lint stays a plain node script with no CSS/TypeScript loader.
+ * Returns null when no `--w-*` tokens are present, which turns rule 5's
  * dimension check into an explicit failure at the call site instead of silently
  * passing every width.
  */
 export function readPanelWidths(root) {
-  const tokensPath = path.join(root, 'design', 'tokens.data.ts');
-  if (!fs.existsSync(tokensPath)) return null;
+  const themePath = path.join(root, 'design', 'theme.css');
+  if (!fs.existsSync(themePath)) return null;
 
-  const source = fs.readFileSync(tokensPath, 'utf8');
-  const block = source.match(/export const PANEL_WIDTH_PX[^=]*=\s*\{([\s\S]*?)\n\};/u);
-  if (!block) return null;
-
+  const source = fs.readFileSync(themePath, 'utf8');
   const widths = new Map();
-  for (const entry of block[1].matchAll(/'(--[a-z0-9-]+)'\s*:\s*(\d+(?:\.\d+)?)/gu)) {
+  for (const entry of source.matchAll(/(--w-[a-z0-9-]+)\s*:\s*(\d+(?:\.\d+)?)px\s*;/gu)) {
     widths.set(Number(entry[2]), entry[1]);
   }
   return widths.size > 0 ? widths : null;
@@ -340,14 +333,12 @@ const MACRO_BRANCH_ATTRIBUTE = new Set(['zero', 'one', 'two', 'few', 'many', 'ot
 /**
  * Files whose Chinese strings are data rather than copy.
  *
- * Fixtures and sample timelines exist to be rendered by tests, and their text
- * is the test's own subject — a fixture that said `t\`Kael 的 1v3\`` would be
- * asserting on a translation. `tokens.data.ts` is the artboard survey: its
- * `reason` fields are the record of why a token does or does not exist, read by
- * whoever picks up the design system, and never rendered.
+ * Fixtures exist to be rendered by tests, and their text is the test's own
+ * subject — a fixture that said `t\`Kael 的 1v3\`` would be asserting on a
+ * translation.
  */
 const NON_PRODUCT_FILE =
-  /(?:\.testing\.tsx?|[Ff]ixtures\.tsx?|\/test\/|sampleTimeline\.ts|tokens\.data\.ts)$|\/test\//u;
+  /(?:\.testing\.tsx?|[Ff]ixtures\.tsx?|\/test\/|sampleTimeline\.ts)$|\/test\//u;
 
 /** Marker that exempts one line, for the cases below. */
 const COPY_EXEMPTION = 'lint-copy-ok';
@@ -389,7 +380,7 @@ function isExempt(source, index) {
 /**
  * Runs every §2.1 constraint over `root` (an `apps/web/src`-shaped tree).
  *
- * `panelWidths` overrides the table read from `design/tokens.data.ts`; the CLI
+ * `panelWidths` overrides the table read from `design/theme.css`; the CLI
  * never passes it, the self-test does.
  *
  * Import rules apply to test files too — a test that reaches across layers is
@@ -502,7 +493,7 @@ function checkArbitraryValues({ file, layer, source, widths, failures }) {
       if (!px) continue; // calc(), percentages and the like are not panel widths
       if (widths === null) {
         failures.push(
-          `${at}: ${printed} cannot be checked — design/tokens.data.ts has no PANEL_WIDTH_PX table`,
+          `${at}: ${printed} cannot be checked — design/theme.css has no --w-* panel width tokens`,
         );
         continue;
       }

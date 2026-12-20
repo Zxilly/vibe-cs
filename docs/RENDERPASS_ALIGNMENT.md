@@ -90,9 +90,18 @@ threshold is never inferred from an undecoded depth frame.
 
 ## Evidence boundary
 
-The repository currently has no installed RenderDoc, PIX or Nsight executable,
-and the workspace has no `.dem` suitable for an official same-tick capture.
-The trace and comparator are therefore a reproducible measurement path, not a
-claim that official CS2 and Vibe CS pixels already match. A real alignment run
-must supply a Demo, capture both sides with the same manifest, then inspect the
-per-pass report before changing shader or post-process code.
+The original trace/comparator workflow was written before an official GPU
+capture and a suitable Demo were available. That historical limitation must not
+be used as the current alignment method.
+
+The current reference run uses the FURIA–Falcons Mirage Demo and official
+RenderDoc captures under `artifacts/alignment-20261219/official-r2-smoke-rd3`.
+The captures are inspected at the draw level, including the active pixel
+shader, constant buffers, textures, depth and blend state. VPCF/VPK resources
+and Demo events are joined to those draws before changing Vibe CS code. The
+same-tick Vibe videos and the render-pass trace remain acceptance evidence.
+
+Final-image comparison alone cannot identify whether a mismatch comes from
+sprite sampling, a constant-buffer value, depth ordering, blend state, a
+texture, or post-processing. A change is considered grounded only when the
+official draw or resource evidence explains the corresponding Vibe path.

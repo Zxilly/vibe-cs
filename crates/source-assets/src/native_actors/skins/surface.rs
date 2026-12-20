@@ -1,12 +1,12 @@
-//! Packed linear roughness/metalness/occlusion/cloth surface builders for weapons and characters.
+//! Packed linear surface maps for weapons and characters.
 
 use rayon::prelude::*;
 
 use super::{Package, PaintBake, Source, SurfaceParams, composite, texture::Image};
 use crate::{Kv3Value, Result, VpkArchive};
 
-/// Pack the authored weapon channels as linear R roughness, G metalness
-/// and B occlusion. Paint supplies generated R/G and may supply B.
+/// R roughness, G metalness, B occlusion, A pearlescence mask.
+/// The original weapon shader reads that mask from `g_tMetalness.b`.
 pub(in crate::native_actors) fn weapon_surface(
     package: &VpkArchive,
     metalness: Option<&str>,
@@ -30,13 +30,13 @@ pub(in crate::native_actors) fn weapon_surface(
     let edge = surface_edge([&metalness, &occlusion], edge);
     let mut surface = vec![0; edge as usize * edge as usize * 4];
     visit_texels(&mut surface, edge, |texel, u, v| {
-        let [roughness, metal, ..] = metalness
+        let [roughness, metal, pearlescence, _] = metalness
             .as_ref()
             .map_or([0.5, 0.0, 0.0, 1.0], |image| image.sample(u, v));
         let ao = occlusion
             .as_ref()
             .map_or(1.0, |image| image.sample(u, v)[0]);
-        *texel = [roughness, metal, ao, 0.0].map(composite::byte);
+        *texel = [roughness, metal, ao, pearlescence].map(composite::byte);
     });
     Ok(Some(surface_mips(edge, surface)))
 }
@@ -60,6 +60,7 @@ pub(in crate::native_actors) fn surface_mips(edge: u32, surface: Vec<u8>) -> Pai
         mips: composite::mip_chain(surface, edge, false),
         surface: None,
         normal: None,
+        target: None,
         pearlescent_scale: 0.0,
     }
 }

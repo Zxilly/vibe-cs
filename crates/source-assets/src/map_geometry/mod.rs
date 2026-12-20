@@ -8,10 +8,13 @@ use crate::{Kv3Value, Result, SourceAssetError, decode_physics_kv3};
 #[path = "../../examples/support/ground_alignment.rs"]
 mod alignment;
 mod builder;
+mod shots;
 #[cfg(test)]
 mod tests;
 
 use builder::Builder;
+pub use shots::NativeShotGeometry;
+pub(crate) use shots::extract_shot_geometry;
 
 // Current Inferno has more than two million opaque collision triangles.
 const MAX_TRIANGLES: usize = 4_000_000;
@@ -122,9 +125,6 @@ pub fn extract_world_geometry(resource: &[u8]) -> Result<MapGeometry> {
 }
 
 fn extract(root: &Kv3Value) -> Result<MapGeometry> {
-    if !root.field("m_bindPose")?.array()?.is_empty() {
-        return Err(invalid("transformed world physics parts are not supported"));
-    }
     let include = root
         .field("m_collisionAttributes")?
         .array()?
@@ -135,11 +135,27 @@ fn extract(root: &Kv3Value) -> Result<MapGeometry> {
 }
 
 fn extract_selected(root: &Kv3Value, include: &[bool]) -> Result<MapGeometry> {
+    let mut builder = Builder::default();
+    append_shapes(root, include, &mut builder)?;
+    if builder.geometry.triangles.is_empty() {
+        return Err(invalid("world physics contains no opaque triangles"));
+    }
+    Ok(builder.geometry)
+}
+
+fn append_shapes(root: &Kv3Value, include: &[bool], builder: &mut Builder) -> Result<()> {
+    if !root.field("m_bindPose")?.array()?.is_empty() {
+        return Err(invalid("transformed world physics parts are not supported"));
+    }
     let surfaces = root
         .field("m_surfacePropertyHashes")?
         .array()?
         .iter()
-        .map(|value| value.index().map(|hash| hash != BLOCK_BULLETS_SURFACE))
+        .map(|value| {
+            value
+                .index()
+                .map(|hash| builder.for_shots || hash != BLOCK_BULLETS_SURFACE)
+        })
         .collect::<Result<Vec<_>>>()?;
     let keeps_surface = |surface: usize| {
         surfaces
@@ -147,7 +163,6 @@ fn extract_selected(root: &Kv3Value, include: &[bool]) -> Result<MapGeometry> {
             .copied()
             .ok_or_else(|| invalid("surface property outside table"))
     };
-    let mut builder = Builder::default();
     for part in root.field("m_parts")?.array()? {
         let shape = part.field("m_rnShape")?;
         for (collection, key) in [
@@ -237,8 +252,5 @@ fn extract_selected(root: &Kv3Value, include: &[bool]) -> Result<MapGeometry> {
             }
         }
     }
-    if builder.geometry.triangles.is_empty() {
-        return Err(invalid("world physics contains no opaque triangles"));
-    }
-    Ok(builder.geometry)
+    Ok(())
 }

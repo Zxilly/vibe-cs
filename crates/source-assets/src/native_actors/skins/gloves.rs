@@ -1,13 +1,16 @@
 //! Glove color and textile surface response from the installed compositor.
-//! The layer mask stores three material blend channels and a palette index in alpha.
+//! Kits either pack a palette index in the layer mask's alpha or supply a
+//! separate tint-ID image and paired surface and substrate textiles.
+
+mod textile;
 
 use std::collections::BTreeMap;
 
 use rayon::prelude::*;
 
 use super::{
-    Package, PaintBake, Source, attribute_names,
-    composite::{lerp, pick, vector},
+    Package, PaintBake, Source, SurfaceParams, attribute_names,
+    composite::{Placement, Transform, lerp, pick, vector},
     material_params, procedures,
     recipe::{Composite, Params, Value},
     required,
@@ -21,7 +24,7 @@ use crate::{
 pub(in crate::native_actors) fn bake_glove_paint(
     package: &VpkArchive,
     material: &str,
-    kit: &str,
+    composite_path: &str,
     seed: u32,
     wear: f32,
     edge: u32,
@@ -33,11 +36,7 @@ pub(in crate::native_actors) fn bake_glove_paint(
         return Ok(None);
     }
     let mut found = Vec::new();
-    if !procedures(
-        &source,
-        &format!("gloves/paints/{kit}.vcompmat"),
-        &mut found,
-    )? {
+    if !procedures(&source, composite_path, &mut found)? {
         return Ok(None);
     }
     let composite = Composite::for_target(&found, material, &attributes)?;
@@ -45,23 +44,39 @@ pub(in crate::native_actors) fn bake_glove_paint(
         return Ok(None);
     };
     let paint = required(&source, paint)?;
-    if paint.field("m_shaderName")?.string()? != "csgo_customglove.vfx" {
-        return Ok(None);
-    }
-    let left = Value::Numbers(vec![f32::from(u8::from(attributes.contains(&"left")))]);
+    let shader = paint.field("m_shaderName")?.string()?;
+    // The two flags are independent. The Specialist right material has both.
+    let flag = |name: &str| {
+        let value = f32::from(u8::from(attributes.contains(&name)));
+        Params::from([(name.to_owned(), Value::Numbers(vec![value]))])
+    };
     let params = BTreeMap::from([
         ("paint", material_params(&paint)?),
         ("target", material_params(&target)?),
-        ("handedness", Params::from([("left".to_owned(), left)])),
+        ("handedness", flag("left")),
+        ("material_seed", flag("seed_offset")),
     ]);
-    let Some(params) = composite.colour_params(&params, seed)? else {
+    let Some(params) = composite.bake_params(&params, seed)? else {
         return Ok(None);
     };
-    let bake = Glove::read(&source, &params, wear.clamp(0.0, 1.0), edge)?;
-    let (colour, surface, normal) = bake.render(edge);
+    let target = SurfaceParams(params.target);
+    let params = params.colour;
+    let wear = wear.clamp(0.0, 1.0);
+    let (colour, surface, normal) = match shader {
+        "csgo_customglove.vfx" => {
+            let glove = Glove::read(&source, &params, wear, edge)?;
+            render(edge, |u, v| glove.sample(u, v))
+        }
+        "csgo_customglove_preview.vfx" => {
+            let glove = textile::TextileGlove::read(&source, &params, wear, edge)?;
+            render(edge, |u, v| glove.sample(u, v))
+        }
+        _ => return Ok(None),
+    };
     let mut bake = PaintBake::with_mips(edge, colour);
     bake.surface = Some(surface);
     bake.normal = Some(normal);
+    bake.target = Some(target);
     Ok(Some(bake))
 }
 
@@ -112,18 +127,20 @@ struct Glove {
     wear_bleaching: [f32; 4],
     curvature_power: [f32; 4],
     curvature_boost: [f32; 4],
-    grunge_scale: f32,
-    grunge_offset: [f32; 2],
+    grunge_uv: Transform,
+    grunge_rotation: (f32, f32),
     grunge_roughness_brightness: [f32; 4],
     colour_mask_blur: f32,
     pattern_palette: [usize; 4],
     pattern_mode: usize,
     pattern_region: usize,
     pattern_metal: f32,
-    pattern_scale: f32,
-    pattern_offset: [f32; 2],
-    rotation: (f32, f32),
-    flipped: bool,
+    pattern_uv: Transform,
+    pattern_flip: f32,
+    pattern_detail: f32,
+    paint_thickness: f32,
+    paint_durability: f32,
+    pattern_roughness: f32,
     wear: f32,
     /// One bake texel in UV, the CPU stand-in for screen-space derivatives.
     texel: f32,
@@ -192,6 +209,12 @@ impl Glove {
         });
         let pattern_palette = vector(params, "g_vPatternPaletteIndices", [1.0, 2.0, 3.0, 4.0])
             .map(|value| integer(value).clamp(1, 8) - 1);
+        let pattern_flip = if scalar("g_bFlipFixup", 0.0) == 0.0 {
+            1.0
+        } else {
+            -1.0
+        };
+        let grunge_angle = scalar("g_fGrungeTexCoordRotation", 0.0);
         Ok(Self {
             masks,
             surface,
@@ -213,7 +236,7 @@ impl Glove {
             damage_normal: layer_textures("g_tDamageNormal")?,
             grunge: layer_textures("g_tGrunge")?,
             noise: texture("g_tNoise")?,
-            detail_scale: layer_values("g_fDetailScale", 1.0),
+            detail_scale: layer_values("g_fDetailScale", 4.0),
             detail_normal_contrast: layer_values("g_fDetailNormalContrast", 1.0),
             roughness_contrast: layer_values("g_fDetailRoughnessContrast", 1.0),
             roughness_brightness: layer_values("g_fDetailRoughnessBrightness", 1.0),
@@ -231,24 +254,41 @@ impl Glove {
             wear_bleaching: layer_values("g_fWearBleaching", 0.25),
             curvature_power: layer_values("g_fCurvaturePower", 1.0),
             curvature_boost: layer_values("g_fCurvatureWearBoost", 0.0),
-            grunge_scale: scalar("g_fGrungeTexCoordScale", 2.5),
-            grunge_offset: vector(params, "g_fGrungeTexCoordOffset", [0.0; 2]),
+            grunge_uv: Placement {
+                scale: scalar("g_fGrungeTexCoordScale", 2.5),
+                offset: vector(params, "g_fGrungeTexCoordOffset", [0.0; 2]),
+                rotation: grunge_angle,
+            }
+            .exact_transform(),
+            grunge_rotation: (-grunge_angle).to_radians().sin_cos(),
             grunge_roughness_brightness: layer_values("g_fGrungeRoughnessBrightness", 0.0),
             colour_mask_blur: scalar("g_fColorMaskBlur", 2.0),
             pattern_palette,
             wear: wear.powf(scalar("g_fWearExponent", 1.0)),
             pattern_mode: integer(scalar("g_nPatternMode", 0.0)),
             // Kits author the 1-based colour region; the shader indexes the 0-based coverage with it.
-            pattern_region: integer(scalar("g_nPatternReplaceIndex", 8.0)).saturating_sub(1),
+            pattern_region: integer(scalar("g_nPatternReplaceIndex", 1.0)).saturating_sub(1),
             pattern_metal: scalar("g_fPatternMetalness", 0.0),
-            pattern_scale: scalar("g_fPatternTexCoordScale", 1.0),
-            pattern_offset: vector(params, "g_fPatternTexCoordOffset", [0.0; 2]),
-            rotation: scalar("g_fPatternTexCoordRotation", 0.0)
-                .to_radians()
-                .sin_cos(),
-            flipped: scalar("g_bFlipFixup", 0.0) != 0.0,
+            pattern_uv: Placement {
+                scale: scalar("g_fPatternTexCoordScale", 2.5),
+                offset: vector(params, "g_fPatternTexCoordOffset", [0.0; 2]),
+                rotation: pattern_flip * scalar("g_fPatternTexCoordRotation", 0.0),
+            }
+            .exact_transform(),
+            pattern_flip,
+            pattern_detail: scalar("g_fPatternDetailInfluence", 0.0),
+            paint_thickness: scalar("g_fPaintThickness", 1.0),
+            paint_durability: scalar("g_fPaintDurability", 0.5),
+            pattern_roughness: scalar("g_fPatternRoughnessBrightness", 1.0),
             texel: 1.0 / edge as f32,
         })
+    }
+
+    fn pattern_coordinates(&self, u: f32, v: f32, detail_green: f32) -> (f32, f32) {
+        // g_bFlipFixup negates both texture X and the authored pattern rotation.
+        let (x, y) = self.pattern_uv.apply(u * self.pattern_flip, v);
+        let offset = (detail_green * 2.0 - 1.0) * self.pattern_detail / 1024.0;
+        (x + offset, y + offset)
     }
 
     fn sample(&self, u: f32, v: f32) -> ([u8; 4], [u8; 4], [u8; 4]) {
@@ -275,32 +315,39 @@ impl Glove {
             }
         }
         let tint = tint.map(srgb_to_linear);
+        let mut detail = self.detail_at(u, v, mask);
+        let mut paint = 0.0;
+        let mut height = 1.0;
         let pattern = self.pattern.as_ref().map(|pattern| {
             let weight = if self.pattern_mode % 2 == 1 {
                 1.0
             } else {
                 coverage.get(self.pattern_region).copied().unwrap_or(0.0)
             };
-            let (sin, cos) = self.rotation;
-            let x = if self.flipped { -u } else { u };
-            let texel = pattern.sample(
-                (x * cos - v * sin) * self.pattern_scale + self.pattern_offset[0],
-                (x * sin + v * cos) * self.pattern_scale + self.pattern_offset[1],
-            );
+            let (x, y) = self.pattern_coordinates(u, v, detail[1]);
+            let texel = pattern.sample(x, y);
             let colour = if self.pattern_mode < 2 {
+                let ink = texel[0] + texel[1] + texel[2];
+                height = ink * self.paint_thickness;
+                paint = ink.min(1.0)
+                    * weight
+                    * (self.paint_thickness - detail[2] * self.wear.powi(4)).clamp(0.0, 1.0);
                 pick(self.pattern_palette.map(|index| self.palette[index]), texel)
             } else {
                 [texel[0], texel[1], texel[2]]
             };
             (colour.map(srgb_to_linear), weight)
         });
+        // Printed ink fills the textile grooves and shields the underlying fabric from damage.
+        detail[1] = lerp(detail[1], 0.5, paint);
+        let coating = paint * self.paint_thickness.min(1.0);
         let metal = pattern.map_or(layer(self.metal), |(_, weight)| {
             lerp(layer(self.metal), self.pattern_metal, weight)
         });
         let [surface_r, cavity_ao, wear_mask, damage] = self.surface_at(u, v);
+        let damage = damage - coating * self.paint_durability;
         let curvature = surface_r.powf(layer(self.curvature_power));
-        let grunge_u = u * self.grunge_scale + self.grunge_offset[0];
-        let grunge_v = v * self.grunge_scale + self.grunge_offset[1];
+        let (grunge_u, grunge_v) = self.grunge_uv.apply(u, v);
         let grunge_at = |u, v| {
             pick(
                 self.grunge.each_ref().map(|image| {
@@ -320,12 +367,11 @@ impl Glove {
         };
         let damage_at = |alpha| smoothstep(lo, hi, region_damage(alpha) * self.wear);
         let worn = damage_at(grunge[3]);
-        let detail = self.detail_at(u, v, mask);
         // csgo_customglove Vulkan 0-0, detail B weights the early wear.
         let wear4x_mask = smoothstep(lo, hi, region_damage(grunge[3]) * (4.0 * self.wear));
         let detail_wear = (worn + wear4x_mask * (1.0 - worn) * detail[2]).clamp(0.0, 1.0);
         let edge_strength = layer(self.damage_edge_width);
-        let width = (2.0 / 1024.0) * edge_strength;
+        let width = (1.0 + height) * edge_strength / 1024.0;
         let mut edge_normal = [0.0; 2];
         let mut damage_edge = 0.0;
         for [x, y] in [[-1.0, -1.0], [-1.0, 1.0], [1.0, 1.0], [1.0, -1.0]] {
@@ -336,9 +382,17 @@ impl Glove {
             damage_edge += delta.abs();
         }
         let damage_edge = damage_edge * 0.25;
-        let edge_normal = edge_normal.map(|axis| axis * edge_strength * 0.25);
+        // Rotate the grunge gradient back into tangent space.
+        let (sin, cos) = self.grunge_rotation;
+        let [edge_x, edge_y] = edge_normal;
+        let edge_normal = [edge_x * cos - edge_y * sin, edge_x * sin + edge_y * cos]
+            .map(|axis| axis * edge_strength * 0.25);
         let bleach = lerp(
-            wear_mask * self.wear * layer(self.wear_bleaching) * detail[2],
+            wear_mask
+                * self.wear
+                * layer(self.wear_bleaching)
+                * detail[2]
+                * (2.0 - height).clamp(0.0, 1.0),
             layer(self.damage_bleaching),
             worn,
         )
@@ -354,8 +408,8 @@ impl Glove {
             detail[0] * curvature,
             surface_r + cavity_ao + wear_mask,
         ];
-        let across = self.edge_fields(u + self.texel, v, mask);
-        let down = self.edge_fields(u, v + self.texel, mask);
+        let across = self.edge_fields(u + self.texel, v, mask, paint);
+        let down = self.edge_fields(u, v + self.texel, mask, paint);
         let slope = |index: usize| [across[index] - here[index], down[index] - here[index]];
         let fibre = |[dx, dy]: [f32; 2]| {
             (1.0 - dx.abs()) * (1.0 - dy.abs()) * (dx.abs() + dy.abs()).min(1.0)
@@ -367,13 +421,14 @@ impl Glove {
         let detail_luminance = (lerp(detail[1], detail[0], detail_wear) + fibre_edge).min(1.0);
         let gloss = detail[3];
         // The installed compositor blends alpha as gloss, then shapes perceptual roughness.
-        let detail_roughness = roughness(
+        let detail_roughness = (roughness(
             gloss,
             layer(self.roughness_contrast),
             layer(self.roughness_brightness),
-        );
+        ) * lerp(1.0, self.pattern_roughness, coating))
+        .min(1.0);
         let damage_roughness = roughness(
-            gloss,
+            detail[0],
             layer(self.damage_roughness_contrast),
             layer(self.damage_roughness_brightness),
         );
@@ -404,26 +459,25 @@ impl Glove {
                 [r, g]
             })
         };
+        let scale = layer(self.detail_scale);
         let textile_normal = |images: &[Option<Image>; 4]| {
             decode_normal(pick(
-                std::array::from_fn(|layer| {
-                    let scale = self.detail_scale[layer];
-                    sample_normal(&images[layer], u * scale, v * scale)
-                }),
+                std::array::from_fn(|layer| sample_normal(&images[layer], u * scale, v * scale)),
                 mask,
             ))
         };
-        let detail_normal = textile_normal(&self.detail_normal);
+        let detail_normal = mix(
+            textile_normal(&self.detail_normal),
+            [0.0, 0.0, 1.0],
+            coating,
+        );
         let damage_normal = textile_normal(&self.damage_normal);
+        let textile = mix(detail_normal, damage_normal, worn);
         let detail_strength = layer(self.detail_normal_contrast);
         let base = decode_normal(sample_normal(&self.base_normal, u, v));
         let normal = encode_normal(normalize([
-            base[0]
-                + lerp(detail_normal[0], damage_normal[0], worn) * detail_strength
-                + edge_normal[0],
-            base[1]
-                + lerp(detail_normal[1], damage_normal[1], worn) * detail_strength
-                + edge_normal[1],
+            base[0] + textile[0] * detail_strength + edge_normal[0],
+            base[1] + textile[1] * detail_strength + edge_normal[1],
             base[2],
         ]));
         let colour = Albedo {
@@ -450,10 +504,11 @@ impl Glove {
         }
         .shade()
         .map(linear_to_srgb);
+        // Output mode 3 folds the textile's normal and frayed edges into the cavity map.
+        let occlusion = cavity_ao * textile[2].max(0.0).powf(0.2) * (1.0 - damage_edge * 0.2);
         (
             [colour[0], colour[1], colour[2], metal].map(byte),
-            // The actor shader applies g_tSurface.g cavity as AO from packed surface B.
-            [roughness, metal, cavity_ao, cloth].map(byte),
+            [roughness, metal, occlusion, cloth].map(byte),
             normal,
         )
     }
@@ -464,18 +519,17 @@ impl Glove {
             .map_or([0.75, 1.0, 0.0, 0.0], |image| image.sample(u, v))
     }
 
-    /// Layer-blended linear detail with each layer sampled at its own
-    /// `g_fDetailScale{1..4}` and adjusted by its own black point and
-    /// compensation (`csgo_customglove` linear channel processor).
+    /// The shader shares a blended scale across the detail and textile normal maps.
+    /// After the per-textile black points it applies layer one's levels to the mix.
     fn detail_at(&self, u: f32, v: f32, mask: [f32; 4]) -> [f32; 4] {
         let levels = |layer: usize, [r, g, b, a]: [f32; 4]| {
             let black = self.detail_black_point[layer];
             let compensation = self.detail_black_point_compensation[layer];
             [black + r * compensation, black + g * compensation, b, a]
         };
-        pick(
+        let scale = blend(self.detail_scale, mask);
+        let detail = pick(
             std::array::from_fn(|layer| {
-                let scale = self.detail_scale[layer];
                 levels(
                     layer,
                     self.detail[layer]
@@ -486,50 +540,54 @@ impl Glove {
                 )
             }),
             mask,
-        )
+        );
+        levels(0, detail)
     }
 
     /// The curvature-weighted detail G and R and the summed surface channels
     /// whose derivatives brighten fibre edges within the current material layer.
-    fn edge_fields(&self, u: f32, v: f32, mask: [f32; 4]) -> [f32; 3] {
+    fn edge_fields(&self, u: f32, v: f32, mask: [f32; 4], paint: f32) -> [f32; 3] {
         let [red, green, blue, _] = self.surface_at(u, v);
         let curvature = red.powf(blend(self.curvature_power, mask));
         let detail = self.detail_at(u, v, mask);
         [
-            detail[1] * curvature,
+            lerp(detail[1], 0.5, paint) * curvature,
             detail[0] * curvature,
             red + green + blue,
         ]
     }
+}
 
-    #[allow(
-        clippy::cast_precision_loss,
-        reason = "small bounded image coordinates"
-    )]
-    fn render(&self, edge: u32) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
-        let stride = edge as usize * 4;
-        let mut colour = vec![0; edge as usize * stride];
-        let mut surface = vec![0; colour.len()];
-        let mut normal = vec![0; colour.len()];
-        colour
-            .par_chunks_mut(stride)
-            .zip(surface.par_chunks_mut(stride))
-            .zip(normal.par_chunks_mut(stride))
-            .enumerate()
-            .for_each(|(y, ((colours, surfaces), normals))| {
-                let v = (y as f32 + 0.5) / edge as f32;
-                let pixels = colours
-                    .as_chunks_mut::<4>()
-                    .0
-                    .iter_mut()
-                    .zip(surfaces.as_chunks_mut::<4>().0)
-                    .zip(normals.as_chunks_mut::<4>().0);
-                for (x, ((colour, surface), normal)) in pixels.enumerate() {
-                    (*colour, *surface, *normal) = self.sample((x as f32 + 0.5) / edge as f32, v);
-                }
-            });
-        (colour, surface, normal)
-    }
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "small bounded image coordinates"
+)]
+fn render(
+    edge: u32,
+    sample: impl Fn(f32, f32) -> ([u8; 4], [u8; 4], [u8; 4]) + Sync,
+) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let stride = edge as usize * 4;
+    let mut colour = vec![0; edge as usize * stride];
+    let mut surface = vec![0; colour.len()];
+    let mut normal = vec![0; colour.len()];
+    colour
+        .par_chunks_mut(stride)
+        .zip(surface.par_chunks_mut(stride))
+        .zip(normal.par_chunks_mut(stride))
+        .enumerate()
+        .for_each(|(y, ((colours, surfaces), normals))| {
+            let v = (y as f32 + 0.5) / edge as f32;
+            let pixels = colours
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(surfaces.as_chunks_mut::<4>().0)
+                .zip(normals.as_chunks_mut::<4>().0);
+            for (x, ((colour, surface), normal)) in pixels.enumerate() {
+                (*colour, *surface, *normal) = sample((x as f32 + 0.5) / edge as f32, v);
+            }
+        });
+    (colour, surface, normal)
 }
 
 fn roughness(gloss: f32, contrast: f32, brightness: f32) -> f32 {
@@ -708,6 +766,51 @@ fn byte(channel: f32) -> u8 {
 mod tests {
     use super::*;
 
+    #[test]
+    #[ignore = "requires VIBE_CS2_INSTALL pointing at a real CS2 installation"]
+    fn real_glove_composite_bakes_nested_textiles() {
+        let store =
+            crate::Cs2AssetStore::open(std::env::var_os("VIBE_CS2_INSTALL").unwrap()).unwrap();
+        let archive = store.package().unwrap();
+        let schema = store.item_schema().unwrap();
+        let kit = &schema.paint_kits[&1410];
+        assert_eq!(kit.name, "glove_sport_tech_gradient_bright");
+        let path = kit.composite_material_path.as_deref().unwrap();
+        assert_eq!(
+            path,
+            "gloves/paints/volatile_02/glove_sport_tech_gradient_bright.vcompmat"
+        );
+        let colours = ["left", "right"].map(|side| {
+            let material = format!(
+                "characters/models/shared/arms/glove_sporty/materials/glove_sporty_{side}.vmat"
+            );
+            let bake = bake_glove_paint(&archive, &material, path, 743, 0.12832, 128)
+                .unwrap()
+                .expect("sport glove with a nested paint material");
+            assert_eq!(bake.mips.len(), 8);
+            assert_eq!(bake.mips.last().unwrap().len(), 4);
+            assert_eq!(bake.surface.unwrap().len(), 128 * 128 * 4);
+            assert_eq!(bake.normal.unwrap().len(), 128 * 128 * 4);
+            let pixels = bake.mips[0].as_chunks::<4>().0.iter();
+            let blue = pixels
+                .clone()
+                .filter(|p| p[2].saturating_sub(p[1]) > 40)
+                .count();
+            let yellow = pixels
+                .filter(|p| p[0].min(p[1]).saturating_sub(p[2]) > 40)
+                .count();
+            assert!(
+                blue > 100 && yellow > 100,
+                "{side} blue={blue} yellow={yellow}"
+            );
+            crc32fast::hash(&bake.mips[0])
+        });
+        assert_ne!(
+            colours[0], colours[1],
+            "the two seed inputs must produce distinct gradients"
+        );
+    }
+
     struct GloveTextures;
 
     impl Source for GloveTextures {
@@ -734,6 +837,95 @@ mod tests {
         }
     }
 
+    /// Independent evaluation of the installed glove shader's texture matrix
+    /// expressions with the Pandora kit scale, angle and detail displacement.
+    #[test]
+    fn glove_pattern_and_grunge_rotate_about_the_shader_pivot() {
+        for (flip, expected) in [
+            (0.0, [0.200_238_21, 3.196_370_4]),
+            (1.0, [-0.006_865_92, 3.138_357_6]),
+        ] {
+            let params = Params::from([
+                ("g_tLayerMask".into(), Value::Text("layers".into())),
+                ("g_bFlipFixup".into(), Value::Numbers(vec![flip])),
+                (
+                    "g_fPatternDetailInfluence".into(),
+                    Value::Numbers(vec![25.0]),
+                ),
+                ("g_fPatternTexCoordScale".into(), Value::Numbers(vec![3.8])),
+                (
+                    "g_fPatternTexCoordRotation".into(),
+                    Value::Numbers(vec![30.0]),
+                ),
+                (
+                    "g_fPatternTexCoordOffset".into(),
+                    Value::Numbers(vec![0.12564, 0.97132]),
+                ),
+                (
+                    "g_fGrungeTexCoordRotation".into(),
+                    Value::Numbers(vec![90.0]),
+                ),
+                (
+                    "g_fGrungeTexCoordOffset".into(),
+                    Value::Numbers(vec![0.15, 0.25]),
+                ),
+            ]);
+            let glove = Glove::read(&GloveTextures, &params, 0.0, 2).unwrap();
+            let (x, y) = glove.pattern_coordinates(0.314_159, 0.522_533, 0.25);
+            assert!((x - expected[0]).abs() < 1e-5 && (y - expected[1]).abs() < 1e-5);
+            let (x, y) = glove.grunge_uv.apply(0.2, 0.4);
+            assert!((x + 0.85).abs() < 1e-5 && (y - 0.75).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn glove_print_fills_textile_and_modulates_roughness() {
+        let params = Params::from([
+            ("g_tLayerMask".into(), Value::Text("layers".into())),
+            ("F_PATTERN".into(), Value::Numbers(vec![1.0])),
+            ("g_tPattern".into(), Value::Text("pattern".into())),
+            ("g_fPaintThickness".into(), Value::Numbers(vec![1.0])),
+            (
+                "g_fPatternRoughnessBrightness".into(),
+                Value::Numbers(vec![0.6]),
+            ),
+            ("g_tDetailNormal1".into(), Value::Text("pattern".into())),
+        ]);
+        let mut glove = Glove::read(&GloveTextures, &params, 0.0, 2).unwrap();
+        let (_, printed, normal) = glove.sample(0.25, 0.25);
+        glove.paint_thickness = 0.0;
+        let (_, bare, bare_normal) = glove.sample(0.25, 0.25);
+        assert_eq!((printed[0], bare[0]), (55, 92));
+        assert_eq!(printed[2], 255);
+        assert!(bare[2] < printed[2]);
+        assert_eq!(&normal[..2], &[128, 128]);
+        assert_ne!(normal, bare_normal);
+    }
+
+    #[test]
+    #[ignore = "requires VIBE_CS2_INSTALL pointing at a real CS2 installation"]
+    fn real_pandora_gloves_use_paint_sheen_scale() {
+        let store =
+            crate::Cs2AssetStore::open(std::env::var_os("VIBE_CS2_INSTALL").unwrap()).unwrap();
+        let glove = crate::GloveSpec {
+            item_def: 5030,
+            paint: crate::PaintSpec {
+                kit: 10037,
+                seed: 999,
+                wear: 0.363_303_78,
+            },
+        };
+        let model = store
+            .load_native_agent(5037, None, Some(glove), true)
+            .unwrap();
+        let hands = model.materials.iter().filter(|material| {
+            material
+                .cloth_sheen
+                .is_some_and(|sheen| (sheen[3] - 2.0).abs() < 1e-6)
+        });
+        assert_eq!(hands.count(), 2);
+    }
+
     #[test]
     fn glove_cavity_changes_only_packed_occlusion() {
         let params = Params::from([
@@ -743,7 +935,7 @@ mod tests {
         ]);
         for (wear, roughness) in [(0.0, 92), (0.5, 110)] {
             let glove = Glove::read(&GloveTextures, &params, wear, 2).unwrap();
-            let (albedo, surface, normal) = glove.render(2);
+            let (albedo, surface, normal) = render(2, |u, v| glove.sample(u, v));
             // Both columns share the same baked albedo while carrying distinct cavity_ao (64 vs 255).
             assert_eq!(&albedo[..4], &albedo[4..8]);
             assert_eq!(&albedo[..8], &albedo[8..16]);
@@ -776,7 +968,7 @@ mod tests {
                 ),
             ]);
             let glove = Glove::read(&GloveTextures, &params, 0.0, 2).unwrap();
-            glove.render(2).0
+            render(2, |u, v| glove.sample(u, v)).0
         };
         assert_eq!(bake("region3", 1.0), bake("region3", 0.0));
         assert_ne!(bake("region2", 1.0), bake("region2", 0.0));
@@ -805,7 +997,7 @@ mod tests {
                 params.insert("g_tGrunge1".into(), Value::Text(name.into()));
             }
             let glove = Glove::read(&GloveTextures, &params, 0.0, 2).unwrap();
-            let (albedo, surface, _) = glove.render(2);
+            let (albedo, surface, _) = render(2, |u, v| glove.sample(u, v));
             (albedo, surface)
         };
         let (linear_detail, linear_surface) = bake(Some("detail_mid"), None, 0.0);

@@ -125,7 +125,8 @@ pub struct NativeActorMaterial {
     pub normal_roughness_in_blue: bool,
     pub ao: Option<usize>,
     pub ao_channel: u8,
-    /// Packed RG/RGB/RGBA surface map: R = roughness, G = metalness, B = AO, A = cloth mask.
+    /// Packed surface with R roughness, G metalness, B AO and A cloth (characters)
+    /// or pearlescence coverage (weapons).
     pub roughness_metalness: Option<usize>,
     pub metalness_range: [f32; 2],
     pub metalness_transition_bias: f32,
@@ -143,7 +144,7 @@ pub struct NativeActorMaterial {
     pub hair_gloss: [f32; 3],
     /// `g_tSssMask` texture for hair transmission (.x).
     pub hair_mask: Option<usize>,
-    /// `csgo_weapon` `g_flPearlescentScale`: view-angle specular hue shift (0 disables).
+    /// `csgo_weapon` `g_flPearlescentScale` controls the view-dependent albedo hue shift.
     pub pearlescent_scale: f32,
     pub eyeballs: Option<NativeEyeballParams>,
     /// `[avg_albedo_r, avg_albedo_g, avg_albedo_b, exposure]` for `F_DISTANCE_CONTRAST_ADJUSTMENT`.
@@ -179,6 +180,7 @@ pub struct NativeActorDraw {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NativeSkinnedModel {
     pub ao_capsules: Vec<super::NativeAoCapsule>,
+    pub twist_constraints: Vec<super::NativeTwistConstraint>,
     pub role: NativeModelRole,
     pub model_path: String,
     pub rig: Option<String>,
@@ -214,6 +216,9 @@ pub struct NativeSkinnedModel {
     pub textures: Vec<NativeTexture>,
     /// For weapons: inverse bind of the weapon's root/hand bone (row-major 3x4) to snap into `weapon_hand_r`.
     pub attach_inv_bind: [[f32; 4]; 3],
+    /// Model-space bone matrices from the grenade's one-frame `thrown` sequence.
+    #[serde(with = "crate::fast_serde::pod_vec")]
+    pub thrown_bones: Vec<[[f32; 4]; 3]>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

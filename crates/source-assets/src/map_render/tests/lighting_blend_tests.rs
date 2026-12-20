@@ -175,6 +175,36 @@ fn painted_model(calls: Vec<Kv3Value>) -> ModelFixture {
 }
 
 #[test]
+fn keeps_effect_vertex_colors_and_defaults_unpainted_draws_to_white() {
+    let mut assets = Assets::new(node(
+        vec![
+            scene_object("painted.vmdl", IDENTITY),
+            scene_object("plain.vmdl", IDENTITY),
+        ],
+        Vec::new(),
+    ));
+    assets.data.insert(
+        "fx.vmat".to_owned(),
+        with(surface(), "m_shaderName", string("csgo_effects.vfx")),
+    );
+    assets.models.insert(
+        "painted.vmdl".to_owned(),
+        painted_model(vec![draw_call("fx.vmat")]),
+    );
+    assets
+        .models
+        .insert("plain.vmdl".to_owned(), model(vec![draw_call("fx.vmat")]));
+    let render = assets.assemble();
+    let batch = &render.batches[0];
+    assert_eq!(
+        batch.colors[..3],
+        [[0, 2, 0, 255], [0, 3, 0, 255], [0, 4, 0, 255]]
+    );
+    assert_eq!(batch.colors[3..], [[255; 4]; 3]);
+    assert!(batch.paint.is_empty());
+}
+
+#[test]
 fn gives_blend_batches_the_streams_their_shader_samples() {
     let mut assets = Assets::new(node(
         vec![

@@ -50,18 +50,19 @@ fn places_packed_rope_nodes_and_loop_with_authored_style() {
     let [first, second, third] = bundle.ropes.as_slice() else {
         panic!("expected three spans")
     };
-    assert_eq!(first.start, [10.0, 20.0, 30.0]);
-    assert!((first.end[0] - 10.0).abs() < 0.001 && (first.end[1] - 100.0).abs() < 0.001);
-    assert_eq!(first.end, second.start);
-    assert_eq!(third.end, first.start);
-    assert_eq!(first.subdivisions, 8);
+    assert_eq!(first.particles[0], [10.0, 20.0, 30.0]);
+    let end = first.particles.last().unwrap();
+    assert!((end[0] - 10.0).abs() < 0.001 && (end[1] - 100.0).abs() < 0.001);
+    assert_eq!(first.particles.last(), second.particles.first());
+    assert_eq!(second.particles.last(), third.particles.first());
+    assert_eq!(third.particles.last(), first.particles.first());
+    assert_eq!(first.particles.len(), 9);
     assert_eq!(first.color, [1.0, 0.0, 0.0]);
     assert_eq!(first.node_colors, [[1.0; 3], [0.5, 1.0, 0.75]]);
     assert_eq!(third.node_colors[1], [1.0; 3]);
     assert_eq!(first.radius_scales, [[1.0, 1.0], [2.0, 4.0]]);
     assert_eq!(third.radius_scales[1], [1.0, 1.0]);
     assert_eq!(first.width, 1.0);
-    assert_eq!(first.slack, 0.75);
     assert_eq!(
         first.material.as_deref(),
         Some("materials/cable/rope2.vmat")
@@ -102,8 +103,8 @@ fn follows_named_endpoints_without_guessing_for_duplicate_names_or_cycles() {
     ];
     let bundle = extract(&entities, &BTreeMap::new(), &BTreeSet::new());
     assert_eq!(bundle.ropes.len(), 2);
-    assert_eq!(bundle.ropes[0].end, [10.0, 0.0, 0.0]);
-    assert_eq!(bundle.ropes[1].end, [20.0, 0.0, 0.0]);
+    assert_eq!(bundle.ropes[0].particles.last(), Some(&[10.0, 0.0, 0.0]));
+    assert_eq!(bundle.ropes[1].particles.last(), Some(&[20.0, 0.0, 0.0]));
 }
 
 #[test]

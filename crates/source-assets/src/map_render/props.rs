@@ -22,10 +22,9 @@ use super::{
     entities::{self, Entity},
     items,
     lighting::{basis, probe_sun_channel},
-    model::Model,
+    model::{Model, material_overrides},
     pose::{Pose, Rig},
     probes::{Blocks, Probes},
-    skin,
     streams::Painted,
 };
 use crate::{
@@ -130,7 +129,7 @@ impl<S: AssetSource> Assembler<'_, S> {
 
     fn entity(&mut self, entity: &Entity, model: &Model, transform: Transform) -> Result<()> {
         let posed = self.pose(entity, model);
-        let skin = skin(model, &skin_name(entity));
+        let skin = material_overrides(&model.material_groups, &skin_name(entity));
         let placement = Placement {
             transform,
             distance_fade: Placement::fade(

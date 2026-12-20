@@ -11,7 +11,7 @@ mod math;
 pub(super) use math::{Inputs, byte, lerp, mip_chain, pick};
 
 use super::{
-    recipe::{Params, Value},
+    recipe::{BakeParams, Params, Value},
     texture::srgb_to_linear,
 };
 use crate::{Result, SourceAssetError};
@@ -41,8 +41,18 @@ pub(super) struct Placement {
 impl Placement {
     fn transform(self) -> Transform {
         let round = |value: f32| ((value + 0.005) * 100.0).floor() / 100.0;
-        let scale = round(self.scale);
-        let (sin, cos) = round(self.rotation).to_radians().sin_cos();
+        Self {
+            scale: round(self.scale),
+            rotation: round(self.rotation),
+            offset: self.offset.map(round),
+        }
+        .exact_transform()
+    }
+
+    /// Glove shaders use the rolled values directly. Weapon shaders round them first.
+    pub(super) fn exact_transform(self) -> Transform {
+        let scale = self.scale;
+        let (sin, cos) = self.rotation.to_radians().sin_cos();
         // Source 2 constructs its transform around a pivot in unscaled
         // texture space before applying the authored offset.
         let pivot = 0.5
@@ -59,22 +69,22 @@ impl Placement {
             horizontal,
             vertical,
             offset: [
-                horizontal * pivot_u - vertical * pivot_v + round(self.offset[0]) - 0.5,
-                vertical * pivot_u + horizontal * pivot_v + round(self.offset[1]) - 0.5,
+                horizontal * pivot_u - vertical * pivot_v + self.offset[0] - 0.5,
+                vertical * pivot_u + horizontal * pivot_v + self.offset[1] - 0.5,
             ],
         }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Transform {
+pub(super) struct Transform {
     horizontal: f32,
     vertical: f32,
     offset: [f32; 2],
 }
 
 impl Transform {
-    fn apply(self, u: f32, v: f32) -> (f32, f32) {
+    pub(super) fn apply(self, u: f32, v: f32) -> (f32, f32) {
         (
             u * self.horizontal - v * self.vertical + self.offset[0],
             u * self.vertical + v * self.horizontal + self.offset[1],
@@ -123,18 +133,22 @@ pub(super) struct Overlay {
     material_strength: f32,
 }
 
-/// Everything a bake reads, resolved from the colour generation's parameters.
+/// Everything a bake reads from the colour and surface texture parameters.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Recipe {
     pub(super) style: Style,
     pub(super) base: String,
     pub(super) base_metalness: Option<String>,
     pub(super) paint_roughness_texture: Option<String>,
+    pub(super) roughness_pattern_uvs: bool,
     paint_roughness: Option<f32>,
+    pub(super) pearlescence_mask: Option<String>,
+    pub(super) pearlescence_pattern_uvs: bool,
     pub(super) masks: Option<String>,
     pub(super) position: Option<String>,
     pub(super) pattern: Option<String>,
-    pub(super) ambient_occlusion: Option<String>,
+    pub(super) paint_ao: Option<String>,
+    pub(super) weapon_ao: Option<String>,
     pub(super) surface: Option<String>,
     pub(super) case_hardening: Option<CaseHardening>,
     pub(super) overlay: Option<Overlay>,
@@ -211,7 +225,9 @@ fn placement(params: &Params, kind: &str) -> Placement {
 
 impl Recipe {
     /// Resolves the recipe and just the textures its selected features need.
-    pub(super) fn read(params: &Params) -> Result<Option<Self>> {
+    pub(super) fn read(generations: &BakeParams) -> Result<Option<Self>> {
+        let params = &generations.colour;
+        let surface = generations.surface.as_ref().unwrap_or(params);
         let style = match choice(params, "F_PAINT_STYLE", 0) {
             0 => Style::Solid,
             1 => Style::Hydrographic,
@@ -284,11 +300,11 @@ impl Recipe {
             cavity: scalar(params, "g_bHalftoneInCavity", 1.0) != 0.0,
             cutoff: scalar(params, "g_fHalftoneCavityCutoff", 1.0),
         });
-        let metalness = match numbers(params, "g_vPaintMetalness") {
-            Some(&[base, red, green, blue, ..]) if !switch(params, "F_METALNESS_TEXTURE") => {
+        let metalness = match numbers(surface, "g_vPaintMetalness") {
+            Some(&[base, red, green, blue, ..]) if !switch(surface, "F_METALNESS_TEXTURE") => {
                 Metalness::PerColour([base, red, green, blue])
             }
-            _ => Metalness::Constant(scalar(params, "g_flPaintMetalness", 0.0)),
+            _ => Metalness::Constant(scalar(surface, "g_flPaintMetalness", 0.0)),
         };
         // Only the textures the style samples.
         let when_needed =
@@ -296,16 +312,21 @@ impl Recipe {
         Ok(Some(Self {
             style,
             base: required_texture(params, "g_tColor")?,
-            base_metalness: texture(params, "g_tMetalness"),
-            paint_roughness_texture: switch(params, "F_ROUGHNESS_TEXTURE")
-                .then(|| texture(params, "g_tPaintRoughness"))
+            base_metalness: texture(surface, "g_tMetalness"),
+            paint_roughness_texture: switch(surface, "F_ROUGHNESS_TEXTURE")
+                .then(|| texture(surface, "g_tPaintRoughness"))
                 .flatten(),
+            roughness_pattern_uvs: switch(surface, "g_bRoughnessUsesPatternUVs"),
+            pearlescence_mask: switch(surface, "F_PEARLESCENCE_MASK")
+                .then(|| required_texture(surface, "g_tPearlescenceMask"))
+                .transpose()?,
+            pearlescence_pattern_uvs: switch(surface, "g_bPearlescenceMaskUsesPatternUVs"),
             // Per-colour paints such as sp_tape_urban and sp_dapple author
             // only g_vPaintRoughness; it is approximated by its first entry.
-            paint_roughness: numbers(params, "g_flPaintRoughness")
+            paint_roughness: numbers(surface, "g_flPaintRoughness")
                 .or_else(|| {
-                    numbers(params, "g_vPaintRoughness")
-                        .filter(|_| switch(params, "F_ROUGHNESS_PER_COLOR"))
+                    numbers(surface, "g_vPaintRoughness")
+                        .filter(|_| switch(surface, "F_ROUGHNESS_PER_COLOR"))
                 })
                 .and_then(|values| values.first().copied()),
             masks: texture(params, "g_tMasks"),
@@ -314,7 +335,11 @@ impl Recipe {
                 "g_tPattern",
                 case_hardening.is_some() || !matches!(style, Style::Solid | Style::Anodized),
             )?,
-            ambient_occlusion: texture(params, "g_tAmbientOcclusion"),
+            // csgo_customweapon uses the composite input's sRGB cavity,
+            // wear and no-paint channels. csgo_weapon samples a separate
+            // linear AO texture on the final material (Vulkan PS :379-380).
+            paint_ao: texture(params, "g_tAmbientOcclusion"),
+            weapon_ao: texture(&generations.target, "g_tAmbientOcclusion"),
             surface: projected.then(|| texture(params, "g_tSurface")).flatten(),
             case_hardening,
             overlay,

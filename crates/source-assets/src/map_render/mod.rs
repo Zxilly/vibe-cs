@@ -67,7 +67,7 @@ pub(crate) use sky::SkyRender;
 )]
 use world_build::{
     Assembler, AssetSource, Packages, Placement, Transform, assemble, byte_tint, invalid,
-    is_overlay, items, skin, text, too_many_triangles, word, world,
+    is_overlay, items, text, too_many_triangles, word, world,
 };
 
 // Shipped maps differ widely: Mirage draws 1.2 million world triangles and

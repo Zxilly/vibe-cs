@@ -2,6 +2,7 @@ use super::{AssetSource, Kv3Value, Result, entity, read_entities};
 use crate::{NativeCableMaterial, map_render::model::Model, material::srgb_to_linear};
 
 const MATERIAL: &str = "materials/cable/test.vmat";
+const EFFECT: &str = "particles/test_cable.vpcf";
 
 struct CableAssets {
     shader: &'static str,
@@ -19,6 +20,34 @@ impl AssetSource for CableAssets {
             )
         };
         let texture = |name, path| object(&[("m_name", text(name)), ("m_pValue", text(path))]);
+        if name == EFFECT {
+            let rest = object(&[
+                ("m_nType", text("PF_TYPE_CONTROL_POINT_COMPONENT")),
+                ("m_nControlPoint", Kv3Value::Integer(1)),
+                ("m_nVectorComponent", Kv3Value::Integer(1)),
+            ]);
+            let spring = object(&[
+                ("_class", text("C_OP_RopeSpringConstraint")),
+                ("m_flRestLength", rest),
+                ("m_flMinDistance", Kv3Value::Float(0.99)),
+                ("m_flMaxDistance", Kv3Value::Float(1.01)),
+                ("m_flOpEndFadeOutTime", Kv3Value::Float(10.0)),
+            ]);
+            let movement = object(&[
+                ("_class", text("C_OP_BasicMovement")),
+                (
+                    "m_Gravity",
+                    Kv3Value::Array([0.0, 0.0, -255.0].map(Kv3Value::Float).into()),
+                ),
+                ("m_fDrag", Kv3Value::Float(0.1)),
+            ]);
+            return Ok(Some(object(&[
+                ("m_Operators", Kv3Value::Array(vec![movement])),
+                ("m_Constraints", Kv3Value::Array(vec![spring])),
+                ("m_flPreSimulationTime", Kv3Value::Float(15.0)),
+                ("m_flMaximumTimeStep", Kv3Value::Float(0.01)),
+            ])));
+        }
         Ok((name == MATERIAL).then(|| {
             object(&[
                 ("m_shaderName", text(self.shader)),
@@ -53,6 +82,57 @@ impl AssetSource for CableAssets {
             "cable_ao.vtex" => Some(rgba_vtex([48, 150, 200, 250])),
             _ => None,
         })
+    }
+}
+
+#[test]
+fn path_cable_matches_pinned_particle_centres_from_native_draws() {
+    // D3D11 cables.vfx transform-buffer centres sampled from two static spans.
+    // The asymmetric first and last intervals check the spring traversal order.
+    let spans = [
+        (
+            "1100 206 196",
+            "32,-496,-57",
+            9,
+            [1103.4828, 151.9985, 187.2407],
+            [1116.0243, -42.4274, 160.9687],
+            [1128.6075, -237.4297, 142.5575],
+        ),
+        (
+            "-2964 1082 312",
+            "622,-938,-22",
+            19,
+            [-2933.8774, 1036.5745, 303.2179],
+            [-2652.9063, 612.8537, 259.4643],
+            [-2371.4126, 188.3542, 283.5127],
+        ),
+    ];
+    let mut assets = CableAssets {
+        shader: "cables.vfx",
+    };
+    for (origin, offset, count, first, middle, last) in spans {
+        let nodes = format!("[[0,0,0,0,0,0,0,0,0],[{offset},0,0,0,0,0,0]]");
+        let rope = entity(
+            "path_particle_rope_clientside",
+            &[
+                ("origin", origin),
+                ("pathNodes", &nodes),
+                ("particle_spacing", "60"),
+                ("slack", "0.75"),
+                ("effect_name", EFFECT),
+            ],
+        );
+        let bundle = read_entities(&mut assets, &[rope]).unwrap();
+        let points = &bundle.ropes[0].particles;
+        assert_eq!(points.len(), count);
+        for (i, expected) in [(1, first), (count / 2, middle), (count - 2, last)] {
+            for (actual, reference) in points[i].into_iter().zip(expected) {
+                assert!(
+                    (actual - reference).abs() < 0.05,
+                    "point {i}: {actual} vs {reference}"
+                );
+            }
+        }
     }
 }
 

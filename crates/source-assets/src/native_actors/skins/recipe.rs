@@ -1,13 +1,12 @@
-//! What a paint kit's composite material (`.vcompmat`) asks of the colour
-//! texture it generates: the input containers, the variables the seed rolls,
-//! and the parameters the `g_tColor` generation ends with.
+//! The paint kit's composite material (`.vcompmat`) describes the input
+//! containers, the variables the seed rolls and the texture parameters.
 //!
 //! The layout follows the compiled `CCompositeMaterialEditorDoc`: assembly
 //! procedures with match filters, input containers by alias (a specific
 //! material, the material named by a target attribute, or loose variables),
-//! and property mutators. Only the instructions of the `g_tColor`
-//! `GENERATE_TEXTURE` mutator are followed, and of those only the three that
-//! move parameters (`COPY_MATCHING_KEYS`, `COPY_PROPERTY`, `SET_VALUE`).
+//! and property mutators. The `g_tColor` and `g_tMetalness` generators
+//! share the seed rolls but can use different properties and switches.
+//! Copies outside a generator apply to the final weapon or glove material.
 mod random;
 
 use std::collections::BTreeMap;
@@ -226,15 +225,27 @@ struct Container {
     variables: Params,
 }
 
+#[derive(Debug)]
+struct TextureGeneration {
+    initial: String,
+    instructions: Vec<Kv3Value>,
+}
+
+pub(super) struct BakeParams {
+    pub(super) colour: Params,
+    pub(super) surface: Option<Params>,
+    pub(super) target: Params,
+}
+
 /// The applicable procedures of one composite material, merged.
 #[derive(Debug, Default)]
 pub(super) struct Composite {
     containers: BTreeMap<String, Container>,
-    /// Each random-roll command starts a stream and lists its draws in order.
-    rolls: Vec<Vec<String>>,
-    /// The instructions of the `g_tColor` generation, and the container it
-    /// starts from.
-    colour: Option<(String, Vec<Kv3Value>)>,
+    /// Each random-roll command has its own conditions, seed input and draw order.
+    rolls: Vec<Kv3Value>,
+    colour: Option<TextureGeneration>,
+    surface: Option<TextureGeneration>,
+    target_copies: Vec<Kv3Value>,
 }
 
 impl Composite {
@@ -257,6 +268,12 @@ impl Composite {
                     container.material = Some(material.string()?.to_owned());
                 }
                 for variable in list(source, "m_vecLooseVariables")? {
+                    // Some glove recipes bind the paint VMAT as a loose material
+                    // resource rather than a specific container material.
+                    if let Some(material) = variable.get("m_strResourceMaterial") {
+                        container.material = Some(material.string()?.to_owned());
+                        continue;
+                    }
                     if let Some(value) = loose_variable(variable)? {
                         let name = variable.field("m_strName")?.string()?;
                         container.variables.insert(name.to_owned(), value);
@@ -272,27 +289,38 @@ impl Composite {
         for mutator in mutators {
             match mutator.field("m_nMutatorCommandType")?.string()? {
                 "COMP_MAT_PROPERTY_MUTATOR_RANDOM_ROLL_INPUT_VARIABLES" => {
-                    self.rolls.push(
-                        list(mutator, "m_vecRandomRollInputVars_InputVarsToRoll")?
-                            .iter()
-                            .map(|name| name.string().map(str::to_owned))
-                            .collect::<Result<_>>()?,
-                    );
+                    self.rolls.push(mutator.clone());
                 }
                 "COMP_MAT_PROPERTY_MUTATOR_CONDITIONAL_MUTATORS" => {
                     self.read_mutators(list(mutator, "m_vecConditionalMutators")?)?;
                 }
-                "COMP_MAT_PROPERTY_MUTATOR_GENERATE_TEXTURE"
-                    if mutator
+                "COMP_MAT_PROPERTY_MUTATOR_COPY_PROPERTY"
+                    if matches!(
+                        mutator
+                            .field("m_strCopyProperty_TargetProperty")?
+                            .string()?,
+                        "g_tAmbientOcclusion" | "F_CLOTH_SHADING" | "g_flSheenScale"
+                    ) =>
+                {
+                    self.target_copies.push(mutator.clone());
+                }
+                "COMP_MAT_PROPERTY_MUTATOR_GENERATE_TEXTURE" => {
+                    let target = match mutator
                         .field("m_strGenerateTexture_TargetParam")?
                         .string()?
-                        == "g_tColor" =>
-                {
+                    {
+                        "g_tColor" => &mut self.colour,
+                        "g_tMetalness" => &mut self.surface,
+                        _ => continue,
+                    };
                     let initial = mutator
                         .field("m_strGenerateTexture_InitialContainer")?
                         .string()?;
                     let instructions = list(mutator, "m_vecTexGenInstructions")?.to_vec();
-                    self.colour = Some((initial.to_owned(), instructions));
+                    *target = Some(TextureGeneration {
+                        initial: initial.to_owned(),
+                        instructions,
+                    });
                 }
                 _ => {}
             }
@@ -305,17 +333,17 @@ impl Composite {
         self.containers.get("paint")?.material.as_deref()
     }
 
-    /// The parameters the colour texture is generated with. `materials` holds
+    /// Resolve both texture generations. `materials` holds
     /// the parameters of the material containers by alias (`paint`,
     /// `composite_inputs`, `target`); loose containers come from the
     /// composite material, their listed variables rolled from `seed`.
     /// `None` when the composite material generates no colour texture.
-    pub(super) fn colour_params(
+    pub(super) fn bake_params(
         &self,
         materials: &BTreeMap<&str, Params>,
         seed: u32,
-    ) -> Result<Option<Params>> {
-        let Some((initial, instructions)) = &self.colour else {
+    ) -> Result<Option<BakeParams>> {
+        let Some(colour) = &self.colour else {
             return Ok(None);
         };
         let mut containers: BTreeMap<&str, Params> = materials
@@ -327,66 +355,83 @@ impl Composite {
                 containers.insert(alias, container.variables.clone());
             }
         }
-        self.roll(&mut containers, seed);
-        let mut params = containers
-            .get(initial.as_str())
-            .cloned()
-            .unwrap_or_default();
-        for instruction in instructions {
-            if !conditions_hold(instruction, &containers)? {
+        self.roll(&mut containers, seed)?;
+        let generate = |texture: &TextureGeneration| {
+            resolve(&texture.initial, &texture.instructions, &containers)
+        };
+        Ok(Some(BakeParams {
+            colour: generate(colour)?,
+            surface: self.surface.as_ref().map(generate).transpose()?,
+            target: resolve("target", &self.target_copies, &containers)?,
+        }))
+    }
+}
+
+fn resolve(
+    initial: &str,
+    instructions: &[Kv3Value],
+    containers: &BTreeMap<&str, Params>,
+) -> Result<Params> {
+    let mut params = containers.get(initial).cloned().unwrap_or_default();
+    for instruction in instructions {
+        if !conditions_hold(instruction, containers)? {
+            continue;
+        }
+        match instruction.field("m_nMutatorCommandType")?.string()? {
+            "COMP_MAT_PROPERTY_MUTATOR_COPY_MATCHING_KEYS" => {
+                // The compiled paint material leaves out the parameters its
+                // shader combination does not read, so which keys match
+                // cannot be told from it: every key is copied.
+                let source = instruction
+                    .field("m_strCopyMatchingKeys_InputContainerSrc")?
+                    .string()?;
+                if let Some(source) = containers.get(source) {
+                    params.extend(
+                        source
+                            .iter()
+                            .map(|(key, value)| (key.clone(), value.clone())),
+                    );
+                }
+            }
+            "COMP_MAT_PROPERTY_MUTATOR_COPY_PROPERTY" => {
+                let source = instruction
+                    .field("m_strCopyProperty_InputContainerSrc")?
+                    .string()?;
+                let property = instruction
+                    .field("m_strCopyProperty_InputContainerProperty")?
+                    .string()?;
+                let target = instruction
+                    .field("m_strCopyProperty_TargetProperty")?
+                    .string()?;
+                if let Some(value) = containers
+                    .get(source)
+                    .and_then(|source| source.get(property))
+                {
+                    params.insert(target.to_owned(), value.clone());
+                }
+            }
+            "COMP_MAT_PROPERTY_MUTATOR_SET_VALUE" => {
+                let variable = instruction.field("m_nSetValue_Value")?;
+                if let Some(value) = loose_variable(variable)? {
+                    let name = variable.field("m_strName")?.string()?;
+                    params.insert(name.to_owned(), value);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(params)
+}
+
+impl Composite {
+    fn roll(&self, containers: &mut BTreeMap<&str, Params>, seed: u32) -> Result<()> {
+        for command in &self.rolls {
+            if !conditions_hold(command, containers)? {
                 continue;
             }
-            match instruction.field("m_nMutatorCommandType")?.string()? {
-                "COMP_MAT_PROPERTY_MUTATOR_COPY_MATCHING_KEYS" => {
-                    // The compiled paint material leaves out the parameters its
-                    // shader combination does not read, so which keys match
-                    // cannot be told from it: every key is copied.
-                    let source = instruction
-                        .field("m_strCopyMatchingKeys_InputContainerSrc")?
-                        .string()?;
-                    if let Some(source) = containers.get(source) {
-                        params.extend(
-                            source
-                                .iter()
-                                .map(|(key, value)| (key.clone(), value.clone())),
-                        );
-                    }
-                }
-                "COMP_MAT_PROPERTY_MUTATOR_COPY_PROPERTY" => {
-                    let source = instruction
-                        .field("m_strCopyProperty_InputContainerSrc")?
-                        .string()?;
-                    let property = instruction
-                        .field("m_strCopyProperty_InputContainerProperty")?
-                        .string()?;
-                    let target = instruction
-                        .field("m_strCopyProperty_TargetProperty")?
-                        .string()?;
-                    if let Some(value) = containers
-                        .get(source)
-                        .and_then(|source| source.get(property))
-                    {
-                        params.insert(target.to_owned(), value.clone());
-                    }
-                }
-                "COMP_MAT_PROPERTY_MUTATOR_SET_VALUE" => {
-                    let variable = instruction.field("m_nSetValue_Value")?;
-                    if let Some(value) = loose_variable(variable)? {
-                        let name = variable.field("m_strName")?.string()?;
-                        params.insert(name.to_owned(), value);
-                    }
-                }
-                _ => {}
-            }
-        }
-        Ok(Some(params))
-    }
-
-    fn roll(&self, containers: &mut BTreeMap<&str, Params>, seed: u32) {
-        for rolls in &self.rolls {
-            let mut random = PaintRandom::new(seed);
-            for roll in rolls {
-                let mut parts = roll.splitn(3, '.');
+            let mut random = PaintRandom::new(roll_seed(command, containers, seed)?);
+            for roll in list(command, "m_vecRandomRollInputVars_InputVarsToRoll")? {
+                let mut parts = roll.string()?.splitn(3, '.');
                 let (Some(alias), Some(name)) = (parts.next(), parts.next()) else {
                     continue;
                 };
@@ -409,7 +454,31 @@ impl Composite {
                 }
             }
         }
+        Ok(())
     }
+}
+
+/// The replay item supplies only the primary seed. A roll naming a different
+/// input (such as a glove's `g_nRandomSeedAlt`) uses that container's value.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "composite integer parameters are represented as shader floats"
+)]
+fn roll_seed(command: &Kv3Value, containers: &BTreeMap<&str, Params>, seed: u32) -> Result<u32> {
+    let Some(input) = command.get("m_strRandomRollInputVars_SeedInputVar") else {
+        return Ok(seed);
+    };
+    let path = input.string()?;
+    if path == "econ_instance.g_nRandomSeed" {
+        return Ok(seed);
+    }
+    path.split_once('.')
+        .and_then(|(alias, name)| containers.get(alias)?.get(name))
+        .and_then(Value::numbers)
+        .and_then(|values| values.first())
+        .map(|&value| value as u32)
+        .ok_or_else(|| invalid(format!("missing composite seed input {path}")))
 }
 
 /// Whether every condition of a mutator holds.

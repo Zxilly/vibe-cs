@@ -20,6 +20,7 @@ pub struct NativeRagdollPhysics {
 pub struct NativeRagdollBody {
     pub bone_name: String,
     pub mass: f32,
+    pub dynamics: NativeRagdollDynamics,
     /// Model-space position in Source units, Z up.
     pub bind_translation: [f32; 3],
     /// Model-space quaternion in XYZW order.
@@ -28,6 +29,16 @@ pub struct NativeRagdollBody {
     pub capsules: Vec<NativeRagdollCapsule>,
     pub spheres: Vec<NativeRagdollSphere>,
     pub hull_points: Vec<Vec<[f32; 3]>>,
+}
+
+/// Rubikon part properties and the contact material selected by its shapes.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct NativeRagdollDynamics {
+    pub inertia_scale: f32,
+    pub linear_damping: f32,
+    pub angular_damping: f32,
+    pub friction: f32,
+    pub restitution: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -79,8 +90,12 @@ fn invalid(message: impl Into<String>) -> SourceAssetError {
 
 pub(super) fn read(source: &Source, bytes: &[u8]) -> Result<Option<NativeRagdollPhysics>> {
     let resource = Resource::parse(bytes)?;
+    let surfaces = || {
+        let data = source.read("surfaceproperties/surfaceproperties.vsurf")?;
+        decode_kv3(Resource::parse(&data)?.required(*b"DATA")?.data)
+    };
     if resource.unique(*b"PHYS")?.is_some()
-        && let Some(physics) = extract(&decode_physics_kv3(bytes)?)?
+        && let Some(physics) = extract(&decode_physics_kv3(bytes)?, surfaces)?
     {
         return Ok(Some(physics));
     }
@@ -97,7 +112,7 @@ pub(super) fn read(source: &Source, bytes: &[u8]) -> Result<Option<NativeRagdoll
         let bytes = source.read(path.strip_suffix("_c").unwrap_or(path))?;
         let physics = Resource::parse(&bytes)?;
         let root = decode_kv3(physics.required(*b"DATA")?.data)?;
-        if let Some(physics) = extract(&root)?
+        if let Some(physics) = extract(&root, surfaces)?
             && ragdoll.replace(physics).is_some()
         {
             return Err(invalid("model references multiple ragdoll aggregates"));
@@ -106,7 +121,10 @@ pub(super) fn read(source: &Source, bytes: &[u8]) -> Result<Option<NativeRagdoll
     Ok(ragdoll)
 }
 
-fn extract(root: &Kv3Value) -> Result<Option<NativeRagdollPhysics>> {
+fn extract(
+    root: &Kv3Value,
+    load_surfaces: impl FnOnce() -> Result<Kv3Value>,
+) -> Result<Option<NativeRagdollPhysics>> {
     let Some(joints) = root.object()?.get("m_joints") else {
         return Ok(None);
     };
@@ -114,6 +132,25 @@ fn extract(root: &Kv3Value) -> Result<Option<NativeRagdollPhysics>> {
     if joints.is_empty() {
         return Ok(None);
     }
+    let table = load_surfaces()?;
+    let surfaces = table.field("SurfacePropertiesList")?.array()?;
+    let materials = root
+        .field("m_surfacePropertyHashes")?
+        .array()?
+        .iter()
+        .map(|hash| {
+            let hash = hash.unsigned()?;
+            let surface = surfaces
+                .iter()
+                .find(|item| item.get("m_nameHash").and_then(|v| v.unsigned().ok()) == Some(hash))
+                .ok_or_else(|| invalid(format!("unknown ragdoll surface {hash}")))?;
+            let physics = surface.field("physics")?;
+            Ok([
+                nonnegative(physics, "friction")?,
+                nonnegative(physics, "elasticity")?,
+            ])
+        })
+        .collect::<Result<Vec<_>>>()?;
     let parts = root.field("m_parts")?.array()?;
     let poses = root.field("m_bindPose")?.array()?;
     let names = root.field("m_boneNames")?.array()?;
@@ -135,7 +172,7 @@ fn extract(root: &Kv3Value) -> Result<Option<NativeRagdollPhysics>> {
             if name.is_empty() {
                 return Err(invalid("ragdoll part has an empty bone name"));
             }
-            body(part, pose, name)
+            body(part, pose, name, &materials)
         })
         .collect::<Result<_>>()?;
     let mut disabled = BTreeSet::new();
@@ -158,14 +195,29 @@ fn extract(root: &Kv3Value) -> Result<Option<NativeRagdollPhysics>> {
     }))
 }
 
-fn body(part: &Kv3Value, pose: &Kv3Value, name: &str) -> Result<NativeRagdollBody> {
+fn body(
+    part: &Kv3Value,
+    pose: &Kv3Value,
+    name: &str,
+    materials: &[[f32; 2]],
+) -> Result<NativeRagdollBody> {
     let (bind_translation, bind_rotation) = bind_pose(pose)?;
     let shape = part.field("m_rnShape")?;
+    // All the primitives in an agent part form a single compound collider.
+    let mut material = None;
+    let mut check_surface = |desc: &Kv3Value| -> Result<()> {
+        let index = desc.field("m_nSurfacePropertyIndex")?.index()?;
+        if material.replace(index).is_some_and(|prior| prior != index) {
+            return Err(invalid("ragdoll part mixes contact materials"));
+        }
+        Ok(())
+    };
     let capsules = shape
         .field("m_capsules")?
         .array()?
         .iter()
         .map(|desc| {
+            check_surface(desc)?;
             let capsule = desc.field("m_Capsule")?;
             let [start, end] = capsule.field("m_vCenter")?.array()? else {
                 return Err(invalid("ragdoll capsule requires two centers"));
@@ -182,6 +234,7 @@ fn body(part: &Kv3Value, pose: &Kv3Value, name: &str) -> Result<NativeRagdollBod
         .array()?
         .iter()
         .map(|desc| {
+            check_surface(desc)?;
             let sphere = desc.field("m_Sphere")?;
             Ok(NativeRagdollSphere {
                 center: finite(sphere.field("m_vCenter")?.vector()?)?,
@@ -193,17 +246,28 @@ fn body(part: &Kv3Value, pose: &Kv3Value, name: &str) -> Result<NativeRagdollBod
         .field("m_hulls")?
         .array()?
         .iter()
-        .map(hull)
+        .map(|desc| {
+            check_surface(desc)?;
+            hull(desc)
+        })
         .collect::<Result<Vec<_>>>()?;
     if !shape.field("m_meshes")?.array()?.is_empty() {
         return Err(invalid("triangle mesh in ragdoll body"));
     }
-    if capsules.is_empty() && spheres.is_empty() && hull_points.is_empty() {
-        return Err(invalid(format!("ragdoll body {name} has no collider")));
-    }
+    let index = material.ok_or_else(|| invalid(format!("ragdoll body {name} has no collider")))?;
+    let &[friction, restitution] = materials
+        .get(index)
+        .ok_or_else(|| invalid("ragdoll surface index outside material table"))?;
     Ok(NativeRagdollBody {
         bone_name: name.to_owned(),
         mass: positive(part, "m_flMass")?,
+        dynamics: NativeRagdollDynamics {
+            inertia_scale: positive(part, "m_flInertiaScale")?,
+            linear_damping: nonnegative(part, "m_flLinearDamping")?,
+            angular_damping: nonnegative(part, "m_flAngularDamping")?,
+            friction,
+            restitution,
+        },
         bind_translation,
         bind_rotation,
         capsules,
@@ -352,6 +416,14 @@ fn positive(object: &Kv3Value, field: &str) -> Result<f32> {
     Ok(value)
 }
 
+fn nonnegative(object: &Kv3Value, field: &str) -> Result<f32> {
+    let value = scalar(object, field)?;
+    if value < 0.0 {
+        return Err(invalid(format!("negative ragdoll {field}")));
+    }
+    Ok(value)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -362,6 +434,15 @@ mod tests {
 
     fn vector(values: impl IntoIterator<Item = f64>) -> Kv3Value {
         Kv3Value::Array(values.into_iter().map(Kv3Value::Float).collect())
+    }
+
+    fn surfaces() -> Kv3Value {
+        let physics = object([
+            ("friction", Kv3Value::Float(0.75)),
+            ("elasticity", Kv3Value::Float(0.25)),
+        ]);
+        let material = object([("m_nameHash", Kv3Value::Unsigned(42)), ("physics", physics)]);
+        object([("SurfacePropertiesList", Kv3Value::Array(vec![material]))])
     }
 
     fn fixture() -> Kv3Value {
@@ -375,13 +456,21 @@ mod tests {
             ("m_flRadius", Float(2.)),
             ("m_vCenter", vector([0., 0., 1.])),
         ]);
+        let primitive =
+            |name, value| object([(name, value), ("m_nSurfacePropertyIndex", Integer(0))]);
         let shape = object([
-            ("m_capsules", Array(vec![object([("m_Capsule", capsule)])])),
-            ("m_spheres", Array(vec![object([("m_Sphere", sphere)])])),
-            ("m_hulls", Array(vec![object([("m_Hull", hull)])])),
+            ("m_capsules", Array(vec![primitive("m_Capsule", capsule)])),
+            ("m_spheres", Array(vec![primitive("m_Sphere", sphere)])),
+            ("m_hulls", Array(vec![primitive("m_Hull", hull)])),
             ("m_meshes", Array(vec![])),
         ]);
-        let part = object([("m_rnShape", shape), ("m_flMass", Float(25.))]);
+        let part = object([
+            ("m_rnShape", shape),
+            ("m_flMass", Float(25.)),
+            ("m_flInertiaScale", Float(5.)),
+            ("m_flLinearDamping", Float(0.)),
+            ("m_flAngularDamping", Float(2.)),
+        ]);
         let frame = vector([1., 2., 3., 1., 0., 0., 0., 1.]);
         let twist = object([("m_flMin", Float(-0.5)), ("m_flMax", Float(1.25))]);
         let joint = object([
@@ -402,6 +491,7 @@ mod tests {
         let names = Array(vec![String("pelvis".into()), String("spine_2".into())]);
         object([
             ("m_boneNames", names),
+            ("m_surfacePropertyHashes", Array(vec![Integer(42)])),
             ("m_boneParents", Array(vec![Integer(1), Integer(0)])),
             ("m_parts", Array(vec![part.clone(), part])),
             ("m_bindPose", Array(vec![pose.clone(), pose])),
@@ -415,10 +505,20 @@ mod tests {
         reason = "synthetic constants are exactly representable"
     )]
     fn ragdoll_physics_decodes_shapes_frames_and_limits() {
-        let physics = extract(&fixture()).unwrap().unwrap();
+        let physics = extract(&fixture(), || Ok(surfaces())).unwrap().unwrap();
         let body = &physics.bodies[0];
         assert_eq!(body.bone_name, "spine_2");
         assert_eq!(body.mass, 25.);
+        assert_eq!(
+            body.dynamics,
+            NativeRagdollDynamics {
+                inertia_scale: 5.,
+                linear_damping: 0.,
+                angular_damping: 2.,
+                friction: 0.75,
+                restitution: 0.25,
+            }
+        );
         assert_eq!(body.bind_translation, [11., 12., 13.]);
         let [x, y, z, w] = body.bind_rotation;
         let quarter_turn = std::f32::consts::FRAC_1_SQRT_2;
@@ -448,6 +548,32 @@ mod tests {
     }
 
     #[test]
+    fn ragdoll_physics_rejects_invalid_dynamics_and_unknown_surfaces() {
+        for (key, value) in [
+            ("m_flInertiaScale", 0.),
+            ("m_flLinearDamping", -0.25),
+            ("m_flAngularDamping", f64::NAN),
+        ] {
+            let Kv3Value::Object(mut root) = fixture() else {
+                unreachable!()
+            };
+            let Kv3Value::Array(parts) = root.get_mut("m_parts").unwrap() else {
+                unreachable!()
+            };
+            let Kv3Value::Object(part) = &mut parts[0] else {
+                unreachable!()
+            };
+            part.insert(key.to_owned(), Kv3Value::Float(value));
+            assert!(
+                extract(&Kv3Value::Object(root), || Ok(surfaces())).is_err(),
+                "{key}"
+            );
+        }
+        let empty = object([("SurfacePropertiesList", Kv3Value::Array(vec![]))]);
+        assert!(extract(&fixture(), || Ok(empty)).is_err());
+    }
+
+    #[test]
     fn ragdoll_physics_rejects_malformed_geometry_and_joints() {
         for (key, value) in [
             ("m_nBody1", Kv3Value::Integer(10)),
@@ -470,15 +596,20 @@ mod tests {
                 unreachable!()
             };
             joint.insert(key.to_owned(), value);
-            assert!(extract(&Kv3Value::Object(root)).is_err(), "{key}");
+            assert!(
+                extract(&Kv3Value::Object(root), || Ok(surfaces())).is_err(),
+                "{key}"
+            );
         }
         let bad_vertices = object([("m_VertexPositions", Kv3Value::Blob(vec![0; 49]))]);
         assert!(hull(&object([("m_Hull", bad_vertices)])).is_err());
         assert!(bind_pose(&vector([f64::NAN; 12])).is_err());
         assert!(
-            extract(&object([("m_joints", Kv3Value::Array(vec![]))]))
-                .unwrap()
-                .is_none()
+            extract(&object([("m_joints", Kv3Value::Array(vec![]))]), || panic!(
+                "no ragdoll"
+            ))
+            .unwrap()
+            .is_none()
         );
     }
 }

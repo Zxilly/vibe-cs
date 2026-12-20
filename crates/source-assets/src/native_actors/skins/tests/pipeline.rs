@@ -2,6 +2,25 @@ use super::*;
 use crate::vtex::VtexLevel;
 
 #[test]
+fn paint_container_accepts_a_loose_material_resource() {
+    let paint = loose(
+        "paint",
+        "RESOURCE_MATERIAL",
+        vec![("m_strResourceMaterial", string("items/paint.vmat"))],
+    );
+    let procedure = object([(
+        "m_vecCompositeInputContainers",
+        list([container(
+            "paint",
+            "LOOSE_VARIABLES",
+            vec![("m_vecLooseVariables", list([paint]))],
+        )]),
+    )]);
+    let composite = recipe::Composite::for_target(&[procedure], BODY, &[]).unwrap();
+    assert_eq!(composite.paint_material(), Some("items/paint.vmat"));
+}
+
+#[test]
 fn the_seed_rolls_only_the_listed_variables_within_their_bounds() {
     let exposed = vec![
         loose(
@@ -19,8 +38,12 @@ fn the_seed_rolls_only_the_listed_variables_within_their_bounds() {
         ranged("g_flPatternTexCoordScale", 1.0, -10.0, 10.0),
     ];
     let fixture = fixture(&[("F_PAINT_STYLE", 1)], exposed);
-    let params =
-        |fixture: &Fixture, seed| colour_params(fixture, BODY, &KIT, seed).unwrap().unwrap();
+    let params = |fixture: &Fixture, seed| {
+        paint_params(fixture, BODY, &KIT, seed)
+            .unwrap()
+            .unwrap()
+            .colour
+    };
     let first = params(&fixture, 1);
     let numbers = |params: &recipe::Params, name: &str| params[name].numbers().unwrap().to_vec();
     assert_eq!(numbers(&first, "g_flPatternTexCoordScale"), [1.0]);
@@ -36,6 +59,78 @@ fn the_seed_rolls_only_the_listed_variables_within_their_bounds() {
     // The body's inputs and the econ instance reach the generation too.
     assert_eq!(numbers(&first, "g_flUvScale1"), [0.5]);
     assert_eq!(first["g_tColor"], Value::Text("base".to_owned()));
+}
+
+#[test]
+fn conditional_glove_rolls_read_the_selected_seed_input() {
+    let roll = |offset: &str, seed: &str| {
+        mutator(
+            "RANDOM_ROLL_INPUT_VARIABLES",
+            vec![
+                (
+                    "m_vecConditions",
+                    equals("material_seed", "seed_offset", offset),
+                ),
+                ("m_strRandomRollInputVars_SeedInputVar", string(seed)),
+                (
+                    "m_vecRandomRollInputVars_InputVarsToRoll",
+                    list([string("placement.x")]),
+                ),
+            ],
+        )
+    };
+    let procedure = object([
+        (
+            "m_vecCompositeInputContainers",
+            list([
+                container(
+                    "placement",
+                    "LOOSE_VARIABLES",
+                    vec![("m_vecLooseVariables", list([ranged("x", 0.0, 0.0, 1.0)]))],
+                ),
+                container(
+                    "econ_instance",
+                    "LOOSE_VARIABLES",
+                    vec![(
+                        "m_vecLooseVariables",
+                        list([loose(
+                            "g_nRandomSeedAlt",
+                            "INTEGER1",
+                            vec![("m_nValueIntX", Kv3Value::Integer(17))],
+                        )]),
+                    )],
+                ),
+            ]),
+        ),
+        (
+            "m_vecPropertyMutators",
+            list([
+                roll("0", "econ_instance.g_nRandomSeed"),
+                roll("1", "econ_instance.g_nRandomSeedAlt"),
+                mutator(
+                    "GENERATE_TEXTURE",
+                    vec![
+                        ("m_strGenerateTexture_TargetParam", string("g_tColor")),
+                        ("m_strGenerateTexture_InitialContainer", string("placement")),
+                    ],
+                ),
+            ]),
+        ),
+    ]);
+    let composite = recipe::Composite::for_target(&[procedure], BODY, &[]).unwrap();
+    let placement = |offset, seed| {
+        let flags =
+            recipe::Params::from([("seed_offset".to_owned(), Value::Numbers(vec![offset]))]);
+        let inputs = std::collections::BTreeMap::from([("material_seed", flags)]);
+        composite
+            .bake_params(&inputs, seed)
+            .unwrap()
+            .unwrap()
+            .colour["x"]
+            .clone()
+    };
+    assert_eq!(placement(1.0, 3), placement(0.0, 17));
+    assert_ne!(placement(0.0, 3), placement(0.0, 17));
 }
 
 #[test]
@@ -112,7 +207,9 @@ fn anodized_paint_colours_the_metal_where_the_red_mask_is_set() {
     fixture
         .images
         .insert("masks".to_owned(), solid([255, 0, 0, 255]));
-    assert_eq!(baked(&fixture, &KIT, 0, 0.0, 1).mips[0], [255, 128, 0, 102]);
+    // The anodized multicolour combo takes its metalness directly from
+    // the red mask even when a generic paint scalar is present.
+    assert_eq!(baked(&fixture, &KIT, 0, 0.0, 1).mips[0], [255, 128, 0, 255]);
     fixture
         .images
         .insert("masks".to_owned(), solid([0, 0, 0, 255]));
@@ -338,4 +435,216 @@ fn paint_bake_propagates_pearlescent_scale() {
     );
     let bake = baked(&fixture, &KIT, 0, 0.0, 1);
     assert!((bake.pearlescent_scale - 2.5).abs() < 1e-6);
+}
+
+#[test]
+fn surface_generation_can_disable_template_textures_independently_of_the_colour_pass() {
+    // Fade's airbrush template enables both inputs. Its g_tMetalness
+    // instructions selectively replace those defaults with scalar roughness
+    // and unmasked paint coverage.
+    let mut fixture = fixture(
+        &[
+            ("F_PAINT_STYLE", 5),
+            ("F_ROUGHNESS_TEXTURE", 1),
+            ("F_PEARLESCENCE_MASK", 1),
+        ],
+        vec![
+            loose("g_bUseRoughness", "BOOLEAN", vec![]),
+            loose("g_bUsePearlescenceMask", "BOOLEAN", vec![]),
+            loose(
+                "g_flPaintRoughness",
+                "FLOAT1",
+                vec![("m_flValueFloatX", float(0.3))],
+            ),
+        ],
+    );
+    let disable = |flag, condition| {
+        mutator(
+            "SET_VALUE",
+            vec![
+                (
+                    "m_nSetValue_Value",
+                    loose(
+                        flag,
+                        "INTEGER1",
+                        vec![("m_nValueIntX", Kv3Value::Integer(0))],
+                    ),
+                ),
+                ("m_vecConditions", equals("exposed_params", condition, "0")),
+            ],
+        )
+    };
+    let generation = mutator(
+        "GENERATE_TEXTURE",
+        vec![
+            ("m_strGenerateTexture_TargetParam", string("g_tMetalness")),
+            ("m_strGenerateTexture_InitialContainer", string("paint")),
+            (
+                "m_vecTexGenInstructions",
+                list([
+                    copy_keys("composite_inputs"),
+                    copy_keys("exposed_params"),
+                    disable("F_ROUGHNESS_TEXTURE", "g_bUseRoughness"),
+                    disable("F_PEARLESCENCE_MASK", "g_bUsePearlescenceMask"),
+                ]),
+            ),
+        ],
+    );
+    let surface = object([("m_vecPropertyMutators", list([generation]))]);
+    fixture.documents.insert(
+        "shared.vcompmat".to_owned(),
+        document(vec![shared_procedure(vec![]), surface]),
+    );
+    fixture
+        .images
+        .insert("masks".to_owned(), solid([255, 0, 0, 0]));
+    fixture
+        .images
+        .insert("pattern".to_owned(), solid([0, 0, 0, 64]));
+    let inputs = paint_params(&fixture, BODY, &KIT, 0).unwrap().unwrap();
+    assert_eq!(
+        inputs.colour["F_ROUGHNESS_TEXTURE"].numbers(),
+        Some(&[1.0][..])
+    );
+    assert_eq!(
+        inputs.surface.unwrap()["F_ROUGHNESS_TEXTURE"].numbers(),
+        Some(&[0.0][..])
+    );
+    assert_eq!(
+        baked(&fixture, &KIT, 0, 0.0, 1).surface.unwrap(),
+        [77, 255, 255, 255]
+    );
+}
+
+#[test]
+fn weapon_occlusion_is_independent_of_the_paint_cavity_and_no_paint_channels() {
+    // The Fade composite copies a replacement AO texture directly to the
+    // weapon only when the kit explicitly enables it.
+    for (override_ao, expected) in [(false, 212), (true, 177)] {
+        let mut fixture = fixture(
+            &[("F_PAINT_STYLE", 0)],
+            vec![
+                loose(
+                    "g_bOverrideAmbientOcclusion",
+                    "BOOLEAN",
+                    vec![("m_bValueBoolean", Kv3Value::Bool(override_ao))],
+                ),
+                loose(
+                    "g_tFinalAmbientOcclusion",
+                    "RESOURCE_TEXTURE",
+                    vec![("m_strTextureRuntimeResourcePath", string("custom_ao"))],
+                ),
+            ],
+        );
+        fixture.documents.insert(
+            BODY.to_owned(),
+            material(
+                "csgo_weapon.vfx",
+                &[],
+                &[],
+                &[("g_tAmbientOcclusion", "weapon_ao")],
+                &[("composite_inputs", "weapons/inputs.vmat")],
+            ),
+        );
+        fixture.documents.insert(
+            "weapons/inputs.vmat".to_owned(),
+            material(
+                "csgo_composite_inputs.vfx",
+                &[],
+                &[],
+                &[("g_tColor", "base"), ("g_tAmbientOcclusion", "paint_ao")],
+                &[],
+            ),
+        );
+        let copy = mutator(
+            "COPY_PROPERTY",
+            vec![
+                (
+                    "m_strCopyProperty_InputContainerSrc",
+                    string("exposed_params"),
+                ),
+                (
+                    "m_strCopyProperty_InputContainerProperty",
+                    string("g_tFinalAmbientOcclusion"),
+                ),
+                (
+                    "m_strCopyProperty_TargetProperty",
+                    string("g_tAmbientOcclusion"),
+                ),
+                (
+                    "m_vecConditions",
+                    equals("exposed_params", "g_bOverrideAmbientOcclusion", "1"),
+                ),
+            ],
+        );
+        fixture.documents.insert(
+            "shared.vcompmat".to_owned(),
+            document(vec![
+                shared_procedure(vec![]),
+                object([("m_vecPropertyMutators", list([copy]))]),
+            ]),
+        );
+        for (name, value) in [("weapon_ao", 212), ("custom_ao", 177)] {
+            fixture
+                .images
+                .insert(name.to_owned(), solid([value, 0, 0, 255]));
+        }
+        for (no_paint, coverage) in [(0, 255), (255, 0)] {
+            fixture
+                .images
+                .insert("paint_ao".to_owned(), solid([96, 128, 0, no_paint]));
+            let surface = baked(&fixture, &KIT, 0, 0.0, 1).surface.unwrap();
+            assert_eq!(&surface[2..], &[expected, coverage]);
+        }
+    }
+}
+
+#[test]
+fn pearlescence_mask_uses_the_selected_uvs_and_excludes_bare_metal() {
+    // The fixture body halves the pattern scale. The wrapped mask samples
+    // x=0.125 and x=0.375 instead of the two texel centres at 0.25 and 0.75.
+    for (pattern_uvs, expected) in [(0, [0, 255]), (1, [64, 64])] {
+        let mut fixture = fixture(&[], vec![]);
+        fixture.documents.insert(
+            "paint.vmat".to_owned(),
+            material(
+                "csgo_customweapon.vfx",
+                &[
+                    ("F_PAINT_STYLE", 4),
+                    ("F_PEARLESCENCE_MASK", 1),
+                    ("g_bPearlescenceMaskUsesPatternUVs", pattern_uvs),
+                ],
+                &[("g_flPearlescentScale", -0.5)],
+                &[
+                    ("g_tPattern", "pattern"),
+                    ("g_tWear", "wear"),
+                    ("g_tGrunge", "grunge"),
+                    ("g_tPearlescenceMask", "pearl"),
+                ],
+                &[],
+            ),
+        );
+        fixture.images.insert(
+            "pearl".to_owned(),
+            (2, [0, 255, 255, 255, 255, 0, 0, 255].repeat(2)),
+        );
+        fixture
+            .images
+            .insert("masks".to_owned(), solid([255, 0, 0, 0]));
+        let paint = baked(&fixture, &KIT, 0, 0.0, 2);
+        let packed = paint.surface.unwrap();
+        assert_eq!([packed[3], packed[7]], expected);
+        fixture
+            .images
+            .insert("masks".to_owned(), solid([0, 0, 255, 0]));
+        let bare = baked(&fixture, &KIT, 0, 0.0, 2);
+        assert!(
+            bare.surface
+                .unwrap()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|texel| texel[3] == 0)
+        );
+    }
 }

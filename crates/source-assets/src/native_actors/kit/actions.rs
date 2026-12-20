@@ -192,8 +192,17 @@ pub(super) fn extend_actions(
             {
                 continue;
             }
-            schedule(path.clone(), path.clone());
-            weapon.world_actions.insert(action, path);
+            // World clips share the graph's asset names with locomotion,
+            // reload and fire. This also resolves an outgoing action when
+            // playback has already switched to the next weapon.
+            let name = path
+                .rsplit('/')
+                .next()
+                .and_then(|name| name.strip_suffix(".vnmclip"))
+                .expect("world action clip path")
+                .to_owned();
+            schedule(name.clone(), path);
+            weapon.world_actions.insert(action, name);
         }
     }
     for path in source.package.entries().map(crate::VpkEntry::path) {
@@ -220,15 +229,8 @@ pub(super) fn extend_actions(
         });
         let ladder = file.starts_with("ladder_facing_") || file.starts_with("ladder_back_");
         let shared = folder == "shared"
-            && ([
-                "jump_additive_start",
-                "jump_additive_land",
-                "flinch_head",
-                "flinch_chest",
-                "flinch_stomach",
-            ]
-            .iter()
-            .any(|prefix| file.starts_with(prefix))
+            && (file.starts_with("jump_additive_")
+                || file.starts_with("flinch_")
                 || [
                     "death_chest_b",
                     "death_gut_a",

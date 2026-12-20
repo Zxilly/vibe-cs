@@ -99,6 +99,7 @@ pub(super) fn parse_texture_metadata(
     let mut compressed_mips = None;
     let mut compression = MipCompression::None;
     let mut sprite_sheet = None;
+    let mut motion_vector_distance = 0;
 
     if extra_count > 0 {
         if extra_offset < 8 {
@@ -134,6 +135,11 @@ pub(super) fn parse_texture_metadata(
                 EXTRA_METADATA if size >= 6 => {
                     let candidate_width = read_u16(bytes, payload + 2)?;
                     let candidate_height = read_u16(bytes, payload + 4)?;
+                    if size >= 8 {
+                        // MotionVecMax is signed, even when the display rect describes
+                        // a larger source image than the compiled texture.
+                        motion_vector_distance = read_u16(bytes, payload + 6)?.cast_signed();
+                    }
                     if candidate_width > 0
                         && candidate_height > 0
                         && candidate_width <= width
@@ -209,6 +215,7 @@ pub(super) fn parse_texture_metadata(
         compressed_mips,
         compression,
         sprite_sheet,
+        motion_vector_distance,
         payload_offset: data.end,
     })
 }
@@ -371,7 +378,7 @@ fn mip_size(format: u8, width: u16, height: u16, level: u8) -> Result<usize> {
             .and_then(|blocks| checked_mul(blocks, 8, "BC mip size")),
         2 | 19..=21 => checked_mul(width.div_ceil(4), height.div_ceil(4), "BC block count")
             .and_then(|blocks| checked_mul(blocks, 16, "BC mip size")),
-        3 => checked_mul(width, height, "I8 mip size"),
+        3 | 33 => checked_mul(width, height, "I8 or R8_UNORM mip size"),
         4 | 28 => checked_mul(width, height, "RGBA mip pixels")
             .and_then(|pixels| checked_mul(pixels, 4, "RGBA mip size")),
         10 => checked_mul(width, height, "RGBA16F mip pixels")

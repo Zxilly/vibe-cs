@@ -14,7 +14,7 @@ use super::{
     super::{
         BASE_LAYER, MapRenderBatch, MapRenderReport, ModelSkip, SkippedModel, WorldVisibility,
         material,
-        model::Model,
+        model::{Model, material_overrides},
         streams::{self, Override, Painted, Tally},
         visibility,
     },
@@ -206,7 +206,7 @@ impl<S: AssetSource> Assembler<'_, S> {
             overlay_order: i32::try_from(overlay_order)
                 .map_err(|_| invalid("overlay render order"))?,
         };
-        let skin = skin(&model, text(object, "m_skin")?);
+        let skin = material_overrides(&model.material_groups, text(object, "m_skin")?);
         let clusters = if let Some(pvs) = visibility.as_deref() {
             if let Some(clusters) = pvs.volume.members(object, membership, false)? {
                 clusters
@@ -307,29 +307,6 @@ pub(super) fn transform_clusters<'a>(
         }))
     }));
     visibility.clusters(min, max)
-}
-
-/// The material replacements a named skin makes. Unknown names, like the
-/// default ones, keep the model's own materials.
-pub(in crate::map_render) fn skin<'a>(model: &'a Model, name: &str) -> HashMap<&'a str, &'a str> {
-    if matches!(name, "" | "0" | "default") {
-        return HashMap::new();
-    }
-    let Some((default, others)) = model.material_groups.split_first() else {
-        return HashMap::new();
-    };
-    others
-        .iter()
-        .find(|(group, _)| group == name)
-        .map(|(_, materials)| {
-            default
-                .1
-                .iter()
-                .map(String::as_str)
-                .zip(materials.iter().map(String::as_str))
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 /// The world node's replacement material for one draw call of a scene object. A

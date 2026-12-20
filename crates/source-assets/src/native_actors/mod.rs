@@ -20,7 +20,9 @@ mod physics;
 mod skinned;
 mod skins;
 mod stickers;
+mod twists;
 pub use ao_proxy::{NativeAoCapsule, NativeAoLut};
+pub use twists::NativeTwistConstraint;
 #[cfg(test)]
 mod tests;
 mod types;
@@ -36,8 +38,8 @@ pub use cosmetics_spec::{
 };
 pub use nametag::{NAMETAG_MAX_CHARS, NAMETAG_TEXTURE_SIZE, NametagText, rasterize_nametag};
 pub use physics::{
-    NativeRagdollBody, NativeRagdollCapsule, NativeRagdollJoint, NativeRagdollJointKind,
-    NativeRagdollPhysics, NativeRagdollSphere,
+    NativeRagdollBody, NativeRagdollCapsule, NativeRagdollDynamics, NativeRagdollJoint,
+    NativeRagdollJointKind, NativeRagdollPhysics, NativeRagdollSphere,
 };
 pub use types::{
     NativeActorBone, NativeActorDetailTexture, NativeActorDraw, NativeActorMaterial,
@@ -214,6 +216,7 @@ impl Cs2AssetStore {
         nametag: Option<NametagText>,
         charm: Option<CharmSpec>,
         first_person: bool,
+        material_group: Option<&str>,
     ) -> Result<NativeSkinnedModel> {
         with_source(self, |source| {
             let role = if first_person {
@@ -222,7 +225,15 @@ impl Cs2AssetStore {
                 NativeModelRole::ThirdPerson
             };
             load_weapon_from_source(
-                source, item_def, paint, stickers, stattrak, nametag, charm, role,
+                source,
+                item_def,
+                paint,
+                stickers,
+                stattrak,
+                nametag,
+                charm,
+                role,
+                material_group,
             )
         })
     }
@@ -304,6 +315,7 @@ impl Cs2AssetStore {
                         None,
                         None,
                         NativeModelRole::ThirdPerson,
+                        None,
                     )
                     .ok()?;
                     Some((name.to_owned(), model))

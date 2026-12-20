@@ -8,6 +8,14 @@ use crate::{
 };
 
 #[test]
+fn effect_vertex_color_scales_linear_radiance_and_opacity() {
+    let tint = [128, 255, 32, 200];
+    assert_eq!(painted_tint(tint, [255; 4]), tint);
+    assert_eq!(painted_tint(tint, [128, 128, 255, 64]), [93, 188, 32, 50]);
+    assert_eq!(painted_tint(tint, [0; 4]), [0; 4]);
+}
+
+#[test]
 fn separates_backdrop_gains_from_direction_and_tint() {
     let float = |name, value| {
         object([
@@ -186,6 +194,16 @@ fn installed(
     check(effects, &mut assets);
 }
 
+// World placement may partition one material into batches with different
+// normal streams. Count authored triangles independent of this grouping.
+fn material_triangles(effects: &SkyEffectsBundle) -> BTreeMap<&str, usize> {
+    let mut counts = BTreeMap::new();
+    for layer in &effects.layers {
+        *counts.entry(layer.material.as_str()).or_default() += layer.triangles.len();
+    }
+    counts
+}
+
 #[test]
 #[ignore = "requires VIBE_CS2_INSTALL pointing at a real CS2 installation"]
 fn extracts_installed_sky_effects() {
@@ -194,7 +212,8 @@ fn extracts_installed_sky_effects() {
     ))
     .unwrap();
     installed(&store, "de_mirage", |effects, assets| {
-        assert_eq!(effects.layers.len(), 4);
+        let counts = material_triangles(&effects);
+        assert_eq!(counts.len(), 4);
         let find = |name: &str| {
             effects
                 .layers
@@ -203,7 +222,18 @@ fn extracts_installed_sky_effects() {
                 .unwrap()
         };
         let clouds = find("materials/effects/clouds_001.vmat");
-        assert_eq!(clouds.triangles.len(), 270);
+        assert_eq!(counts[clouds.material.as_str()], 270);
+        let cloud_tints = effects
+            .layers
+            .iter()
+            .filter(|layer| layer.material == clouds.material)
+            .flat_map(|layer| &layer.tints);
+        assert!(cloud_tints.clone().any(|rgba| rgba[3] < 255));
+        assert!(
+            cloud_tints
+                .clone()
+                .any(|rgba| rgba[..3] != clouds.tints[0][..3])
+        );
         let p = &clouds.params;
         assert_eq!(p.blend, SkyEffectBlend::Translucent);
         assert!(!p.fog_enabled);
@@ -247,14 +277,14 @@ fn extracts_installed_sky_effects() {
         }
         for name in ["sun_disc_glow_001", "sun_glow_001"] {
             let layer = find(&format!("materials/effects/glows/{name}.vmat"));
-            assert_eq!(layer.triangles.len(), 2);
+            assert_eq!(counts[layer.material.as_str()], 2);
             assert_eq!(layer.params.blend, SkyEffectBlend::Additive);
         }
         let dust = find("materials/effects/smoke/dust_002_skybox.vmat");
-        assert_eq!(dust.triangles.len(), 26);
+        assert_eq!(counts[dust.material.as_str()], 26);
         assert!(dust.params.depth_feather.is_some());
     });
-    for (map, count, total, material, material_triangles) in [
+    for (map, count, total, material, expected) in [
         ("de_anubis", 3, 450, "vertigo_clouds_001.vmat", 304),
         ("de_inferno", 2, 18, "cloud_001_b.vmat", 16),
         ("de_nuke", 4, 932, "nuke_clouds_003.vmat", 270),
@@ -263,7 +293,8 @@ fn extracts_installed_sky_effects() {
         ("de_dust2", 3, 98, "dust_001_skybox.vmat", 36),
     ] {
         installed(&store, map, |effects, _| {
-            assert_eq!(effects.layers.len(), count, "{map}");
+            let counts = material_triangles(&effects);
+            assert_eq!(counts.len(), count, "{map}");
             assert_eq!(
                 effects
                     .layers
@@ -274,11 +305,9 @@ fn extracts_installed_sky_effects() {
                 "{map}"
             );
             assert!(
-                effects
-                    .layers
+                counts
                     .iter()
-                    .any(|layer| layer.material.ends_with(material)
-                        && layer.triangles.len() == material_triangles),
+                    .any(|(name, &triangles)| name.ends_with(material) && triangles == expected),
                 "{map}: {material}"
             );
         });

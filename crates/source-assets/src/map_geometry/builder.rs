@@ -6,13 +6,28 @@ use crate::{Kv3Value, Result, closed_triangle_components};
 #[derive(Default)]
 pub(super) struct Builder {
     pub(super) geometry: MapGeometry,
+    pub(super) for_shots: bool,
     welded: HashMap<[i32; 3], u32>,
 }
 
 impl Builder {
+    pub(super) fn shots() -> Self {
+        Self {
+            for_shots: true,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn mesh(&mut self, vertices: &[u32], triangles: &[[u32; 3]]) -> Result<()> {
         if triangles.len() > MAX_TRIANGLES {
             return Err(invalid("world triangle limit exceeded"));
+        }
+        // The shot index needs the exact hit point, not watertight shells.
+        if self.for_shots {
+            for triangle in triangles {
+                self.triangle(vertices, triangle.map(|index| index as usize))?;
+            }
+            return Ok(());
         }
         let mut emitted = Vec::with_capacity(triangles.len());
         for triangle in triangles {
@@ -119,6 +134,9 @@ impl Builder {
                 self.triangle(&quad, [0, 2, 3])?;
             }
         }
+        if self.for_shots {
+            return Ok(());
+        }
         let mut solid = rings.into_iter().flatten().collect::<Vec<_>>();
         solid.sort_unstable();
         solid.dedup();
@@ -138,15 +156,19 @@ impl Builder {
         {
             return Err(invalid("invalid world vertex"));
         }
-        let key = point.map(|value| (value * QUANTIZATION).round() as i32);
-        if let Some(index) = self.welded.get(&key) {
-            return Ok(*index);
-        }
         if self.geometry.vertices.len() >= MAX_TRIANGLES * 3 {
             return Err(invalid("world vertex limit exceeded"));
         }
         let index = u32::try_from(self.geometry.vertices.len())
             .map_err(|_| invalid("world vertex index overflow"))?;
+        if self.for_shots {
+            self.geometry.vertices.push(point);
+            return Ok(index);
+        }
+        let key = point.map(|value| (value * QUANTIZATION).round() as i32);
+        if let Some(index) = self.welded.get(&key) {
+            return Ok(*index);
+        }
         self.geometry
             .vertices
             .push(key.map(|value| value as f32 / QUANTIZATION));
@@ -202,6 +224,9 @@ impl Builder {
             for pair in polygon[1..].windows(2) {
                 self.triangle(vertices, [polygon[0], pair[0], pair[1]])?;
             }
+        }
+        if self.for_shots {
+            return Ok(());
         }
         let mut solid = vertices.to_vec();
         solid.sort_unstable();

@@ -207,6 +207,73 @@ fn excludes_invisible_bullet_faces_without_certifying_the_remaining_open_shell()
 }
 
 #[test]
+fn shot_geometry_keeps_invisible_blockers_and_ignores_player_and_los_clips() {
+    let mut fixture = surface_filter_fixture(&[0, 1, 0, 0], 0);
+    assert_eq!(extract(&fixture).unwrap().triangles.len(), 3);
+    let shots = super::shots::extract(&fixture).unwrap();
+    assert_eq!(shots.triangles.len(), 4);
+    assert_eq!(shots.first_sky_triangle, 4);
+
+    for (tags, solid) in [
+        (vec!["playerclip", "npcclip"], false),
+        (vec!["blocklos"], false),
+        (vec!["passbullets", "window"], false),
+        (vec!["solid", "passbullets"], false),
+        (vec!["window"], true),
+        (vec!["blocklight", "blocklos", "solid"], true),
+    ] {
+        let Kv3Value::Object(fields) = &mut fixture else {
+            unreachable!()
+        };
+        fields.insert(
+            "m_collisionAttributes".to_owned(),
+            Kv3Value::Array(vec![attribute(&tags)]),
+        );
+        assert_eq!(super::shots::extract(&fixture).is_ok(), solid, "{tags:?}");
+    }
+}
+
+#[test]
+#[ignore = "requires VIBE_CS2_INSTALL pointing at a real CS2 installation"]
+fn extracts_installed_competitive_shot_meshes() {
+    let root = std::path::PathBuf::from(std::env::var_os("VIBE_CS2_INSTALL").unwrap());
+    for map in [
+        "de_mirage",
+        "de_dust2",
+        "de_inferno",
+        "de_nuke",
+        "de_ancient",
+        "de_anubis",
+        "de_train",
+        "de_overpass",
+    ] {
+        let archive =
+            crate::VpkArchive::open(root.join(format!("game/csgo/maps/{map}.vpk"))).unwrap();
+        let bytes = archive
+            .read(&format!("maps/{map}/world_physics.vmdl_c"))
+            .unwrap();
+        let mesh = super::extract_shot_geometry(&bytes).unwrap_or_else(|e| panic!("{map}: {e}"));
+        assert!(mesh.first_sky_triangle > 10_000, "{map}");
+        assert!(
+            mesh.triangles
+                .iter()
+                .flatten()
+                .all(|&i| (i as usize) < mesh.vertices.len()),
+            "{map}"
+        );
+        let sky_faces = mesh.triangles.len() - mesh.first_sky_triangle;
+        if map == "de_mirage" {
+            assert!(sky_faces > 0);
+        }
+        eprintln!(
+            "{map}: {} vertices, {} solid faces, {sky_faces} sky faces",
+            mesh.vertices.len(),
+            mesh.first_sky_triangle
+        );
+    }
+}
+
+#[test]
 fn keeps_solids_and_filters_tool_collision_without_guessing_unknown_tags() {
     assert!(is_occluder(&attribute(&[])).unwrap());
     assert!(

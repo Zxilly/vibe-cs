@@ -215,6 +215,30 @@ fn composes_children_with_their_parents_and_reads_every_vector_form() {
 }
 
 #[test]
+fn model_sequence_preserves_independent_bone_scaling() {
+    let data = skeleton(&[(-1, [0.0; 3]), (0, [0.0; 3]), (1, [0.0, 0.0, 2.0])]);
+    let model = crate::map_render::model::Model {
+        rig: Some(rig(
+            &data,
+            "thrown",
+            &[(
+                "CCompressedStaticFloat",
+                "Scale",
+                vec![1, 2],
+                bytes(&[1.5, 0.0001]),
+            )],
+        )),
+        ..Default::default()
+    };
+    assert!(model.first_frame_bones("absent").unwrap().is_empty());
+    let pose = model.first_frame_bones("thrown").unwrap();
+    assert_eq!(pose.len(), 3);
+    assert_eq!(pose[0], Transform::IDENTITY.0);
+    near(Transform(pose[1]).apply([1.0, 0.0, 0.0]), [1.5, 0.0, 0.0]);
+    near(Transform(pose[2]).apply([1.0, 0.0, 0.0]), [0.0, 0.0, 3.0]);
+}
+
+#[test]
 fn leaves_the_bind_pose_when_bones_differ_or_an_animation_cannot_be_read() {
     let data = skeleton(&[(-1, [0.0; 3]), (-1, [0.0; 3])]);
     let vector = "CCompressedStaticFullVector3";

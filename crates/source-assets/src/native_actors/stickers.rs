@@ -42,7 +42,7 @@ pub(super) struct Sticker {
     scratch_strength: f32,
     wear_bias: [f32; 2],
     tint: [f32; 3],
-    saturation: f32,
+    desaturation: f32,
     colour_boost: f32,
     sfx_boost: f32,
     albedo_levels: [f32; 3],
@@ -285,7 +285,10 @@ impl Sticker {
                 tint: params
                     .vector("g_vColorTintSticker0", [1.0; 3])
                     .map(srgb_to_linear),
-                saturation: number("g_flTintSaturateSticker0", 1.0),
+                // Both csgo_weapon and csgo_weapon_sticker declare
+                // Expression(1-this). Their shader receives the weight
+                // towards luminance, not the authored saturation.
+                desaturation: 1.0 - number("g_flTintSaturateSticker0", 1.0),
                 colour_boost: number("g_flColorBoostSticker0", 1.0),
                 sfx_boost: number("g_flSfxColorBoostSticker0", 1.0),
                 albedo_levels: params.vector("g_vAlbedoLevels", [0.045, 0.737, 0.85]),

@@ -13,7 +13,10 @@ use super::super::{
     Assembler, AssetSource, MapRenderBatch, MapRenderReport, Model, Packages, entities, invalid,
     items, probes, text,
 };
-use crate::{Kv3Value, Result, SourceAssetError, VpkArchive};
+use crate::{
+    Kv3Value, Result, SourceAssetError, VpkArchive,
+    material::{linear_to_srgb, srgb_to_linear},
+};
 
 use super::parameter;
 
@@ -296,9 +299,35 @@ fn required(source: &mut impl AssetSource, name: &str) -> Result<Kv3Value> {
         .ok_or_else(|| SourceAssetError::EntryNotFound(format!("{name}_c")))
 }
 
-fn layer(batch: MapRenderBatch, materials: &HashMap<String, Kv3Value>) -> Result<SkyEffectLayer> {
+/// COLOR0 modulates the effect's radiance and opacity in linear space.
+/// The GPU decodes the packed sRGB tint before interpolating the triangle.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "product of two normalized byte values"
+)]
+fn painted_tint(tint: [u8; 4], color: [u8; 4]) -> [u8; 4] {
+    std::array::from_fn(|channel| {
+        let value = f32::from(tint[channel]) / 255.0;
+        let paint = f32::from(color[channel]) / 255.0;
+        let encoded = if channel == 3 {
+            value * paint
+        } else {
+            linear_to_srgb(srgb_to_linear(value) * paint)
+        };
+        (encoded * 255.0).round() as u8
+    })
+}
+
+fn layer(
+    mut batch: MapRenderBatch,
+    materials: &HashMap<String, Kv3Value>,
+) -> Result<SkyEffectLayer> {
     let params = SkyEffectParams::read(&materials[&batch.material])
         .map_err(|error| invalid(format!("{}: {error}", batch.material)))?;
+    for (tint, color) in batch.tints.iter_mut().zip(batch.colors) {
+        *tint = painted_tint(*tint, color);
+    }
     Ok(SkyEffectLayer {
         material: batch.material,
         normals: probes::normals(&batch.positions, &batch.triangles),

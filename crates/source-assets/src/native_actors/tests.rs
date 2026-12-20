@@ -14,6 +14,52 @@ use crate::map_render::{
     pose::{Bone, Motion},
 };
 
+#[test]
+fn agent_twist_uses_the_bone_tokens_and_slave_weight_from_vmdl_text() {
+    use crate::Kv3Value::{Object, String as Text};
+
+    let bones = ["hand_r", "arm_lower_R_TWIST"].map(|name| Bone {
+        name: name.into(),
+        parent: None,
+        bind: Motion::IDENTITY,
+    });
+    let parse = |text: &str| {
+        let info = Object(BTreeMap::from([(
+            "m_keyValueText".into(),
+            Text(text.into()),
+        )]));
+        let data = Object(BTreeMap::from([("m_modelInfo".into(), info)]));
+        twists::constraints(&data, &bones)
+    };
+    let text = r#"
+        BoneConstraintList = [
+            { _class = "CPointConstraint" },
+            {
+                _class = "CTiltTwistConstraint"
+                m_slaves = [ { m_nBoneHash = 2861220322 m_flWeight = 0.5 }, ]
+                m_targets = [
+                    {
+                        m_qOffset = [ 0.684638, -0.0025270376, 0.03596654, 0.72799087 ]
+                        m_nBoneHash = 3782808388 m_flWeight = 1.0
+                    },
+                ]
+                m_nTargetAxis = 0
+                m_nSlaveAxis = 0
+            },
+        ]"#;
+    assert_eq!(
+        parse(text).unwrap(),
+        [NativeTwistConstraint {
+            bone: 1,
+            target: 0,
+            weight: 0.5,
+            offset: [0.684_638, -0.002_527_037_6, 0.035_966_54, 0.727_990_87],
+        }]
+    );
+    assert!(parse(&text.replace("0.684638", "NaN")).is_err());
+    assert!(parse(&text.replace("3782808388", "0")).is_err());
+}
+
 fn synthetic_world_skeleton() -> nm::Skeleton {
     nm::Skeleton {
         names: vec![
@@ -340,6 +386,66 @@ fn assembled_into_model_omits_uvs2_when_absent_and_fills_fallback_normals() {
 
 #[test]
 #[ignore = "requires VIBE_CS2_INSTALL pointing at a real CS2 installation"]
+fn installed_smoke_material_groups_recolor_the_same_held_and_thrown_body() {
+    let store = Cs2AssetStore::open(std::env::var_os("VIBE_CS2_INSTALL").unwrap()).unwrap();
+    for first_person in [false, true] {
+        let [default, ct, t] = [None, Some("smoke_ct"), Some("smoke_t")].map(|group| {
+            store
+                .load_native_weapon(45, None, [None; 5], false, None, None, first_person, group)
+                .unwrap()
+        });
+        let color = |model: &NativeSkinnedModel| {
+            let material = &model.materials[model.draws[0].material];
+            let mip = &model.textures[material.albedo.unwrap()].mips[0];
+            crc32fast::hash(&mip.data)
+        };
+        assert_ne!(color(&default), color(&ct));
+        assert_ne!(color(&default), color(&t));
+        assert_ne!(color(&ct), color(&t));
+        assert_eq!(ct.positions, t.positions);
+        assert_eq!(ct.indices, t.indices);
+        assert_eq!(ct.thrown_bones, t.thrown_bones);
+        assert_eq!(ct.thrown_bones.is_empty(), first_person);
+    }
+}
+
+#[test]
+#[ignore = "requires VIBE_CS2_INSTALL pointing at a real CS2 installation"]
+fn installed_grenade_sequences_scale_the_body_and_hide_released_parts() {
+    let store = Cs2AssetStore::open(std::env::var_os("VIBE_CS2_INSTALL").unwrap()).unwrap();
+    for (item, scale) in [
+        (43, 1.5),
+        (44, 1.3),
+        (45, 1.6),
+        (46, 1.0),
+        (47, 1.5),
+        (48, 1.5),
+    ] {
+        let model = store
+            .load_native_weapon(item, None, [None; 5], false, None, None, false, None)
+            .unwrap();
+        assert_eq!(model.thrown_bones.len(), model.bones.len(), "item {item}");
+        let bone_scale = |name: &str| {
+            let index = model
+                .bones
+                .iter()
+                .position(|bone| bone.name == name)
+                .unwrap();
+            let [x, y, z, _] = model.thrown_bones[index][0];
+            (x * x + y * y + z * z).sqrt()
+        };
+        if item == 46 {
+            assert!(bone_scale("lighter") < 0.001);
+        } else {
+            assert!((bone_scale("weapon_offset") - scale).abs() < 0.001);
+            assert!(bone_scale("pin") < 0.001);
+            assert!(bone_scale("handle") < 0.001);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires VIBE_CS2_INSTALL pointing at a real CS2 installation"]
 fn ragdoll_physics_reads_installed_ct_and_t() {
     let store = Cs2AssetStore::open(std::env::var_os("VIBE_CS2_INSTALL").unwrap()).unwrap();
     let pack = store.load_native_actor_pack().unwrap();
@@ -358,6 +464,17 @@ fn ragdoll_physics_reads_installed_ct_and_t() {
         let mut capsules = 0;
         for body in &physics.bodies {
             assert!(body.mass.is_finite() && body.mass > 0.0);
+            let dynamics = body.dynamics;
+            assert!((dynamics.inertia_scale - 7.0).abs() < 1e-5);
+            assert!(dynamics.linear_damping.abs() < 1e-5);
+            let angular = match body.bone_name.as_str() {
+                "head_0" => 3.0,
+                "hand_l" | "hand_r" => 1.0,
+                _ => 2.0,
+            };
+            assert!((dynamics.angular_damping - angular).abs() < 1e-5);
+            assert!((dynamics.friction - 0.8).abs() < 1e-5);
+            assert!((dynamics.restitution - 0.25).abs() < 1e-5);
             for capsule in &body.capsules {
                 capsules += 1;
                 assert!(capsule.radius.is_finite() && capsule.radius > 0.0);
@@ -428,6 +545,17 @@ fn real_install_loads_animation_kit_agents_gloves_and_painted_weapons() {
     );
     assert!(ak.reload.is_some());
     assert!(!ak.viewmodel_actions.is_empty());
+    for (item, branch, name) in [
+        (45, "throw_underhand", "throw_underhand_grenade"),
+        (507, "draw", "draw_karambit"),
+        (515, "draw2", "draw2_butterfly"),
+    ] {
+        let weapon = kit.weapon_by_item(item).unwrap();
+        assert_eq!(weapon.world_actions[branch], name);
+        let clip = kit.action_clip(name).unwrap();
+        assert_eq!(clip.skeleton_id, 0);
+        assert!(!clip.additive);
+    }
     assert!(
         kit.action_clips
             .values()
@@ -472,6 +600,22 @@ fn real_install_loads_animation_kit_agents_gloves_and_painted_weapons() {
         .expect("first-person 1024px arms with custom gloves");
     assert_eq!(fp_arms.role, NativeModelRole::FirstPerson);
     assert_eq!(fp_arms.rig.as_deref(), Some(VIEWMODEL));
+    assert_eq!(fp_arms.twist_constraints, tp_agent.twist_constraints);
+    for (bone, target, weight) in [
+        ("arm_lower_L_TWIST", "hand_L", 0.5),
+        ("arm_lower_L_TWIST1", "hand_L", 1.),
+        ("arm_lower_R_TWIST", "hand_R", 0.5),
+        ("arm_lower_R_TWIST1", "hand_R", 1.),
+        ("arm_upper_R_TWIST", "arm_upper_R", -1.),
+    ] {
+        let driver = fp_arms
+            .twist_constraints
+            .iter()
+            .find(|c| fp_arms.bones[c.bone].name == bone)
+            .expect("procedural arm twist");
+        assert_eq!(fp_arms.bones[driver.target].name, target);
+        assert!((driver.weight - weight).abs() < f32::EPSILON);
+    }
     assert!(
         fp_arms
             .textures
@@ -498,6 +642,7 @@ fn real_install_loads_animation_kit_agents_gloves_and_painted_weapons() {
                 anchor: None,
             }),
             true,
+            None,
         )
         .expect("painted AK-47 with accessories");
     assert_eq!(ak_model.role, NativeModelRole::FirstPerson);

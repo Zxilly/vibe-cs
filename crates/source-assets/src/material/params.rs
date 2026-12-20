@@ -12,6 +12,14 @@ pub(crate) fn srgb_to_linear(encoded: f32) -> f32 {
     }
 }
 
+pub(crate) fn linear_to_srgb(linear: f32) -> f32 {
+    if linear <= 0.003_130_8 {
+        linear * 12.92
+    } else {
+        1.055 * linear.powf(1.0 / 2.4) - 0.055
+    }
+}
+
 /// The `{ m_name, value }` lists of a material.
 pub(crate) struct Params<'a>(pub(crate) &'a Kv3Value);
 

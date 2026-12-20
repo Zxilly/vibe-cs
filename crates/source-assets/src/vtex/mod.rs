@@ -13,7 +13,7 @@ mod material;
 mod tests;
 
 pub(crate) use archive::{
-    archive_texture_header, read_vtex_archive_level, read_vtex_archive_rgba_level,
+    VtexSprite, archive_texture_header, read_vtex_archive_level, read_vtex_archive_rgba_level,
     read_vtex_archive_sprite, read_vtex_level, sprite_sheet_extra,
 };
 pub use browser::{decode_vtex_to_browser_image, decode_vtex_to_browser_image_with_limits};
@@ -102,6 +102,7 @@ struct TextureMetadata {
     compressed_mips: Option<Vec<usize>>,
     compression: MipCompression,
     sprite_sheet: Option<Range<usize>>,
+    motion_vector_distance: i16,
     payload_offset: usize,
 }
 

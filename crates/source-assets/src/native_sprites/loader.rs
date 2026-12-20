@@ -2,18 +2,17 @@ use crate::{
     Encoding, NativeMip, NativeTexture, Resource, Result, SourceAssetError, VpkArchive, VtexMip,
     decode_vtex_to_browser_image,
     vtex::{
-        read_rgba_volume, read_vtex_archive_level, read_vtex_archive_rgba_level,
+        VtexSprite, read_rgba_volume, read_vtex_archive_level, read_vtex_archive_rgba_level,
         read_vtex_archive_sprite, read_vtex_level,
     },
 };
 
-use super::{NativeNoiseVolume3d, NativeSpriteSheet, sheet::read_sequences};
+use super::{NativeNoiseVolume3d, NativeSpriteMotion, NativeSpriteSheet, sheet::read_sequences};
 
 const SMOKE_NOISE_EDGE: u16 = 128;
 const BLUE_NOISE: &str = "textures/dev/blue_noise_256.vtex_c";
-const FLASH_SPRITE: &str = "materials/particle/particle_flares/aircraft_blue.vtex_c";
-const FLASH_SPRITE_EDGE: u32 = 256;
-const BLOOD_TILE: u32 = 512;
+const CORE_SPRITE_EDGE: u32 = 256;
+const BLOOD_TILE: u32 = 256;
 
 pub(super) fn read_smoke_noise(bytes: &[u8]) -> Result<NativeNoiseVolume3d> {
     let resource = Resource::parse(bytes)?;
@@ -73,17 +72,20 @@ pub(super) fn read_blue_noise(core: Option<&VpkArchive>) -> Result<Option<Native
     }))
 }
 
-pub(super) fn read_flash_sprite(core: Option<&VpkArchive>) -> Result<Option<NativeTexture>> {
+pub(super) fn read_core_sprite(
+    core: Option<&VpkArchive>,
+    path: &str,
+) -> Result<Option<NativeTexture>> {
     let Some(core) = core else {
         return Ok(None);
     };
-    let mip = match read_vtex_archive_level(core, FLASH_SPRITE, FLASH_SPRITE_EDGE) {
+    let mip = match read_vtex_archive_level(core, path, CORE_SPRITE_EDGE) {
         Ok(mip) => mip,
         Err(SourceAssetError::EntryNotFound(_)) => return Ok(None),
         Err(error) => return Err(error),
     };
     if mip.format != 1 || mip.width != mip.height {
-        return Err(invalid_texture("expected a square BC1 flash sprite"));
+        return Err(invalid_texture("expected a square BC1 core sprite"));
     }
     Ok(Some(NativeTexture {
         linear: false,
@@ -102,26 +104,50 @@ pub(super) fn read_sheet(
     max_edge: u32,
     images_per_frame: u32,
 ) -> Result<NativeSpriteSheet> {
-    let (sheet, mip) = read_vtex_archive_sprite(package, path, max_edge)?;
-    let encoding = match mip.format {
+    decode_sheet(
+        read_vtex_archive_sprite(package, path, max_edge)?,
+        images_per_frame,
+    )
+}
+
+pub(super) fn read_moving_sheet(
+    package: &VpkArchive,
+    path: &str,
+    motion_path: &str,
+    max_edge: u32,
+) -> Result<(NativeSpriteSheet, NativeSpriteMotion)> {
+    let base = read_vtex_archive_sprite(package, path, max_edge)?;
+    let motion = read_vtex_archive_sprite(package, motion_path, super::ATLAS_EDGE)?;
+    // MotionVecMax is in texels of the original base atlas. The two sheets
+    // can have different shapes and the color upload can start at a lower mip.
+    let distance = f32::from(motion.motion_vector_distance);
+    let uv_scale = base.atlas_size.map(|edge| distance / f32::from(edge));
+    let mut sheet = decode_sheet(motion, 1)?;
+    sheet.texture.linear = true;
+    Ok((
+        decode_sheet(base, 1)?,
+        NativeSpriteMotion { sheet, uv_scale },
+    ))
+}
+
+fn decode_sheet(raw: VtexSprite, images_per_frame: u32) -> Result<NativeSpriteSheet> {
+    let VtexSprite {
+        sheet,
+        format,
+        mips,
+        ..
+    } = raw;
+    let encoding = match format {
         2 => Encoding::Bc3,
         4 => Encoding::Rgba8,
         19 => Encoding::Bc6h,
+        27 => Encoding::Bc4,
         other => return Err(SourceAssetError::UnsupportedCompiledTextureFormat(other)),
     };
     let sequences = read_sequences(&sheet, images_per_frame)?;
-    Ok(NativeSpriteSheet {
-        texture: NativeTexture {
-            linear: false,
-            encoding,
-            mips: vec![NativeMip {
-                width: mip.width,
-                height: mip.height,
-                data: mip.data,
-            }],
-        },
-        sequences,
-    })
+    let mut texture = texture_from_vtex_mips(encoding, mips);
+    texture.linear = matches!(encoding, Encoding::Bc4 | Encoding::Bc6h);
+    Ok(NativeSpriteSheet { texture, sequences })
 }
 
 pub(super) fn read_rgba_texture(package: &VpkArchive, path: &str) -> Result<NativeTexture> {
@@ -157,15 +183,34 @@ pub(super) fn read_bc7_texture(
     })
 }
 
-pub(super) fn read_blood_tile(package: &VpkArchive, path: &str) -> Result<NativeTexture> {
-    let texture = read_bc7_texture(package, path, BLOOD_TILE)?;
-    let mip = &texture.mips[0];
-    if (mip.width, mip.height) != (BLOOD_TILE, BLOOD_TILE) {
-        return Err(invalid_texture(format!(
-            "expected a 512-square BC7 mip in {path}"
-        )));
+/// Copy the four authored mip levels by BC7 block rows, without decoding
+/// or recompressing. The atlas occupies one 512-square texture per channel.
+pub(super) fn read_blood_atlas(package: &VpkArchive, paths: [&str; 4]) -> Result<NativeTexture> {
+    const ROW_BYTES: usize = BLOOD_TILE as usize / 4 * 16;
+    let mut data = vec![0; (BLOOD_TILE * 2).pow(2) as usize];
+    for (index, path) in paths.into_iter().enumerate() {
+        let tile = read_vtex_archive_level(package, path, BLOOD_TILE)?;
+        if (tile.format, tile.width, tile.height) != (20, BLOOD_TILE, BLOOD_TILE) {
+            return Err(invalid_texture(format!(
+                "expected a {BLOOD_TILE}-square BC7 mip in {path}"
+            )));
+        }
+        let x = index % 2 * ROW_BYTES;
+        let y = index / 2 * data.len() / 2;
+        for (row, bytes) in tile.data.chunks_exact(ROW_BYTES).enumerate() {
+            let offset = y + row * 2 * ROW_BYTES + x;
+            data[offset..offset + ROW_BYTES].copy_from_slice(bytes);
+        }
     }
-    Ok(texture)
+    Ok(NativeTexture {
+        linear: false,
+        encoding: Encoding::Bc7,
+        mips: vec![NativeMip {
+            width: BLOOD_TILE * 2,
+            height: BLOOD_TILE * 2,
+            data,
+        }],
+    })
 }
 
 pub(super) fn read_png_texture(package: &VpkArchive, path: &str) -> Result<NativeTexture> {

@@ -14,6 +14,7 @@ use crate::{NativeRopeSegment, NativeSpriteSheet, Result, map_scene::FogLayer};
 #[cfg(test)]
 use {super::items, crate::SourceAssetError};
 
+mod cable;
 mod effect;
 mod glow;
 mod media;

@@ -63,6 +63,7 @@ fn sample_model() -> NativeSkinnedModel {
     };
     NativeSkinnedModel {
         ao_capsules: Vec::new(),
+        twist_constraints: Vec::new(),
         role: NativeModelRole::ThirdPerson,
         model_path: "agents/models/ctm_sas/ctm_sas.vmdl".to_owned(),
         rig: None,
@@ -93,6 +94,7 @@ fn sample_model() -> NativeSkinnedModel {
         }],
         materials: vec![sample_material(Some(0))],
         textures: vec![tex],
+        thrown_bones: Vec::new(),
         attach_inv_bind: [
             [1.0, 0.0, 0.0, 0.0],
             [0.0, 1.0, 0.0, 0.0],

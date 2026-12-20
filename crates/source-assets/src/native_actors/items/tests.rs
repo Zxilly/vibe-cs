@@ -1,5 +1,13 @@
 use super::*;
 
+#[test]
+fn keeps_the_numbered_inspection_takes_in_the_butterfly_graph() {
+    for action in ["lookat01", "lookat02", "lookat03", "draw", "draw2"] {
+        let path = format!("{VIEW_CLIPS}knife/knife_butterfly/{action}_butterfly.vnmclip");
+        assert_eq!(viewmodel_action(&path), Some(action));
+    }
+}
+
 fn item(name: &str, model: &str, extension: &str) -> SchemaItem {
     SchemaItem {
         name: name.to_owned(),

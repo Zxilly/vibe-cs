@@ -15,7 +15,7 @@ use crate::{
     Resource, Result, VpkArchive,
     cosmetics::ItemSchema,
     decode_kv3,
-    map_render::model::{Mesh, Model, Skinning},
+    map_render::model::{Mesh, Model, Skinning, material_overrides},
 };
 
 const LEGACY_BODY: &str = "body_legacy";
@@ -90,8 +90,11 @@ pub(super) fn load_agent_from_source(
     };
     let meshes = group_meshes(&model, groups);
     let paint = glove.and_then(|g| {
+        let kit = schema.paint_kits.get(&g.paint.kit)?;
         Some((
-            schema.paint_kits.get(&g.paint.kit)?.name.as_str(),
+            kit.composite_material_path
+                .clone()
+                .unwrap_or_else(|| format!("gloves/paints/{}.vcompmat", kit.name)),
             g.paint.seed,
             g.paint.wear,
         ))
@@ -148,6 +151,7 @@ pub(super) fn load_weapon_from_source(
     name_tag: Option<NametagText>,
     charm: Option<CharmSpec>,
     role: NativeModelRole,
+    material_group: Option<&str>,
 ) -> Result<NativeSkinnedModel> {
     let schema = source.schema()?;
     let model_path = schema
@@ -171,7 +175,15 @@ pub(super) fn load_weapon_from_source(
         ))
     });
     let model_bytes = source.read(model_path)?;
-    let model = parse_model_bytes(&model_bytes, model_path)?;
+    let mut model = parse_model_bytes(&model_bytes, model_path)?;
+    if let Some(group) = material_group {
+        let overrides = material_overrides(&model.material_groups, group);
+        for draw in model.meshes.iter_mut().flat_map(|mesh| &mut mesh.draws) {
+            if let Some(&material) = overrides.get(draw.material.as_str()) {
+                material.clone_into(&mut draw.material);
+            }
+        }
+    }
     let meshes = weapon_body(&model, painted.as_ref().map(|&(_, legacy, ..)| legacy));
     let legacy_group = mesh_group(&model, LEGACY_BODY);
     let legacy = meshes
@@ -228,6 +240,9 @@ pub(super) fn load_weapon_from_source(
         &mut assembled,
     )?;
     let mut weapon = assembled.into_model();
+    if role == NativeModelRole::ThirdPerson && model_path.starts_with("weapons/models/grenade/") {
+        weapon.thrown_bones = model.first_frame_bones("thrown")?;
+    }
     if let Some(text) = name_tag {
         nametag::engrave_nametag(&mut weapon, &text);
     }
@@ -261,8 +276,11 @@ fn model_metadata(
         matches.then(|| path.to_owned())
     });
     assembled.role = role;
-    if !weapon && role == NativeModelRole::ThirdPerson {
-        assembled.ao_capsules = super::ao_proxy::capsules(&data, &assembled.bones)?;
+    if !weapon {
+        assembled.twist_constraints = super::twists::constraints(&data, &assembled.bones)?;
+        if role == NativeModelRole::ThirdPerson {
+            assembled.ao_capsules = super::ao_proxy::capsules(&data, &assembled.bones)?;
+        }
     }
     path.clone_into(&mut assembled.model_path);
     assembled.rig = rig;
@@ -369,19 +387,19 @@ impl Colour for Unpainted {
 
 struct GlovePaint<'a> {
     package: &'a VpkArchive,
-    paint: Option<(&'a str, u32, f32)>,
+    paint: Option<(String, u32, f32)>,
     edge: u32,
 }
 
 impl Colour for GlovePaint<'_> {
     fn bake(&self, material: &str) -> Result<Option<PaintBake>> {
-        let Some((kit, seed, wear)) = self.paint else {
+        let Some((composite, seed, wear)) = &self.paint else {
             return Ok(None);
         };
         if !material.starts_with("characters/models/shared/arms/glove_") {
             return Ok(None);
         }
-        bake_glove_paint(self.package, material, kit, seed, wear, self.edge)
+        bake_glove_paint(self.package, material, composite, *seed, *wear, self.edge)
     }
 }
 

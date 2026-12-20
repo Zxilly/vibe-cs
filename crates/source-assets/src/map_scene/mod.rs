@@ -90,6 +90,12 @@ fn load_native_map_scene_inner(
     threads().install(|| {
         let opened = Opened::new(sources, base_package)?;
         let (packages, sky_packages) = opened.search_orders();
+        let physics = read_compiled_resource(
+            &packages,
+            &format!("maps/{}/world_physics.vmdl", sources.map_name),
+        )?;
+        let shot_geometry = crate::map_geometry::extract_shot_geometry(&physics)?;
+        drop(physics);
         let mut render =
             map_render::assemble_packages(&packages, &sky_packages, &sources.map_name)?;
         let mut dynamic = DynamicProps::extract(&render, &packages, &sources.map_name)?;
@@ -139,6 +145,7 @@ fn load_native_map_scene_inner(
 
         let environment_brdf = source.environment_brdf()?;
         let input = native::NativeInput {
+            shot_geometry: shot_geometry.into(),
             batches: render.batches,
             visibility: render.visibility,
             dynamic_props: dynamic.props,

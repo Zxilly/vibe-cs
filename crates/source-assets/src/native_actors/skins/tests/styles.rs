@@ -94,7 +94,7 @@ fn worn_paint_shows_the_base_and_grunge_darkens_by_the_kit_s_wear() {
     };
     let dirty = baked(&fixture, &kit, 0, 1.0, 2);
     assert_eq!(dirty.mips[0][..3], [83, 83, 83]);
-    assert_eq!(dirty.surface.unwrap()[..4], [153, 102, 255, 0]);
+    assert_eq!(dirty.surface.unwrap()[..4], [153, 102, 255, 255]);
 }
 
 #[test]
@@ -272,6 +272,74 @@ fn spray_keeps_accent_mask_colours_where_the_body_mask_is_clear() {
 }
 
 #[test]
+fn multicolour_anodize_keeps_the_butterfly_grip_and_paints_its_inlay() {
+    // The butterfly has a red blade, red + green inlays and blue-only
+    // handles. The Ruby palette would tint the grips red if B enabled paint.
+    let mut fixture = fixture(
+        &[("F_PAINT_STYLE", 4)],
+        vec![
+            colour("g_vColor0", [234, 55, 87]),
+            colour("g_vColor2", [144, 52, 15]),
+            colour("g_vColor3", [186, 37, 67]),
+        ],
+    );
+    fixture
+        .images
+        .insert("base".to_owned(), solid([61, 61, 63, 255]));
+    fixture
+        .images
+        .insert("pattern".to_owned(), solid([0, 0, 0, 255]));
+    for (mask, expected) in [
+        ([255, 0, 0, 0], [234, 55, 87, 255]),
+        ([255, 255, 0, 0], [144, 52, 15, 255]),
+        ([255, 0, 255, 0], [186, 37, 67, 255]),
+        ([0, 0, 255, 0], [61, 61, 63, 255]),
+        ([0, 255, 0, 0], [61, 61, 63, 255]),
+    ] {
+        fixture.images.insert("masks".to_owned(), solid(mask));
+        assert_eq!(baked(&fixture, &KIT, 0, 0.0, 1).mips[0], expected);
+    }
+}
+
+#[test]
+fn multicolour_anodize_reads_blade_roughness_from_pattern_alpha_and_keeps_inlay_gloss() {
+    let mut fixture = fixture(&[], vec![]);
+    fixture.documents.insert(
+        "paint.vmat".to_owned(),
+        material(
+            "csgo_customweapon.vfx",
+            &[("F_PAINT_STYLE", 4)],
+            &[("g_flPaintRoughness", 0.2)],
+            &[
+                ("g_tPattern", "pattern"),
+                ("g_tWear", "wear"),
+                ("g_tGrunge", "grunge"),
+            ],
+            &[],
+        ),
+    );
+    fixture
+        .images
+        .insert("metal".to_owned(), solid([160, 8, 0, 255]));
+    for (mask, alpha, roughness, metal, pearl) in [
+        ([255, 0, 0, 0], 255, 51, 255, 255),
+        ([255, 0, 0, 0], 64, 92, 255, 255),
+        ([255, 255, 0, 0], 64, 51, 255, 255),
+        ([255, 0, 255, 0], 64, 51, 255, 255),
+        ([0, 0, 255, 0], 64, 160, 8, 0),
+        ([255, 0, 0, 0], 191, 160, 8, 0),
+    ] {
+        fixture.images.insert("masks".to_owned(), solid(mask));
+        fixture
+            .images
+            .insert("pattern".to_owned(), solid([0, 0, 0, alpha]));
+        let bake = baked(&fixture, &KIT, 0, 0.0, 1);
+        assert_eq!(bake.mips[0][3], metal);
+        assert_eq!(bake.surface.unwrap(), [roughness, metal, 255, pearl]);
+    }
+}
+
+#[test]
 fn solid_paint_picks_colours_by_the_masks_it_is_given() {
     let exposed = vec![
         colour("g_vColor0", [255, 0, 0]),
@@ -365,7 +433,14 @@ fn per_colour_paint_roughness_stands_in_for_a_missing_scalar() {
         for (name, values) in numbers {
             params.insert((*name).to_owned(), Value::Numbers(values.clone()));
         }
-        Recipe::read(&params).ok().flatten().expect("a solid paint")
+        Recipe::read(&recipe::BakeParams {
+            colour: params,
+            surface: None,
+            target: Params::new(),
+        })
+        .ok()
+        .flatten()
+        .expect("a solid paint")
     };
     let scalar = paint(&[("g_flPaintRoughness", vec![0.6])]);
     let per_colour = paint(&[

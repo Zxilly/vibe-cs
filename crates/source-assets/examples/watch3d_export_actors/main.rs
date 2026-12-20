@@ -91,7 +91,7 @@ fn export_from_cs2(game_dir: &Path, output: &Path) -> Result<()> {
         .par_iter()
         .map(|(id, item_def, pose_class)| {
             let res = store
-                .load_native_weapon(*item_def, None, [None; 5], false, None, None, false)
+                .load_native_weapon(*item_def, None, [None; 5], false, None, None, false, None)
                 .map_err(|err| err.to_string())
                 .and_then(|model| {
                     let baked = pose::bake_weapon(&model, &kit, *pose_class);

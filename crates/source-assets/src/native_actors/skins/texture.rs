@@ -85,6 +85,8 @@ impl Image {
                     .flat_map(|&value| [value, value, value, 255])
                     .collect(),
             ),
+            // VTEX_FORMAT_R8_UNORM stores glove tint IDs in the red channel.
+            33 => Texels::Rgba8(data.iter().flat_map(|&r| [r, 0, 0, 255]).collect()),
             10 => Texels::Rgba16f(data),
             other => return Err(SourceAssetError::UnsupportedCompiledTextureFormat(other)),
         };
@@ -107,6 +109,11 @@ impl Image {
 
     pub(super) fn edge(&self) -> u32 {
         self.width.max(self.height)
+    }
+
+    #[allow(clippy::cast_precision_loss, reason = "bounded VTEX dimensions")]
+    pub(super) fn texel_size(&self) -> [f32; 2] {
+        [1. / self.width as f32, 1. / self.height as f32]
     }
 
     pub(super) fn has_blue(&self) -> bool {
@@ -312,6 +319,18 @@ fn half_to_f32(bits: u16) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn r8_unorm_preserves_red_only_tint_ids() {
+        let image = Image::from_level(VtexLevel {
+            format: 33,
+            width: 2,
+            height: 1,
+            data: vec![18, 108],
+        })
+        .unwrap();
+        assert_eq!(image.rgba8_level().data, [18, 0, 0, 255, 108, 0, 0, 255]);
+    }
 
     #[test]
     fn converts_half_floats() {

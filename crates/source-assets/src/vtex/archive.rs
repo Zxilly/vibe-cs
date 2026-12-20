@@ -50,13 +50,21 @@ pub(crate) fn archive_texture_header<'a>(
     Ok((entry, prefix, length))
 }
 
-/// Read the frame table and one GPU-ready level. Large particle atlases ship only a
-/// few mips, and copying their full-resolution payload would dominate cold extraction.
+pub(crate) struct VtexSprite {
+    pub sheet: Vec<u8>,
+    pub format: u8,
+    pub mips: Vec<VtexMip>,
+    pub atlas_size: [u16; 2],
+    pub motion_vector_distance: i16,
+}
+
+/// Keep the authored mip chain starting at the requested resolution. The smaller
+/// levels precede it in the package, so larger unused mips need no IO.
 pub(crate) fn read_vtex_archive_sprite(
     archive: &VpkArchive,
     path: &str,
     max_edge: u32,
-) -> Result<(Vec<u8>, VtexLevel)> {
+) -> Result<VtexSprite> {
     let (entry, prefix, length) = archive_texture_header(archive, path)?;
     let limits = VtexDecodeLimits::default();
     let data = parse_resource(&prefix, limits)?;
@@ -77,13 +85,26 @@ pub(crate) fn read_vtex_archive_sprite(
     let range = mip_range(&texture, level)?;
     let stored = archive.read_range(entry, range.clone())?;
     let pixels = unpack_mip(Cow::Owned(stored), &texture, level, range.start)?.into_owned();
-    let mip = match texture.format {
-        format @ (2 | 19) if width.max(height) <= max_edge => VtexLevel {
-            format,
-            width,
-            height,
-            data: pixels,
-        },
+    let (format, mips) = match texture.format {
+        format @ (2 | 19 | 27) if width.max(height) <= max_edge => {
+            let mut mips = vec![VtexMip {
+                width,
+                height,
+                data: pixels,
+            }];
+            for smaller in level + 1..texture.mip_levels {
+                let (width, height) = level_size(&texture, smaller);
+                let range = mip_range(&texture, smaller)?;
+                let stored = archive.read_range(entry, range.clone())?;
+                let data = unpack_mip(Cow::Owned(stored), &texture, smaller, range.start)?;
+                mips.push(VtexMip {
+                    width,
+                    height,
+                    data: data.into_owned(),
+                });
+            }
+            (format, mips)
+        }
         // HE fireballs ship as single-level BC1 and BC7 atlases. Resize the
         // complete image so the authored normalized frame rectangles still apply.
         format @ (1 | 2 | 4 | 20) => {
@@ -96,16 +117,17 @@ pub(crate) fn read_vtex_archive_sprite(
                 },
                 max_edge,
             );
-            VtexLevel {
-                format: 4,
-                width: mip.width,
-                height: mip.height,
-                data: mip.data,
-            }
+            (4, vec![mip])
         }
         format => return Err(SourceAssetError::UnsupportedCompiledTextureFormat(format)),
     };
-    Ok((prefix[sheet.clone()].to_vec(), mip))
+    Ok(VtexSprite {
+        sheet: prefix[sheet.clone()].to_vec(),
+        format,
+        mips,
+        atlas_size: [texture.width, texture.height],
+        motion_vector_distance: texture.motion_vector_distance,
+    })
 }
 
 pub(crate) fn read_vtex_archive_rgba_level(

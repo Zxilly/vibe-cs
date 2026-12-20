@@ -4,9 +4,13 @@ use std::collections::HashMap;
 use crate::{Kv3Value, Result};
 
 use super::{
-    super::{ModelSkip, WorldVisibility, model::in_lowest_level, streams::Painted},
+    super::{
+        ModelSkip, WorldVisibility,
+        model::{in_lowest_level, material_overrides},
+        streams::Painted,
+    },
     Assembler, AssetSource, Placement, Transform,
-    assembler::{skin, transform_clusters},
+    assembler::transform_clusters,
     byte_tint, invalid, is_overlay, items, text, word,
 };
 
@@ -40,7 +44,7 @@ impl<S: AssetSource> Assembler<'_, S> {
         let Some(model) = self.placed_model(name, placements)? else {
             return Ok(());
         };
-        let skin = skin(&model, text(clutter, "m_materialGroup")?);
+        let skin = material_overrides(&model.material_groups, text(clutter, "m_materialGroup")?);
         let overlay = is_overlay(clutter.get("m_flags"))?;
         let instance = |values: &'_ [Kv3Value], index: usize| {
             values

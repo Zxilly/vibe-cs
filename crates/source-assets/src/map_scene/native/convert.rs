@@ -22,7 +22,9 @@ use crate::{
         ambient::{MapAmbientBundle, MapParticleEmitter, MapParticleKind, MapWind},
         sky::effects::{SkyEffectAddress, SkyEffectBlend, SkyEffectFade, SkyEffectFeather},
     },
-    material::{FoliageNoise, FoliageWind, LayerBorder, LayerOcclusion, srgb_to_linear},
+    material::{
+        FoliageNoise, FoliageWind, LayerBorder, LayerOcclusion, linear_to_srgb, srgb_to_linear,
+    },
 };
 // ── Conversion helpers ──────────────────────────────────────────────────────────────────
 
@@ -267,14 +269,6 @@ pub(super) fn convert_ambient(bundle: MapAmbientBundle) -> NativeAmbient {
 }
 
 // ── Material tint baking & cutout mip coverage thresholds ───────────────────────────────
-
-fn linear_to_srgb(linear: f32) -> f32 {
-    if linear <= 0.003_130_8 {
-        linear * 12.92
-    } else {
-        1.055 * linear.powf(1.0 / 2.4) - 0.055
-    }
-}
 
 /// Applies `material tint * mix(1, linear(instance), model_tint_amount)` per vertex for
 /// non-height-blended batches (height blends tint each layer independently from raw instance tints).

@@ -146,7 +146,7 @@ impl Sticker {
     fn albedo(&self, colour: [f32; 3], metalness: f32) -> [f32; 3] {
         if self.automatic_pbr {
             let tint = blend([1.0; 3], self.tint, metalness);
-            let tint_amount = self.saturation * metalness;
+            let tint_amount = self.desaturation * metalness;
             let tinted = std::array::from_fn(|i| colour[i] * tint[i]);
             let (colour, hue) = if self.legacy_tint {
                 let muted = blend(colour, [luma(colour); 3], tint_amount);
@@ -179,7 +179,7 @@ impl Sticker {
                 1.0
             };
             return std::array::from_fn(|i| {
-                lerp(colour[i], luma(colour), self.saturation) * self.tint[i] * boost
+                lerp(colour[i], luma(colour), self.desaturation) * self.tint[i] * boost
             });
         }
         colour

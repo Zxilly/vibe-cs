@@ -4,6 +4,7 @@ use serde::Serialize;
 
 use super::{
     AssetSource, Point,
+    cable::CableSpring,
     glow::{Glow, GlowGraph},
     optional_asset,
     vpcf::{
@@ -57,6 +58,7 @@ pub(super) struct Effect {
     pub(super) velocity: Option<Point>,
     pub(super) texture: Option<String>,
     pub(super) material: Option<String>,
+    pub(super) cable_spring: Option<CableSpring>,
     pub(super) layers: Vec<ParticleLayer>,
     pub(super) glow: Option<GlowGraph>,
 }
@@ -261,6 +263,7 @@ impl Effect {
                 .filter(|renderer| string(renderer, "_class") == Some("C_OP_RenderCables"))
                 .find_map(|renderer| string(renderer, "m_hMaterial"))
                 .map(str::to_owned),
+            cable_spring: CableSpring::read(data),
             layers,
             glow: GlowGraph::read(data),
         }

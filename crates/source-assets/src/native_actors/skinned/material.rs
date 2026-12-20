@@ -61,7 +61,10 @@ pub(super) fn material_of(
         AlphaMode::Blend | AlphaMode::Additive | AlphaMode::Multiply | AlphaMode::Mod2x
     );
     let uv = (surface.uv_scale, surface.uv_offset);
-    let params = SurfaceParams::read(&data)?;
+    let params = match bake.as_mut().and_then(|bake| bake.target.take()) {
+        Some(target) => target,
+        None => SurfaceParams::read(&data)?,
+    };
     let base_tint = model_tint(&params, &surface.shader);
     let linear_tint = std::array::from_fn(|axis| {
         let linear = material::srgb_to_linear(instance_tint[axis]);

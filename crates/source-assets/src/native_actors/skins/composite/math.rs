@@ -9,10 +9,12 @@ pub(in crate::native_actors::skins) struct Inputs {
     pub(in crate::native_actors::skins) base: Image,
     pub(in crate::native_actors::skins) base_metalness: Option<Image>,
     pub(in crate::native_actors::skins) paint_roughness: Option<Image>,
+    pub(in crate::native_actors::skins) pearlescence_mask: Option<Image>,
     pub(in crate::native_actors::skins) masks: Option<Image>,
     pub(in crate::native_actors::skins) position: Option<Image>,
     pub(in crate::native_actors::skins) pattern: Option<Image>,
-    pub(in crate::native_actors::skins) ambient_occlusion: Option<Image>,
+    pub(in crate::native_actors::skins) paint_ao: Option<Image>,
+    pub(in crate::native_actors::skins) weapon_ao: Option<Image>,
     pub(in crate::native_actors::skins) surface: Option<Image>,
     pub(in crate::native_actors::skins) case_ramp: Option<Image>,
     pub(in crate::native_actors::skins) case_normal: Option<Image>,
@@ -107,6 +109,9 @@ pub(super) fn accents<const N: usize>(
 
 /// The body channels for one surface point in the bake.
 pub(super) struct Surface {
+    pub(super) base: [f32; 3],
+    pub(super) base_roughness: f32,
+    pub(super) base_metal: f32,
     pub(super) masks: [f32; 4],
     pub(super) ambient: f32,
     pub(super) cavity: f32,
@@ -117,8 +122,12 @@ pub(super) struct Surface {
 
 impl Surface {
     pub(super) fn sample(recipe: &Recipe, inputs: &Inputs, u: f32, v: f32) -> Self {
+        let [base_roughness, base_metal, ..] = inputs
+            .base_metalness
+            .as_ref()
+            .map_or([0.5, 0.0, 0.0, 1.0], |texture| texture.sample(u, v));
         let [ambient, cavity, _, no_paint] = inputs
-            .ambient_occlusion
+            .paint_ao
             .as_ref()
             .map_or([1.0, 1.0, 0.0, 0.0], |image| {
                 image.sample_srgb(u, v, [true; 2])
@@ -129,6 +138,9 @@ impl Surface {
         let (wu, wv) = recipe.wear_transform.apply(u, v);
         let (gu, gv) = recipe.grunge_transform.apply(u, v);
         Self {
+            base: rgb(inputs.base.sample_srgb(u, v, [true; 2])),
+            base_roughness,
+            base_metal,
             masks,
             ambient,
             cavity,

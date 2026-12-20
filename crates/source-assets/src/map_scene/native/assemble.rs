@@ -252,6 +252,7 @@ pub(in super::super) fn assemble_native_scene(
     };
 
     NativeMapScene {
+        shot_geometry: input.shot_geometry,
         textures: builder.textures,
         foliage_volumes: builder.foliage_volumes,
         materials: builder.materials,

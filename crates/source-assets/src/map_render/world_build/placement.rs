@@ -222,7 +222,7 @@ impl<S: AssetSource> Assembler<'_, S> {
         if layered || surface.water.is_some() || surface.wetness.is_some() {
             extend(&mut batch.paint, &painted.paint, UNPAINTED, vertices);
         }
-        if matches!(blend, Some(Blend::Height { .. })) {
+        if matches!(blend, Some(Blend::Height { .. })) || surface.shader == "csgo_effects" {
             extend(&mut batch.colors, &painted.colors, [255; 4], vertices);
         } else if batch
             .response

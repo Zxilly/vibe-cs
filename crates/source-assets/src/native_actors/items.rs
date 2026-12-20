@@ -236,6 +236,7 @@ fn viewmodel_action(path: &str) -> Option<&str> {
         "light_hit",
         "heavy_miss",
         "heavy_hit",
+        "lookat",
         "draw",
         "idle",
         "shoot",
@@ -346,6 +347,13 @@ pub(super) fn world_action_paths(
             .as_slice(),
         ))
     } else if folder.starts_with("animation/anims/world/knife/") {
+        // The world graph also samples alternate draws during weapon switches.
+        for action in ["draw2", "draw2_crouch"] {
+            paths.push((
+                action.to_owned(),
+                format!("{folder}/{action}_{delta}.vnmclip"),
+            ));
+        }
         Some((
             "knife",
             [

@@ -30,7 +30,7 @@ mod assembler;
 mod placement;
 mod transform;
 
-pub(in crate::map_render) use assembler::{Assembler, skin};
+pub(in crate::map_render) use assembler::Assembler;
 pub(in crate::map_render) use placement::Placement;
 pub(in crate::map_render) use transform::{Transform, byte_tint, is_overlay, word};
 

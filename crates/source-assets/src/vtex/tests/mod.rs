@@ -67,6 +67,15 @@ pub(super) fn decode_vtex_normal_roughness(bytes: &[u8], max_edge: u32) -> Resul
 }
 
 #[test]
+fn r8_unorm_mip_uses_one_byte_per_texel() {
+    let resource = build_resource(&texture_header(2, 2, 33, 2, &[]), &[67, 18, 108, 137, 226]);
+    let level = read_vtex_level(&resource, 2).unwrap();
+    assert_eq!((level.format, level.width, level.height), (33, 2, 2));
+    assert_eq!(level.data, [18, 108, 137, 226]);
+    assert_eq!(read_vtex_level(&resource, 1).unwrap().data, [67]);
+}
+
+#[test]
 fn decodes_bgra_texture_and_preserves_rgba_pixels() {
     let resource = build_resource(
         &texture_header(2, 1, 28, 1, &[]),

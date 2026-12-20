@@ -10,6 +10,8 @@
 //! `VBIB.cs`, `BoneRemapTable.cs` and `GltfModelExporter.Mesh.cs`, revision
 //! de4b5fd2bcd5897e56ac887f71e3ea8333281d86 (MIT).
 //! See ../../licenses/ValveResourceFormat-MIT.txt.
+use std::collections::HashMap;
+
 use super::{
     MAX_TRIANGLES, invalid, items,
     pose::{Bone, Rig, model_bones},
@@ -62,6 +64,32 @@ pub(crate) struct Model {
     pub(super) rig: Option<Rig>,
     /// The model's own skeleton, read only with [`Skinning::Read`].
     pub(crate) skeleton: Vec<Bone>,
+}
+
+/// The first VMDL group names the draw materials. Every other group replaces
+/// them by slot, for both world props and skinned equipment.
+pub(crate) fn material_overrides<'a>(
+    groups: &'a [(String, Vec<String>)],
+    name: &str,
+) -> HashMap<&'a str, &'a str> {
+    if matches!(name, "" | "0" | "default") {
+        return HashMap::new();
+    }
+    let Some((default, others)) = groups.split_first() else {
+        return HashMap::new();
+    };
+    others
+        .iter()
+        .find(|(group, _)| group == name)
+        .map(|(_, materials)| {
+            default
+                .1
+                .iter()
+                .map(String::as_str)
+                .zip(materials.iter().map(String::as_str))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 #[derive(Debug)]

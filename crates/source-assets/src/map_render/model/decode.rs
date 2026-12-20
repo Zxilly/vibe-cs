@@ -1,7 +1,7 @@
 //! Vertex attribute unpacking and per-draw-call mesh extraction.
 use std::collections::HashMap;
 
-use crate::{Kv3Value, Result, bc6h::half_to_f32};
+use crate::{Kv3Value, Result, bc6h::half_to_f32, material::linear_to_srgb};
 
 use super::{
     super::{invalid, text},
@@ -472,14 +472,6 @@ impl<'a> Buffers<'a> {
             }
         }
         Ok(draw)
-    }
-}
-
-fn linear_to_srgb(value: f32) -> f32 {
-    if value <= 0.003_130_8 {
-        value * 12.92
-    } else {
-        1.055 * value.powf(1.0 / 2.4) - 0.055
     }
 }
 

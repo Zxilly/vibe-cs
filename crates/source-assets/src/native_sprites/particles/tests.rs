@@ -22,6 +22,26 @@ fn vec3(v: [f64; 3]) -> Kv3Value {
 }
 
 #[test]
+fn spritecard_gradient_bakes_byte_colors_before_texture_filtering() {
+    let pair = |pos, rgb| obj(vec![("m_flPosition", f(pos)), ("m_Color", vec3(rgb))]);
+    let gradient = obj(vec![(
+        "m_Stops",
+        Kv3Value::Array(vec![
+            pair(0.25, [255., 0., 127.]),
+            pair(0.75, [0., 255., 64.]),
+        ]),
+    )]);
+    let texture = gradient_texture(&gradient).unwrap();
+    let pixels = texture.mips[0].data.as_chunks::<4>().0;
+    assert_eq!(pixels.len(), 64);
+    assert_eq!(pixels[0], [255, 0, 127, 255]);
+    assert_eq!(pixels[16], pixels[0]);
+    assert_eq!(pixels[32], [127, 127, 95, 255]);
+    assert_eq!(pixels[48], [0, 255, 64, 255]);
+    assert_eq!(pixels[63], pixels[48]);
+}
+
+#[test]
 fn extracts_ranges_curves_and_renderer_fields_from_kv3() {
     let graph = obj(vec![
         ("m_ConstantColor", vec3([255.0, 128.0, 0.0])),
@@ -103,6 +123,16 @@ fn extracts_ranges_curves_and_renderer_fields_from_kv3() {
                 obj(vec![
                     ("_class", s("C_OP_RenderSprites")),
                     ("m_bOnlyRenderInEffectsBloomPass", Kv3Value::Bool(true)),
+                    ("m_bDisableOperator", Kv3Value::Bool(true)),
+                    ("m_flOverbrightFactor", f(3.0)),
+                ]),
+                obj(vec![
+                    ("_class", s("C_OP_RenderSprites")),
+                    ("m_bOnlyRenderInEffectsBloomPass", Kv3Value::Bool(true)),
+                    (
+                        "m_nOutputBlendMode",
+                        s("PARTICLE_OUTPUT_BLEND_MODE_LIGHTEN"),
+                    ),
                     ("m_flOverbrightFactor", f(6.0)),
                 ]),
             ]),
@@ -120,6 +150,7 @@ fn extracts_ranges_curves_and_renderer_fields_from_kv3() {
     assert_eq!(profile.birth_times, vec![0.05]);
     assert_eq!(profile.overbright, Some(2.5));
     assert_eq!(profile.bloom_overbright, Some(6.0));
+    assert_eq!(profile.bloom_lighten, Some(true));
     assert_eq!(profile.radius_scale, Some(1.25));
 }
 

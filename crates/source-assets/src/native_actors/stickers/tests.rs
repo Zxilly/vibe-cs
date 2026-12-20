@@ -2,6 +2,50 @@ use super::{bake::sticker_projection, *};
 
 #[test]
 #[ignore = "requires VIBE_CS2_INSTALL"]
+fn recorded_mp7_gold_sticker_tints_the_red_logo_before_fitting_metallic_albedo() {
+    let store = crate::Cs2AssetStore::open(std::env::var_os("VIBE_CS2_INSTALL").unwrap()).unwrap();
+    // London 2018 souvenir MP7. The fourth sticker is the FaZe logo.
+    let slots = std::array::from_fn(|slot| {
+        [2966, 3115, 3054, 2962].get(slot).map(|&id| {
+            StickerSlotSpec::from_raw_bits(
+                id,
+                u32::try_from(slot).unwrap(),
+                [0, 0],
+                1.0_f32.to_bits(),
+                0,
+                0,
+            )
+        })
+    });
+    super::super::with_source(&store, |source| {
+        let path = "weapons/models/mp7/weapon_smg_mp7.vmdl";
+        let model = super::super::read_model(source, path)?;
+        let meshes = super::super::weapon_body(&model, Some(true));
+        let stickers = Sticker::read(source, &source.read(path)?, &meshes, slots, 256)?;
+        assert_eq!(stickers.len(), 4);
+        let logo = &stickers[3];
+        // The VMAT keeps only 10% of the original colour before the gold
+        // tint. Red source ink must acquire a substantial green component.
+        let mut red_texels = 0;
+        for y in 0..128_u16 {
+            for x in 0..128_u16 {
+                let [u, v] = [x, y].map(|axis| (f32::from(axis) + 0.5) / 128.0);
+                let [r, g, _, alpha] = logo.colour.sample_srgb(u, v, [true; 2]);
+                if alpha > 0.2 && r > 0.3 && g < 0.05 {
+                    let [gold_r, gold_g, gold_b] = logo.sample([u, v]).colour;
+                    assert!(gold_r > gold_g && gold_g > gold_b && gold_g > 0.25 * gold_r);
+                    red_texels += 1;
+                }
+            }
+        }
+        assert!(red_texels > 50, "expected red ink on the source logo");
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+#[ignore = "requires VIBE_CS2_INSTALL"]
 fn real_fire_serpent_projects_five_recorded_stickers() {
     let install = std::env::var_os("VIBE_CS2_INSTALL").expect("set VIBE_CS2_INSTALL");
     let store = crate::Cs2AssetStore::open(install).expect("CS2 install");
@@ -85,6 +129,7 @@ fn real_fire_serpent_projects_five_recorded_stickers() {
                 anchor: Some(anchor),
             }),
             true,
+            None,
         )
         .expect("FalleN's Fire Serpent");
     assert!(
@@ -137,6 +182,7 @@ fn real_ak47_emits_holo_glitter_and_foil_mask() {
             None,
             None,
             true,
+            None,
         )
         .unwrap();
     let masked: Vec<(usize, &[crate::NativeStickerFinish])> = model
@@ -179,15 +225,17 @@ fn real_ak47_projects_native_sticker_finishes_and_scratches() {
         wear: 0.1172,
     };
     let plain = store
-        .load_native_weapon(7, Some(args), [None; 5], false, None, None, true)
+        .load_native_weapon(7, Some(args), [None; 5], false, None, None, true, None)
         .unwrap();
     let mut slots = [None; 5];
     slots[0] = Some(StickerSlotSpec::from_raw_bits(5342, 0, [0, 0], 0, 0, 0));
     let marked = store
-        .load_native_weapon(7, Some(args), slots, false, None, None, true)
+        .load_native_weapon(7, Some(args), slots, false, None, None, true, None)
         .unwrap();
     let plain_body = &plain.materials[0];
     let marked_body = &marked.materials[marked.draws[0].material];
+    assert_eq!(plain_body.pearlescent_scale, 0.0);
+    assert_eq!(marked_body.pearlescent_scale, 0.0);
     let base_textures = [
         plain_body.albedo,
         plain_body.normal,
@@ -209,6 +257,29 @@ fn real_ak47_projects_native_sticker_finishes_and_scratches() {
             marked.textures[marked_texture].mips[0].data,
         );
     }
+    // The paper sticker remains visible when the shader skips pearlescence.
+    // Its opaque pixels remove the coverage under them, leaving the original
+    // coverage intact everywhere else.
+    let base = &plain.textures[plain_body.roughness_metalness.unwrap()].mips[0].data;
+    let decorated = &marked.textures[marked_body.roughness_metalness.unwrap()].mips[0].data;
+    let old_colour = &plain.textures[plain_body.albedo.unwrap()].mips[0].data;
+    let new_colour = &marked.textures[marked_body.albedo.unwrap()].mips[0].data;
+    let mut sticker_visible = false;
+    let mut paint_visible = false;
+    for (i, (old, new)) in base
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(decorated.as_chunks::<4>().0)
+        .enumerate()
+    {
+        assert!(new[3] <= old[3]);
+        let rgb = i * 4..i * 4 + 3;
+        sticker_visible |=
+            old[3] == 255 && new[3] == 0 && old_colour[rgb.clone()] != new_colour[rgb];
+        paint_visible |= old[3] == 255 && new[3] == 255;
+    }
+    assert!(sticker_visible && paint_visible);
 }
 
 #[test]

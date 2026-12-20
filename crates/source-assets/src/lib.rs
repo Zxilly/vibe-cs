@@ -86,15 +86,19 @@ pub use native_actors::{
 };
 pub use native_actors::{
     NativeActorDetailTexture, NativeActorSelfIllum, NativeAoCapsule, NativeAoLut,
+    NativeTwistConstraint,
 };
 pub use native_actors::{
-    NativeRagdollBody, NativeRagdollCapsule, NativeRagdollJoint, NativeRagdollJointKind,
-    NativeRagdollPhysics, NativeRagdollSphere,
+    NativeRagdollBody, NativeRagdollCapsule, NativeRagdollDynamics, NativeRagdollJoint,
+    NativeRagdollJointKind, NativeRagdollPhysics, NativeRagdollSphere,
 };
 pub use native_sprites::{
-    DistanceAlpha, NativeFireTemplate, NativeNoiseTexture2d, NativeNoiseVolume3d,
-    NativeSpriteFrame, NativeSpriteSequence, NativeSpriteSheet, NativeUtilitySprites,
-    ParticleCurve, ParticleProfile, ParticleProfiles, ParticleRange, ParticleVector,
+    DistanceAlpha, MotionScale, MuzzleLayer, NativeCasingEvent, NativeCasingMaterial,
+    NativeCasingModel, NativeCasings, NativeFireTemplate, NativeNoiseTexture2d,
+    NativeNoiseVolume3d, NativeSpriteFrame, NativeSpriteMotion, NativeSpriteSequence,
+    NativeSpriteSheet, NativeUtilitySprites, ParticleBias, ParticleCurve, ParticleProfile,
+    ParticleProfiles, ParticleRange, ParticleRope, ParticleSpark, ParticleTracer, ParticleTrail,
+    ParticleVector, ScreenHitWarp, SparkLayer, TracerLayer, TrailBloomLayer, TrailRing,
     generate_procedural_blue_noise_2d, generate_procedural_smoke_noise_3d,
 };
 pub use overview::*;

@@ -7,8 +7,8 @@
 //! revision de4b5fd2bcd5897e56ac887f71e3ea8333281d86 (MIT).
 //! See ../../licenses/ValveResourceFormat-MIT.txt.
 //!
-//! Only frame 0 is read, and the vertices are not skinned: the animated props
-//! of the shipped maps move every bone alike, so one movement poses a mesh.
+//! Only frame 0 is read. Static map props use one movement for the mesh.
+//! Weapon sequences such as `thrown` retain each bone's own transformation.
 use super::{Transform, invalid, items, text};
 use crate::{Kv3Value, Resource, Result, bc6h::half_to_f32, decode_kv3};
 
@@ -82,15 +82,19 @@ impl Rig {
         })
     }
 
+    fn animation(&self, name: &str) -> Option<&Kv3Value> {
+        items(&self.animations, "m_animArray")
+            .ok()?
+            .iter()
+            .find(|animation| {
+                text(animation, "m_name").is_ok_and(|own| own.eq_ignore_ascii_case(name))
+            })
+    }
+
     /// How frame 0 of the animation called `name` moves the vertices from where
     /// the model stores them.
     pub(super) fn pose(&self, name: &str) -> Pose {
-        let named = |animation: &&Kv3Value| {
-            text(animation, "m_name").is_ok_and(|own| own.eq_ignore_ascii_case(name))
-        };
-        let Ok(Some(animation)) =
-            items(&self.animations, "m_animArray").map(|list| list.iter().find(named))
-        else {
+        let Some(animation) = self.animation(name) else {
             return Pose::Missing;
         };
         self.delta(animation)
@@ -234,6 +238,23 @@ impl Rig {
     /// Places relative to the parents to places in the model.
     fn global(&self, local: &[Motion]) -> Vec<Motion> {
         world(self.bones.iter().map(|bone| bone.parent), local)
+    }
+}
+
+impl super::model::Model {
+    /// Model-space matrices for the first frame of an embedded sequence,
+    /// in skeleton order. An absent sequence leaves the bind pose in use.
+    pub(crate) fn first_frame_bones(&self, name: &str) -> Result<Vec<[[f32; 4]; 3]>> {
+        let Some(rig) = &self.rig else {
+            return Ok(Vec::new());
+        };
+        let Some(animation) = rig.animation(name) else {
+            return Ok(Vec::new());
+        };
+        rig.global(&rig.first_frame(animation)?)
+            .into_iter()
+            .map(|bone| bone.matrix().map(|m| m.0))
+            .collect()
     }
 }
 

@@ -153,10 +153,8 @@ impl Default for NativeCableMaterial {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NativeRopeSegment {
-    pub start: [f32; 3],
-    pub end: [f32; 3],
-    /// Authored separation multiplier. Zero denotes a taut span.
-    pub slack: f32,
+    /// Settled Source-space particle centres, including both pinned endpoints.
+    pub particles: Vec<[f32; 3]>,
     /// Base diameter in Source units.
     pub width: f32,
     /// Per-endpoint horizontal and vertical radius multipliers.
@@ -166,7 +164,6 @@ pub struct NativeRopeSegment {
     pub node_colors: [[f32; 3]; 2],
     pub material: Option<String>,
     pub cable_material: Option<NativeCableMaterial>,
-    pub subdivisions: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -214,6 +211,7 @@ pub struct NativeBackdrop {
 /// Complete in-memory Source 2 map scene ready for direct GPU upload by `vibe-cs-renderer`.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct NativeMapScene {
+    pub shot_geometry: std::sync::Arc<crate::NativeShotGeometry>,
     pub textures: Vec<NativeTexture>,
     pub foliage_volumes: Vec<NativeFoliageVolume>,
     pub materials: Vec<NativeMaterial>,
@@ -308,6 +306,7 @@ pub(crate) fn bounds<const N: usize>(
 }
 
 pub(in super::super) struct NativeInput {
+    pub(in super::super) shot_geometry: std::sync::Arc<crate::NativeShotGeometry>,
     pub(in super::super) batches: Vec<MapRenderBatch>,
     pub(in super::super) visibility: Option<WorldVisibility>,
     pub(in super::super) dynamic_props: Vec<DynamicProp<Vec<MapRenderBatch>>>,

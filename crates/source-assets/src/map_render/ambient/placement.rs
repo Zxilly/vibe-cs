@@ -300,16 +300,16 @@ fn ropes(
         .vector("color_tint")
         .unwrap_or([255.0; 3])
         .map(unit_color);
+    let effect = effects.get(&entity.path("effect_name"));
     let material = entity.path("ropematerial");
     let material = if materials.contains(&material) {
         Some(material)
     } else {
-        effects
-            .get(&entity.path("effect_name"))
-            .and_then(|effect| effect.material.clone())
+        effect.and_then(|effect| effect.material.clone())
     };
     let slack = number(entity, "slack", 0.0).max(0.0);
     let spacing = number(entity, "particle_spacing", 24.0).max(1.0);
+    let simulation_time = number(entity, "max_simulation_time", 0.0);
     for (index, &[start, end]) in nodes.array_windows::<2>().enumerate() {
         let length = (0..3)
             .map(|axis| (end[axis] - start[axis]).powi(2))
@@ -339,18 +339,25 @@ fn ropes(
             clippy::cast_sign_loss,
             reason = "clamped segment count"
         )]
-        let subdivisions = (length / spacing).ceil().clamp(6.0, 64.0) as u8;
+        let segments = (length / spacing).floor().clamp(3.0, 64.0) as u8;
+        let mut particles: Vec<Point> = (0..=segments)
+            .map(|i| {
+                let t = f32::from(i) / f32::from(segments);
+                std::array::from_fn(|axis| start[axis] * (1.0 - t) + end[axis] * t)
+            })
+            .collect();
+        if let Some(spring) = effect.and_then(|effect| effect.cable_spring.as_ref()) {
+            let rest_length = length * slack / f32::from(segments + 1);
+            spring.settle(&mut particles, rest_length, simulation_time);
+        }
         out.push(NativeRopeSegment {
-            start,
-            end,
-            slack,
+            particles,
             width,
             radius_scales: [scale(index), scale(end_index)],
             color,
             node_colors: [node_color(index), node_color(end_index)],
             material: material.clone(),
             cable_material: None,
-            subdivisions,
         });
     }
 }

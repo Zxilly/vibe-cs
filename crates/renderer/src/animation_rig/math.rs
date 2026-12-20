@@ -333,7 +333,7 @@ pub(super) fn motion_to_mat4(m: NativeBoneTransform) -> Mat4 {
     Mat4::from_scale_rotation_translation(Vec3::splat(s), q, Vec3::from_array(m.translation))
 }
 
-pub(super) fn compose_skeleton(
+pub(crate) fn compose_skeleton(
     parents: &[Option<usize>],
     local: &[NativeBoneTransform],
 ) -> Vec<Mat4> {

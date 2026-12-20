@@ -10,6 +10,69 @@ use super::{
 use crate::{camera::CameraMatrices, gpu::GpuContext};
 
 #[test]
+fn viewmodel_sun_projection_isolated_from_world_filters_at_each_quality() {
+    use super::{ShadowQuality, VIEWMODEL_SUN_LAYER, frustum::viewmodel_sun_tile};
+    for (quality, enabled) in [
+        (ShadowQuality::Off, false),
+        (ShadowQuality::Fast, false),
+        (ShadowQuality::Medium, true),
+        (ShadowQuality::High, true),
+        (ShadowQuality::Full, true),
+    ] {
+        let count = quality.sun_cascade_count();
+        assert_eq!(viewmodel_sun_tile(false, count), [0.0; 4]);
+        let [origin, scale, depth_per_texel, layer] = viewmodel_sun_tile(true, count);
+        assert_eq!(scale > 0.0, enabled);
+        if enabled {
+            assert_eq!(layer as usize, VIEWMODEL_SUN_LAYER);
+            let dim = SUN_CASCADE_0_SIZE as f32;
+            let world = SUN_CASCADE_SIZES[layer as usize] as f32;
+            // Smoke's 3x3 PCF reaches one texel beyond a world edge;
+            // leave one bilinear footprint for each tile as well.
+            assert!(world + 2.0 < origin * dim - 1.0);
+            assert!((origin + scale) * dim + 1.0 < dim);
+            assert!(depth_per_texel > 0.0);
+        }
+    }
+}
+
+#[test]
+fn viewmodel_sun_projection_tracks_eye_space_and_preserves_mirrored_depth() {
+    use super::{CLIP_TO_TEX_WGPU, frustum::viewmodel_sun_projection};
+    use crate::camera::perspective_rh;
+
+    let sun = Vec3::new(-0.372, 0.866, -0.335).normalize();
+    for aspect in [0.5, 1.0, 4.0 / 3.0, 16.0 / 9.0, 2.7] {
+        let eye = Vec3::new(3200.0, 277.0, -1190.0) * aspect;
+        let proj = perspective_rh(1.1, aspect, 4.0, 24_000.0);
+        let view = Mat4::from_rotation_y(0.7) * Mat4::from_translation(-eye);
+        let camera = CameraMatrices {
+            eye,
+            forward: view.inverse().transform_vector3(Vec3::NEG_Z),
+            up: Vec3::Y,
+            fov_y_rad: 1.1,
+            proj,
+            view,
+            view_proj: proj * view,
+        };
+        for dir in [sun, Vec3::Y, Vec3::NEG_Y] {
+            let to_uvz = CLIP_TO_TEX_WGPU * viewmodel_sun_projection(&camera, dir);
+            let center = to_uvz.project_point3(Vec3::new(0.0, 0.0, -20.0));
+            assert!(center.abs_diff_eq(Vec3::splat(0.5), 1e-5));
+            for hand in [-1.0, 1.0] {
+                let receiver = Vec3::new(5.0 * hand, -5.0, -15.0);
+                let caster = receiver + view.transform_vector3(dir) * 2.0;
+                let a = to_uvz.project_point3(receiver);
+                let b = to_uvz.project_point3(caster);
+                assert!(a.cmpgt(Vec3::splat(0.035)).all() && a.cmplt(Vec3::splat(0.965)).all());
+                assert!(a.truncate().abs_diff_eq(b.truncate(), 1e-5));
+                assert!(b.z < a.z);
+            }
+        }
+    }
+}
+
+#[test]
 fn static_sun_cache_reuses_cascades_during_follow_camera_motion() {
     use super::{ShadowFrameInput, ShadowSystem, create_shadow_sample_bgl};
     use crate::{
@@ -47,7 +110,7 @@ fn static_sun_cache_reuses_cascades_during_follow_camera_motion() {
         let mut encoder = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        shadows.render_sun_cascades(&mut encoder, &[], &[], &[], None);
+        shadows.render_sun_cascades(&mut encoder, &[], &[], &[], None, None, None);
         gpu.queue.submit(Some(encoder.finish()));
     };
 
@@ -255,8 +318,11 @@ pub(super) fn readback_depth_slice(
 
 #[test]
 fn uniform_struct_sizes_match_wgsl_std140_layout() {
-    // point_inverse_square occupies one vec4<u32> after the point light array.
-    assert_eq!(std::mem::size_of::<ShadowSystemUniforms>(), 2800);
+    assert_eq!(
+        std::mem::offset_of!(ShadowSystemUniforms, viewmodel_sun_matrix),
+        1920
+    );
+    assert_eq!(std::mem::size_of::<ShadowSystemUniforms>(), 2000);
     assert_eq!(std::mem::size_of::<ShadowPassUniforms>(), 96);
     assert_eq!(std::mem::size_of::<ShadowSystemUniforms>() % 16, 0);
     assert_eq!(std::mem::size_of::<ShadowPassUniforms>() % 16, 0);

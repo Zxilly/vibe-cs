@@ -90,11 +90,7 @@ fn ambient_spritecard_wgsl_validates() {
         include_str!("../../shaders/map_full.wgsl"),
         crate::shadows_gpu::SHADOW_SAMPLE_WGSL,
     );
-    let rope = format!(
-        "{}\n{}",
-        include_str!("../../shaders/rope.wgsl"),
-        crate::shadows_gpu::SHADOW_SAMPLE_WGSL,
-    );
+    let rope = crate::map_lighting_gpu::prop_shader(include_str!("../../shaders/rope.wgsl"));
     for shader in [
         SHADER,
         trail::TRAIL,

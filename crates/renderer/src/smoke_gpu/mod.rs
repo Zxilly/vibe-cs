@@ -5,10 +5,10 @@
 //! and jittered along the ray with the game's 2D blue noise. Supports:
 //! - Direct demo `smoke_field` RLE voxel keyframes OR procedural 32³ flood-fill expansion.
 //! - CT cool-slate vs T warm-beige dye tinting, smooth bloom-in, and dissipation lifecycle.
-//! - Decompiled CS2 HE blast cavities (179/239/250u core/feather/influence, 3.85s re-close) and bullet ray tunnels (20u radius, 1.0s re-close; see `types.rs`).
+//! - Decompiled CS2 HE blast cavities (200/240/250u core/feather/influence, 3.85s re-close) and bullet ray tunnels (20u radius, 1.0s re-close; see `types.rs`).
 //! - Half-resolution volumetric raymarch (`smoke_ray.wgsl`) + depth-aware bilateral resolve
 //!   and premultiplied HDR composite (`smoke_resolve.wgsl`).
-//! - Shadow-caster sphere export (`active_shadow_spheres`) for `shadows_gpu`.
+//! - Volumetric sun depth from the same interpolated smoke fields as the camera pass.
 
 mod clouds;
 mod deferred;
@@ -18,6 +18,7 @@ mod lpv_pick;
 mod mboit;
 mod particle_shadows;
 mod pipeline;
+pub(crate) use pipeline::create_smoke_sun_pipeline;
 mod procedural;
 mod queries;
 mod render;
@@ -57,10 +58,9 @@ pub use particle_shadows::{ParticleShadowInputs, ParticleShadowSystem};
 pub use procedural::{generate_procedural_smoke_voxels, smoke_lifecycle_opacity};
 pub use types::{
     DEFAULT_HE_RECLOSE_SEC, MAX_SMOKE_BLAST_HOLES, MAX_SMOKE_BULLET_TUNNELS, MAX_SMOKE_CLOUDS,
-    MAX_SMOKE_POINT_LIGHTS, SMOKE_CELL_SIZE, SMOKE_FIELD_TUNNEL_SYNC_SEC, SMOKE_GRID_EDGE,
-    SMOKE_HE_CORE_RADIUS, SMOKE_HE_FEATHER_RADIUS, SMOKE_HE_INFLUENCE_RADIUS,
-    SMOKE_HE_RESIDUAL_DENSITY, SMOKE_SLOT_EDGE, SMOKE_SPAN, SmokeBlastHole, SmokeBloomSlot,
-    SmokeBulletTunnel, SmokeCloudInput, SmokeRenderParams, SmokeShadowSphere, SmokeTeam,
+    MAX_SMOKE_POINT_LIGHTS, SMOKE_CELL_SIZE, SMOKE_GRID_EDGE, SMOKE_HE_CORE_RADIUS,
+    SMOKE_HE_FEATHER_RADIUS, SMOKE_HE_INFLUENCE_RADIUS, SMOKE_HE_RESIDUAL_DENSITY, SMOKE_SLOT_EDGE,
+    SMOKE_SPAN, SmokeBlastHole, SmokeBulletTunnel, SmokeCloudInput, SmokeRenderParams, SmokeTeam,
     SmokeVoxelRun, SmokeVoxelSnapshot, decode_smoke_field_cells, he_cavity_keep,
 };
 pub use water_depth::{SmokeWaterDepthParams, SmokeWaterDepthPass};
@@ -74,6 +74,8 @@ pub struct VolumetricSmokeSystem {
 
     frame_uniform_buf: wgpu::Buffer,
     scene_uniform_buf: wgpu::Buffer,
+    sun_group: wgpu::BindGroup,
+    hole_counts: [u32; 2],
     resolve_uniform_buf: wgpu::Buffer,
 
     atlas_tex: wgpu::Texture,
@@ -103,7 +105,7 @@ pub struct VolumetricSmokeSystem {
     light_field_order: VecDeque<[i32; 3]>,
     /// Last uploaded light-field center key per atlas slot to avoid redundant GPU uploads.
     uploaded_light_keys: [Option<[i32; 3]>; MAX_SMOKE_CLOUDS],
-    /// Dirty-tracked per-slot voxel grids & sparse runs keyed by `(cloud_id, voxel_key)`.
+    /// Per-slot CPU voxel queries keyed by the active cloud and its recorded field.
     slot_voxels: [Option<CachedSlotVoxels>; MAX_SMOKE_CLOUDS],
     /// Diagnostic count of actual 3D voxel atlas GPU uploads performed.
     atlas_upload_count: u64,
@@ -147,19 +149,6 @@ impl VolumetricSmokeSystem {
         (self.blue_noise.texture().width() > 1).then_some(&self.blue_noise)
     }
 
-    /// Shared 128³ Worley-Perlin 3D noise texture view (also sampled by CS2 ground fire field).
-    #[must_use]
-    pub fn noise_3d_view(&self) -> &wgpu::TextureView {
-        &self.noise_3d_view
-    }
-
-    /// Padded 3D smoke voxel density atlas view (`34 × 34 × (34 * 8)` RGBA8), shared with
-    /// `GroundFireSystem` for smoke-occluded fire bloom transmission (`968dc392:fireBloomSmoke.ts`).
-    #[must_use]
-    pub fn atlas_view(&self) -> &wgpu::TextureView {
-        &self.atlas_view
-    }
-
     /// Total number of 3D voxel atlas GPU texture uploads performed since creation (diagnostics/tests).
     #[must_use]
     pub const fn atlas_upload_count(&self) -> u64 {
@@ -183,22 +172,18 @@ impl VolumetricSmokeSystem {
 
     /// Adds a CS2 HE blast cavity at `position_world` (179u core / 239u feather / 250u
     /// influence, 0% open-air residual, 3.85 s recovery). The trail keeps the 5 most recent blasts.
-    pub fn add_he_blast_hole(&mut self, position_world: Vec3) {
+    pub fn add_he_blast_hole(&mut self, position_world: Vec3, age_sec: f32) {
         if self.blast_holes.len() >= MAX_SMOKE_BLAST_HOLES {
             self.blast_holes.remove(0);
         }
-        self.blast_holes.push(SmokeBlastHole::new(position_world));
+        self.blast_holes.push(SmokeBlastHole {
+            position_world,
+            age_sec,
+        });
     }
 
-    /// Adds a temporary cylindrical bullet ray tunnel through volumetric smoke (defaults to
-    /// CS2 `SMOKE_BULLET_RADIUS = 20.0` and `DEFAULT_BULLET_RECLOSE_SEC = 1.0` when `<= 0.0`).
-    pub fn add_bullet_tunnel(
-        &mut self,
-        start_world: Vec3,
-        end_world: Vec3,
-        radius: f32,
-        duration_sec: f32,
-    ) {
+    /// Adds a tunnel at its age since the first frame showing the shot.
+    pub fn add_bullet_tunnel(&mut self, start_world: Vec3, end_world: Vec3, age_sec: f32) {
         if (end_world - start_world).length_squared() < 1.0 {
             return;
         }
@@ -208,17 +193,9 @@ impl VolumetricSmokeSystem {
         self.bullet_tunnels.push(SmokeBulletTunnel {
             start_world,
             end_world,
-            radius: if radius > 0.0 {
-                radius
-            } else {
-                SMOKE_BULLET_RADIUS
-            },
-            age_sec: 0.0,
-            duration_sec: if duration_sec > 0.0 {
-                duration_sec
-            } else {
-                DEFAULT_BULLET_RECLOSE_SEC
-            },
+            radius: SMOKE_BULLET_RADIUS,
+            age_sec,
+            duration_sec: DEFAULT_BULLET_RECLOSE_SEC,
         });
     }
 
@@ -259,6 +236,11 @@ impl VolumetricSmokeSystem {
     #[must_use]
     pub fn has_active_smoke(&self) -> bool {
         self.gpu_cloud_count > 0
+    }
+
+    pub(crate) fn sun_caster(&self) -> Option<(&wgpu::BindGroup, u32)> {
+        self.has_active_smoke()
+            .then_some((&self.sun_group, self.gpu_cloud_count))
     }
 
     /// Number of active smoke clouds currently uploaded.

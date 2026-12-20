@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use glam::Vec3;
 
@@ -9,13 +9,11 @@ use super::{
         smoothstep,
     },
     types::{
-        ActiveFireField, FALLBACK_FLAME_COUNT, FIRE_RADIUS_END_CURVE, FireKind, GroundFireInput,
-        INFERNO_MAX_SITES, MAX_ACTIVE_FIRE_FIELDS,
+        ActiveFireField, FALLBACK_FLAME_COUNT, FIRE_RADIUS_END_CURVE, FireKind, FireSite,
+        GroundFireInput, INFERNO_MAX_SITES, MAX_ACTIVE_FIRE_FIELDS,
     },
 };
-use crate::{
-    camera::source_to_world, decals_gpu::WorldCollisionBvh, smoke_gpu::VolumetricSmokeSystem,
-};
+use crate::{camera::source_to_world, decals_gpu::WorldCollisionBvh};
 
 impl GroundFireSystem {
     /// Rebuilds all active molotov/incendiary fire particles, projected ground inferno fields,
@@ -24,24 +22,30 @@ impl GroundFireSystem {
         &mut self,
         fires: &[GroundFireInput],
         bvh: Option<&WorldCollisionBvh>,
-        smoke: Option<&VolumetricSmokeSystem>,
         time_sec: f32,
     ) {
         self.particles.clear();
         self.point_lights.clear();
         self.active_fields.clear();
         self.heat_haze.clear_instances();
-        self.bloom_smoke_slots =
-            smoke.map_or_else(Vec::new, VolumetricSmokeSystem::smoke_slots_for_fire_bloom);
-
         for fire in fires {
             let fade =
                 fire_lifecycle_fade(fire.age_sec, fire.duration_sec) * fire.alpha.clamp(0.0, 1.0);
-            if fade <= 0.01 {
+            let impact = fire.kind == FireKind::Incendiary
+                && (0.0..1.5).contains(&fire.age_sec)
+                && fire.age_sec < fire.duration_sec
+                && fire.alpha > 0.0;
+            if !impact && fade <= 0.01 {
                 continue;
             }
 
             let origin_world = project_to_ground(source_to_world(fire.origin_source), bvh);
+            if impact {
+                self.emit_incendiary_impact(fire, origin_world, bvh);
+                if fade <= 0.01 {
+                    continue;
+                }
+            }
             let is_ct = fire.kind == FireKind::Incendiary;
             let age = fire.age_sec.max(0.0);
             let life = fire.duration_sec.max(1.0);
@@ -51,17 +55,30 @@ impl GroundFireSystem {
             if raw_sites.is_empty() {
                 continue;
             }
-            let surviving_sites: Vec<(Vec3, f32)> =
-                raw_sites.into_iter().map(|pos| (pos, fade)).collect();
+            let sites: Vec<FireSite> = raw_sites
+                .into_iter()
+                .enumerate()
+                .map(|(index, pos)| {
+                    let birth = fire
+                        .flames_source
+                        .get(index)
+                        .map_or(0.0, |cell| cell.birth_sec);
+                    let strength =
+                        fire_lifecycle_fade(age - birth, life - birth) * fire.alpha.clamp(0.0, 1.0);
+                    FireSite {
+                        pos,
+                        birth,
+                        strength,
+                    }
+                })
+                .collect();
 
             // 2) Collect projected Ground Inferno Field (`inferno_pc_50_ps`) for up to 64 sites.
             if self.active_fields.len() < MAX_ACTIVE_FIRE_FIELDS && age < 20.0 {
-                let mut field_sites =
-                    Vec::with_capacity(surviving_sites.len().min(INFERNO_MAX_SITES));
+                let mut field_sites = Vec::with_capacity(sites.len().min(INFERNO_MAX_SITES));
                 let mut bmin = Vec3::splat(f32::INFINITY);
                 let mut bmax = Vec3::splat(f32::NEG_INFINITY);
-                for (i, &(pos, _)) in surviving_sites.iter().take(INFERNO_MAX_SITES).enumerate() {
-                    let birth = (i as f32 * 0.125).min(age);
+                for &FireSite { pos, birth, .. } in sites.iter().take(INFERNO_MAX_SITES) {
                     field_sites.push([pos.x, pos.y, pos.z, birth]);
                     bmin = bmin.min(pos);
                     bmax = bmax.max(pos);
@@ -80,6 +97,7 @@ impl GroundFireSystem {
             // 3) Emit origin-anchored flames (Molotov warm/gas OR Incendiary ignition burst/spray/flames).
             if is_ct {
                 self.emit_incendiary_origin(fire, origin_world, age, life, fade, bvh);
+                self.emit_incendiary_fill(fire, &sites, origin_world, bvh);
             } else {
                 self.emit_molotov_origin(fire, origin_world, age, life, fade, bvh);
             }
@@ -99,23 +117,20 @@ impl GroundFireSystem {
                 0.24 * (1.0 - smoothstep(2.8, 4.4, age))
             };
 
-            for (idx, &(site_pos, cell_strength)) in surviving_sites.iter().enumerate() {
-                let seed = flame_seed(site_pos, fire.id, idx as u32);
+            for &FireSite {
+                pos: site_pos,
+                birth,
+                strength: cell_strength,
+            } in &sites
+            {
+                let age = age - birth;
+                let seed = flame_seed(site_pos, fire.id, 0);
                 let emitter_age = if warmup > 0.0 {
                     age + (1.0 - (-5.0 * age).exp()) * warmup
                 } else {
                     age
                 };
-                if is_ct {
-                    self.emit_incendiary_center_site(
-                        site_pos,
-                        origin_world,
-                        seed,
-                        age,
-                        life,
-                        cell_strength,
-                    );
-                } else {
+                if !is_ct {
                     self.emit_molotov_main_site(
                         site_pos,
                         seed,
@@ -140,16 +155,16 @@ impl GroundFireSystem {
                         age,
                         time_sec,
                         cell_strength,
-                        mix_seed(fire.id, idx as u32 ^ 0xC11B),
+                        mix_seed(fire.id, seed.to_bits() ^ 0xC11B),
                     );
                 }
             }
 
-            // 5) Exposed 6-sector perimeter rising flame ribbons (Molotov blackbody-red / Incendiary cyan!).
-            self.emit_perimeter_outline_trails(&surviving_sites, is_ct, age, life, fire.id, bvh);
+            // Only exposed sectors emit perimeter trails.
+            self.emit_perimeter_outline_trails(&sites, is_ct, age, life, fire.id, bvh);
 
             // 6) Premultiplied dark soot billows rising off the burning sites (`KIND_SOOT`).
-            self.emit_soot_plumes(&surviving_sites, is_ct, age, fire.id);
+            self.emit_soot_plumes(&sites, is_ct, age, fire.id);
         }
     }
 
@@ -163,7 +178,7 @@ impl GroundFireSystem {
             return fire
                 .flames_source
                 .iter()
-                .map(|&p| project_to_ground(source_to_world(p), bvh))
+                .map(|cell| project_to_ground(source_to_world(cell.position), bvh))
                 .collect();
         }
 
@@ -195,7 +210,8 @@ impl GroundFireSystem {
             let (s, c) = rot.sin_cos();
 
             let mut sites = Vec::new();
-            let mut edge_bins: HashMap<i32, (f32, [f32; 3])> = HashMap::new();
+            // Site order feeds both birth times and particle seeds on every frame.
+            let mut edge_bins = BTreeMap::new();
             for p in &edge.positions {
                 let nx = (p[0] - cx) / extent;
                 let ny = (p[1] - cy) / extent;
@@ -221,7 +237,7 @@ impl GroundFireSystem {
                 ));
             }
             if let Some(filler) = &self.filler_template {
-                let mut fill_bins: HashMap<i32, (f32, [f32; 3])> = HashMap::new();
+                let mut fill_bins = BTreeMap::new();
                 for (i, p) in filler.positions.iter().enumerate() {
                     let nx = (p[0] - cx) / extent;
                     let ny = (p[1] - cy) / extent;

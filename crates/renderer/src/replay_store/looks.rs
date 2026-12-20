@@ -195,8 +195,9 @@ impl Item {
                     }
                 }
                 7 => {
+                    // The econ seed is a float. ReplayPaint uses its integer part.
                     paint.seed = if (0.0..=10_000.0).contains(&float) {
-                        float.round() as u32
+                        float as u32
                     } else {
                         raw
                     }
@@ -256,6 +257,22 @@ impl Item {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fractional_glove_seed_uses_the_integer_part() {
+        let item = Item {
+            item: 5030,
+            active: false,
+            attributes: vec![
+                [6, 1410.0_f32.to_bits()],
+                [7, 742.957_46_f32.to_bits()],
+                [8, 0.125_f32.to_bits()],
+            ],
+            name: None,
+        }
+        .decode();
+        assert_eq!(item.paint.unwrap().seed, 742);
+    }
 
     #[test]
     fn recorded_slots_and_charm_sticker_are_independent() {

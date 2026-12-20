@@ -11,29 +11,35 @@ fn vs_main(@builtin(vertex_index) i: u32) -> Vertex {
 }
 
 @group(0) @binding(0) var history: texture_2d<f32>;
-@group(0) @binding(1) var smoke_depth: texture_2d<f32>;
+@group(0) @binding(1) var moments: texture_2d<f32>;
 @group(0) @binding(2) var smoke_color: texture_2d<f32>;
-@group(0) @binding(3) var<uniform> tick: vec2f; // quantized seconds, HE flag
+@group(0) @binding(3) var<uniform> tick: vec4f; // quantized seconds, HE flag, unused zw
 @group(0) @binding(4) var bilinear: sampler;
 @group(0) @binding(5) var<uniform> width_ratio: f32; // PerView c21.z / c20.z
 
 @fragment
 fn fs_accumulate(input: Vertex) -> @location(0) vec4f {
-    // History matches SmokeDepth. Point sampling the normalized pixel center
-    // also works with unfilterable float depth pairs.
     let pixel = vec2i(input.position.xy);
     let prev = textureLoad(history, pixel, 0);
     let dt = tick.x;
     let decay = max(6.0 / 255.0, mix(3.5, 1.5, prev.a) * dt);
     var alpha = max(0.0, prev.a - decay);
     var rgb = prev.rgb;
-    if textureLoad(smoke_depth, pixel, 0).y < -0.55 {
-        let dims = textureDimensions(smoke_color);
-        let coord = min(vec2u(input.uv * vec2f(dims)), dims - 1u);
+    // Smoke depth uses log(dot(forward, sample - eye)) where the ray
+    // reached 0.991 opacity, or its clipped end for a translucent ray.
+    // Invert the overlay's -0.55 cutoff in view space.
+    let dims = textureDimensions(moments);
+    let coord = min(vec2u(input.uv * vec2f(dims)), dims - 1u);
+    let m = textureLoad(moments, coord, 0);
+    let near_limit = 4.0 * pow(24000.0 / 4.0, (1.0 - 0.55) * 0.5);
+    if m.w > 0.0 && m.y < near_limit {
         let color = textureLoad(smoke_color, coord, 0);
         if color.a > alpha {
             alpha = min(color.a, alpha + 6.0 * dt);
         }
+        // D_ACCUM_PASS integrates the ray's premultiplied light at 2/s.
+        // Coverage approaches the current ray at 6/s independently. Using
+        // the faster response for both leaves a bright veil over the gun.
         rgb = mix(rgb, color.rgb, saturate(2.0 * dt));
     }
     return vec4f(rgb, alpha) * select(1.0, 0.5, tick.y != 0.0);

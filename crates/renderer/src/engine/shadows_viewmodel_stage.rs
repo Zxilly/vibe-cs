@@ -9,7 +9,7 @@ use crate::{
         RenderCombatEvent, RenderFlashMode, RenderPlayerState, SceneFrameSnapshot,
         active_pov_player, weapon_name_to_item_def,
     },
-    shadows_gpu::{ShadowCasterBounds, ShadowFrameInput, ShadowQuality},
+    shadows_gpu::{DynamicPointLight, ShadowCasterBounds, ShadowFrameInput, ShadowQuality},
     viewmodel_gpu::{
         CLASSIC_VIEWMODEL_PROFILE, ITEM_AUG, ITEM_SG553, PovFlashMode, PovOverlayState,
         PovScreenState, ViewmodelFrameInput, ViewmodelMotionInput, ViewmodelProfile,
@@ -21,8 +21,7 @@ use super::{
     NativeSceneEngine,
     cosmetics::resolve_model_ref_parts,
     types::{ApertureRect, ModelRef, RenderQuality, ShadowMode},
-    vfx_stage::VfxStageOutput,
-    viewmodel_state::ViewmodelActionInput,
+    viewmodel_state::{ViewmodelActionInput, ViewmodelActionState, inspect_take},
 };
 
 #[derive(Clone, Copy)]
@@ -108,21 +107,8 @@ impl NativeSceneEngine {
         quality: RenderQuality,
         clip_plane: [f32; 4],
         dynamic_casters: &[ShadowCasterBounds],
-        vfx: &VfxStageOutput,
+        point_lights: &[DynamicPointLight],
     ) {
-        let active_voxel_shadows = {
-            let session = self.sessions.get(viewport_id).expect("session exists");
-            let voxel_casters = session.smoke_system.shadow_voxel_casters();
-            self.shadows.update_smoke_voxel_casters(
-                &self.gpu.queue,
-                lighting.sun_dir,
-                Some(cam),
-                &voxel_casters,
-                &vfx.blast_holes,
-                &vfx.bullet_tunnels,
-            )
-        };
-
         let (sun_shadow, local_lights, map_gen) =
             self.map.as_ref().map_or((None, &[][..], 0u64), |m| {
                 (m.sun_shadow, m.baked_local_lights.as_slice(), m.generation)
@@ -134,18 +120,13 @@ impl NativeSceneEngine {
             sun_shadow,
         );
         shadow_in.quality = ShadowQuality::from(quality.shadow_mode);
+        shadow_in.viewmodel_visible = self.sessions[viewport_id].viewmodel.visible;
         shadow_in.enable_local_shadows = quality.shadow_mode == ShadowMode::All;
         shadow_in.clip_plane = clip_plane;
         shadow_in.map_generation = map_gen;
         shadow_in.local_lights = local_lights;
         shadow_in.dynamic_casters = dynamic_casters;
-        shadow_in.point_lights = &vfx.combined_point_lights;
-        // Zero double occlusion: only pass analytic sphere fallback if voxel smoke shadow atlas is inactive.
-        shadow_in.smoke_spheres = if active_voxel_shadows > 0 {
-            &[]
-        } else {
-            &vfx.smoke_shadow_spheres
-        };
+        shadow_in.point_lights = point_lights;
         let _ = self.shadows.prepare_frame(&self.gpu.queue, &shadow_in);
     }
 
@@ -206,10 +187,21 @@ impl NativeSceneEngine {
                 replay
                     .store
                     .visit_pov_history(shot, &pov_p.id, tick, 1.6, |time, sample| {
-                        motion.step(&motion_input(&pov_p.id, sample, time, tick_rate, 0.0));
+                        let mut input = motion_input(&pov_p.id, sample, time, tick_rate, 0.0);
+                        input.packet_turn_deg = replay.store.pov_packet_turn(&pov_p.id, time);
+                        motion.step(&input);
                     });
             }
-            let bob_sway = motion.step(&motion_input(&pov_p.id, pov_p, tick, tick_rate, dt_sec));
+            let frame_sec = snapshot
+                .shot
+                .filter(|shot| shot.fps > 0)
+                .map_or(dt_sec, |shot| 1. / shot.fps as f32);
+            let mut input = motion_input(&pov_p.id, pov_p, tick, tick_rate, frame_sec);
+            input.packet_turn_deg = session
+                .replay
+                .as_ref()
+                .and_then(|replay| replay.store.pov_packet_turn(&pov_p.id, tick));
+            let bob_sway = motion.step(&input);
             let look_sway = motion.look_sway();
             let flash_mode = match snapshot.flash_mode.unwrap_or_default() {
                 RenderFlashMode::Observer => PovFlashMode::Observer,
@@ -250,13 +242,17 @@ impl NativeSceneEngine {
                         flash_max_alpha * (f32::from(pov.flash_alpha) / 255.0)
                     }),
                 flash_duration: (pov_p.flash_duration > 0.0).then_some(pov_p.flash_duration),
+                flash_packet_step_sec: snapshot
+                    .shot
+                    .filter(|shot| shot.fps > 0)
+                    .map(|shot| PovOverlayState::flash_packet_step(tick, tick_rate, shot.fps)),
                 flash_onset_tick: pov_p.flash_onset_tick,
-                // The first unblinded scene at the actual onset replaces
-                // the pre-capture used when playback skips that packet.
-                flash_capture_onset_tick: pov_p
-                    .flash_onset_tick
-                    .filter(|&at| tick.floor() == at)
-                    .or(pov_p.flash_capture_onset_tick),
+                // Freeze the first scene presented at or after the flash. A
+                // 30 Hz take may have no frame in the onset tick at all.
+                flash_capture_onset_tick: pov_p.flash_onset_tick.filter(|&at| {
+                    !session.flash_afterimage.holds(at, Some(&pov_p.id))
+                        || session.exposure_view.is_none()
+                }),
                 flash_view_id: Some(pov_p.id.clone()),
                 flash_mode,
                 ..PovOverlayState::default()
@@ -269,7 +265,6 @@ impl NativeSceneEngine {
             pov_overlay_state.screen = PovScreenState {
                 health: pov_p.health,
                 underwater,
-                smoke_density: 0.0, // filled after smoke simulation
                 time_sec: elapsed_sec,
             };
 
@@ -284,54 +279,74 @@ impl NativeSceneEngine {
                         RenderCombatEvent::Fire {
                             tick: ev_tick,
                             player_id,
+                            weapon_item_def,
                             ..
                         } if player_id == &pov_p.id
                             && *ev_tick <= tick
-                            && pov_p.weapon_switch_tick.is_none_or(|at| *ev_tick >= at) =>
+                            && super::combat_events::holds_fired_weapon(
+                                pov_p,
+                                *ev_tick,
+                                *weapon_item_def,
+                            ) =>
                         {
                             Some(*ev_tick)
                         }
                         _ => None,
                     })
                     .fold(None::<f64>, |acc, t| Some(acc.map_or(t, |a| a.max(t))));
-                let (vm_now_sec, action_branch, action_age_sec) = {
+                let (vm_now_sec, action_branch, action_age_sec, inspection_draw, casing) = {
                     let rig = self.anim_rig.as_ref().expect("rig present");
                     let session = self.sessions.get_mut(viewport_id).expect("session exists");
-                    let clip_duration = |branch: &str| -> Option<f32> {
-                        item_def
-                            .and_then(|id| rig.kit.weapon_by_item(id))
+                    let weapon = item_def.and_then(|id| rig.kit.weapon_by_item(id));
+                    let clip = |branch: &str| {
+                        weapon
                             .and_then(|w| w.viewmodel_actions.get(branch))
                             .and_then(|name| rig.kit.action_clip(name))
-                            .map(|t| t.duration)
                     };
+                    let inspect = pov_p.weapon_inspect.and_then(|(at, step)| {
+                        inspect_take(step, tick_rate, |branch| {
+                            let track = clip(branch)?;
+                            let intro = track
+                                .events
+                                .iter()
+                                .find(|e| e.name == "WPN_INSPECT_INTRO")?;
+                            Some(intro.duration * track.duration)
+                        })
+                        .map(|branch| (at, branch))
+                    });
                     let vm_now_sec =
                         super::viewmodel_state::viewmodel_time(tick, tick_rate, elapsed_sec);
-                    let (branch, age) = session.vm_action.advance(
-                        &ViewmodelActionInput {
-                            item: item_def,
-                            weapon_entity: pov_p.active_weapon_entity,
-                            weapon_switch_tick: pov_p.weapon_switch_tick,
-                            alive: pov_p.alive,
-                            firing: pov_p.firing,
-                            secondary_fire: pov_p.secondary_fire,
-                            reloading: pov_p.reloading,
-                            pin_pulled: pov_p.pin_pulled,
-                            planting: pov_p.planting,
-                            silencer_on: pov_p.silencer_on,
-                            throw_strength: pov_p.throw_strength,
-                            needs_bolt_action: pov_p.needs_bolt_action,
-                            ammo: pov_p.active_weapon_ammo,
-                            round: round_num,
-                            position: pov_p.position,
-                            tick,
-                            tick_rate,
-                            last_fire_tick,
-                            shot: snapshot.shot,
-                            now_sec: vm_now_sec,
-                        },
-                        clip_duration,
-                    );
-                    (vm_now_sec, branch, age)
+                    let input = ViewmodelActionInput {
+                        item: item_def,
+                        weapon_entity: pov_p.active_weapon_entity,
+                        weapon_switch_tick: pov_p.weapon_switch_tick,
+                        weapon_draw_alt: pov_p.weapon_draw_alt,
+                        inspect,
+                        alive: pov_p.alive,
+                        firing: pov_p.firing,
+                        secondary_fire: pov_p.secondary_fire,
+                        reloading: pov_p.reloading,
+                        pin_pulled: pov_p.pin_pulled,
+                        pin_transition_tick: pov_p.pin_transition_tick,
+                        planting: pov_p.planting,
+                        silencer_on: pov_p.silencer_on,
+                        throw_strength: pov_p.throw_strength,
+                        needs_bolt_action: pov_p.needs_bolt_action,
+                        ammo: pov_p.active_weapon_ammo,
+                        round: round_num,
+                        position: pov_p.position,
+                        tick,
+                        tick_rate,
+                        last_fire_tick,
+                        shot: snapshot.shot,
+                        now_sec: vm_now_sec,
+                    };
+                    let duration = |branch: &str| clip(branch).map(|t| t.duration);
+                    let (branch, age) = session.vm_action.advance(&input, duration);
+                    let draw = ViewmodelActionState::inspection_draw(&input, duration);
+                    let casing =
+                        clip(branch).and_then(vibe_cs_source_assets::NativeCasingEvent::from_track);
+                    (vm_now_sec, branch, age, draw, casing)
                 };
 
                 pov_arms_ref = self.resolve_player_agent(pov_p, true);
@@ -344,6 +359,7 @@ impl NativeSceneEngine {
                     pov_p.weapon_nametag.as_deref(),
                     pov_p.weapon_charm.as_ref(),
                     true,
+                    Some(&pov_p.team),
                 );
 
                 if let Some(a_ref) = &pov_arms_ref {
@@ -395,6 +411,31 @@ impl NativeSceneEngine {
                             weapon_item: item_def,
                             action_branch,
                             action_age_sec,
+                            inspection_draw,
+                            muzzle_pose_age: last_fire_tick
+                                .filter(|_| action_branch.starts_with("shoot"))
+                                .and_then(|at| {
+                                    session.combat_fx.muzzle_pose_age(
+                                        item_def.map(u32::from),
+                                        super::types::hash_u32(&(at.to_bits(), &pov_p.id)),
+                                        ((tick - at) / tick_rate) as f32,
+                                        super::vfx_stage::capture_frame_sec(snapshot),
+                                    )
+                                }),
+                            casing,
+                            eject_pose_age: last_fire_tick.zip(casing).and_then(|(at, event)| {
+                                session
+                                    .combat_fx
+                                    .eject_timing(
+                                        event,
+                                        at,
+                                        tick,
+                                        tick_rate,
+                                        at > session.last_emitted_event_tick,
+                                        super::vfx_stage::capture_frame_sec(snapshot),
+                                    )
+                                    .map(|(slide_age, _)| slide_age)
+                            }),
                             idle_age_sec: vm_now_sec as f32,
                             camera_to_world,
                             player_source_pos: pov_p.position,
@@ -464,10 +505,14 @@ impl NativeSceneEngine {
                             .viewmodel
                             .shell_eject_attachment_eye
                             .filter(|_| visible)
-                            .map(|m| {
+                            .zip(casing)
+                            .map(|(m, event)| {
                                 let mut wm = camera_to_world * m;
                                 wm.w_axis = match_eye_to_world(m.w_axis.truncate()).extend(1.0);
-                                wm
+                                crate::fx_gpu::EjectionPort {
+                                    event,
+                                    transform: wm,
+                                }
                             });
                         let wick_eye = session
                             .viewmodel
@@ -514,15 +559,16 @@ fn motion_input<'a>(
     state: &RenderPlayerState,
     tick: f64,
     tick_rate: f64,
-    wall_dt_sec: f32,
+    frame_sec: f32,
 ) -> ViewmodelMotionInput<'a> {
     ViewmodelMotionInput {
         player_id,
         tick,
         tick_rate,
-        wall_dt_sec,
+        frame_sec,
         yaw_deg: state.yaw,
         pitch_deg: state.pitch,
+        packet_turn_deg: None,
         horizontal_velocity: [state.velocity[0], state.velocity[1]],
         left_handed: state.left_handed,
         stride_phase: state.stride_phase,

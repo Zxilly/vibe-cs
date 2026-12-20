@@ -25,7 +25,7 @@ fn actor_pbr_validates_as_production_wgsl() {
 #[test]
 fn hair_sun_and_local_lights_share_valves_shifted_tangent_ggx() {
     // Hair PS sid 8193 :929-984 and :1300-1355.
-    let direct = section("fn csgo_character_hair_specular(", "fn fresnel_schlick(");
+    let direct = section("fn csgo_character_hair_specular(", "fn env_fresnel(");
     for expression in [
         "let h = normalize(l + v);",
         "let axes = max(hair.axes, vec2<f32>(min_roughness));",
@@ -46,7 +46,7 @@ fn hair_sun_and_local_lights_share_valves_shifted_tangent_ggx() {
     assert!(hair_local.contains("total_specular += rad * csgo_character_hair_specular("));
     assert!(hair_local.contains("hair, normal, view_dir, light_dir, lt.cone_rough.w, f0, cloth,"));
     assert!(ACTOR_PBR.contains(
-        "csgo_character_hair_specular(hair, shade_n, view_dir, sun_dir, 0.0, f0, sun_cloth)"
+        "csgo_character_hair_specular(hair, shade_n, view_dir, sun_dir, frame.sun_dir.w, f0, sun_cloth)"
     ));
     assert!(ACTOR_PBR.contains(
         "dyn_pt = evaluate_hair_point_lights(world_pos, shade_n, view_dir, hair, f0, cloth);"
@@ -78,22 +78,24 @@ fn hair_ibl_bends_the_two_normals_and_blends_radiance_before_brdf_and_ao() {
     for expression in [
         "let axis = mix(hair.t, hair.b, step(ratio.y, ratio.x));",
         "normalize(cross(cross(view_dir, axis), axis))",
-        "hair.t = normalize(cross(sph, shade_n));",
-        "hair.b = normalize(cross(shade_n, hair.t));",
+        "spec_t = normalize(cross(sph, shade_n));",
+        "spec_b = normalize(cross(shade_n, spec_t));",
+        "hair.t = spec_t;",
+        "hair.b = spec_b;",
         "(1.0 - min(ratio.x, ratio.y)) * 0.5",
         "normalize(shade_n - shift_axis * mat.material_extras.y)",
         "normalize(mix(shifted, bent, bend))",
         "clamp(roughness * mat.material_extras.z, 0.0, 1.0)",
-        "select(roughness, sqrt(roughness), native_character_ibl)",
+        "let mip_roughness = sqrt(roughness);",
         "env_normals = array(env_n, hair_env_n);",
         "env_roughness.y = hair_env_roughness;",
         "normalization_sh = normalization_sh + pr.normalization * w;",
-        "let norm_cap = max(roughness * -310.0 + 32.0, 1.0);",
+        "let norm_cap = csgo_env_normalization_cap(roughness);",
         "min(ambient_luma / captured_luma, norm_cap)",
         "let env_f0 = f0 * mix(vec3<f32>(1.0),",
         "normalize(albedo + vec3<f32>(0.001000000047497451305389404296875)), vec3<f32>(hair_trans))",
         "var single = mix(vec3<f32>(endpoints.x), vec3<f32>(endpoints.y), env_f0);",
-        "var radiance = mix(sampled[0], sampled[1], vec3<f32>(hair_trans));",
+        "let radiance = mix(sampled[0], sampled[1], vec3<f32>(hair_trans));",
         "env_spec = indirect_fresnel * radiance;",
         "indirect = indirect + env_spec * indirect_ao;",
     ] {

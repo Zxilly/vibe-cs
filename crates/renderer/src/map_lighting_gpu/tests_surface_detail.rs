@@ -1,5 +1,4 @@
-//! Standard-material detail parity with 968dc392 `mapSurfaceResponse.ts` (`tslDetailOverlay`,
-//! `detailAmount = blendFactor * max(mask, blendToFull)`).
+//! Lightmapped detail modulation and standard-material detail overlay.
 
 const SHADER: &str = include_str!("../shaders/map_full.wgsl");
 
@@ -63,6 +62,23 @@ fn detail_amount_uses_blend_to_full_floor() {
     assert!((detail_amount(0.8, 0.0, 0.25) - 0.2).abs() < 1e-6);
     assert!((detail_amount(0.8, 0.5, 0.25) - 0.4).abs() < 1e-6);
     assert!((detail_amount(1.0, 0.0, 1.0) - 1.0).abs() < 1e-6);
+}
+
+#[test]
+fn lightmapped_detail_modulates_the_blended_albedo_in_linear_space() {
+    // csgo_lightmappedgeneric PS, S_DETAILTEXTURE=1, with and without S_LAYERS.
+    let modulate = |base: f32, detail: f32, tint: f32, blend: f32| {
+        base * (1.0 + (detail * tint * 2.0 - 1.0) * blend)
+    };
+    for blend in [0.0, 0.25, 0.65, 1.0, 1.4] {
+        assert_eq!(modulate(0.4, 0.5, 1.0, blend), 0.4);
+    }
+    assert!((modulate(0.4, 0.75, 0.5, 0.25) - 0.375).abs() < 1e-6);
+    assert!((modulate(0.4, 0.75, 1.0, 1.4) - 0.68).abs() < 1e-6);
+    assert!(SHADER.contains(
+        "albedo = albedo * mix(vec3<f32>(1.0), d_raw * mat.detail_tint.rgb * 2.0, mat.detail_params.y);"
+    ));
+    assert!(!SHADER.contains("detail_srgb_to_linear(d_raw)"));
 }
 
 #[test]
@@ -170,6 +186,21 @@ fn map_full_wgsl_indirect_diffuse_follows_vrf_radiometry() {
     assert!(!SHADER.contains("frame.sun_color.rgb * (ndotl * sun_vis * ao)"));
     // Geometric specular AA applies to every surface (surface_height_layers.slang:242).
     assert!(SHADER.contains("roughness = max(roughness, geom_r);"));
+}
+
+#[test]
+fn static_shadow_cascades_refine_both_baked_visibility_sources() {
+    let from_vertex = SHADER.find("sun_vis = in.vlight.a;").unwrap();
+    let near = SHADER
+        .find("sun_vis = resolve_baked_sun_shadow(sun_vis, in.world_pos, base_n);")
+        .unwrap();
+    let probe = SHADER.find("sun_vis = sampled.a;").unwrap();
+    let dynamic = SHADER.find("let csm = sample_sun_shadow_csm(").unwrap();
+    assert!(from_vertex < near && near < probe && probe < dynamic);
+    assert!(
+        SHADER[from_vertex..near]
+            .contains("frame.sky_color.w > 0.5 && !is_dynamic_prop && (use_lm || has_vlight)")
+    );
 }
 
 #[test]

@@ -6,7 +6,18 @@ use serde::{Deserialize, Serialize};
 
 use crate::camera::{CameraMode, EyeOverride};
 
-use super::player_types::{RenderFlashMode, RenderPaintState, RenderPlayerState, default_one};
+use super::player_types::{
+    RenderCharmState, RenderFlashMode, RenderPaintState, RenderPlayerState, RenderStickerState,
+    default_one,
+};
+
+/// A live inferno cell and when it first appeared relative to ignition.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderFireCell {
+    pub position: [f32; 3],
+    pub birth_sec: f32,
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -36,9 +47,12 @@ pub struct RenderUtilityState {
     #[serde(default)]
     pub smoke_color: Option<[f32; 3]>,
     #[serde(default)]
-    pub fire_cells: Vec<[f32; 3]>,
+    pub fire_cells: Vec<RenderFireCell>,
     #[serde(default)]
     pub velocity: Option<[f32; 3]>,
+    /// Sampled flight orientation in Source pitch, yaw and roll degrees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub angles: Option<[f32; 3]>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -86,6 +100,14 @@ pub struct RenderDroppedWeapon {
     pub angles: [f32; 3],
     #[serde(default)]
     pub paint: Option<RenderPaintState>,
+    #[serde(default)]
+    pub stickers: Vec<RenderStickerState>,
+    #[serde(default)]
+    pub stattrak: Option<u32>,
+    #[serde(default)]
+    pub nametag: Option<String>,
+    #[serde(default)]
+    pub charm: Option<RenderCharmState>,
 }
 
 /// Server packet coordinates for a hurt. Replaying a round must never
@@ -99,6 +121,31 @@ pub struct RenderHitPose {
     pub attacker_position: Option<[f32; 3]>,
     pub attacker_duck: f32,
     pub attacker_eye_z: Option<f32>,
+    /// Same-tick effect dispatch retained after the short-lived tracer has expired.
+    #[serde(skip)]
+    pub blood_trace: Option<[[f32; 3]; 2]>,
+    /// Selected once in hurt order so a seek retains the original burst cooldown.
+    #[serde(skip)]
+    pub(crate) screen_hit: Option<ScreenHitStyle>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum ScreenHitStyle {
+    Front,
+    Rear { above: bool },
+    Directional { edge: [f32; 2], facing: f32 },
+    Simple,
+}
+
+/// Source origin and flight angles in degrees after recorded spread.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct RenderFireRay {
+    pub origin: [f32; 3],
+    pub pitch: f32,
+    pub yaw: f32,
+    /// Zero-based burst index derived from all shots before sampling a viewport.
+    #[serde(skip)]
+    pub shot_index: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -114,6 +161,7 @@ pub enum RenderCombatEvent {
         weapon_item_def: Option<u32>,
         #[serde(default)]
         silenced: bool,
+        ray: Option<RenderFireRay>,
     },
     #[serde(rename_all = "camelCase")]
     Impact {
@@ -239,6 +287,8 @@ pub struct RenderPovPresentation {
 pub struct SceneFrameSnapshot {
     pub tick: f64,
     pub tick_rate: f64,
+    /// Continuous map clock when the replay records a network tick anchor.
+    pub server_time_sec: Option<f32>,
     pub mode: Option<CameraMode>,
     pub selected_player_id: Option<String>,
     pub show_players: bool,

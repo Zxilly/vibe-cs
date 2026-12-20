@@ -49,12 +49,8 @@ pub(super) fn apply_weapon_action(
             let c_phase = clip_phase(c_clip.duration, action.age);
             let s_weight = (1.0 - duck) * clip_mix(s_clip, action.age, action.remaining, false);
             let c_weight = duck * clip_mix(c_clip, action.age, action.remaining, false);
-            out_tracks.first_clip = Some(s_name.clone());
-            out_tracks.second_clip = Some(c_name.clone());
-            out_tracks.first_phase = s_phase;
-            out_tracks.second_phase = c_phase;
-            out_tracks.first_weight = s_weight;
-            out_tracks.second_weight = c_weight;
+            out_tracks.push(s_name, s_phase, s_weight);
+            out_tracks.push(c_name, c_phase, c_weight);
 
             let total = s_weight + c_weight;
             if total <= 1e-5 {
@@ -90,9 +86,7 @@ pub(super) fn apply_weapon_action(
                 return;
             }
             let phase = clip_phase(clip.duration, action.age);
-            out_tracks.first_clip = Some(name.clone());
-            out_tracks.first_phase = phase;
-            out_tracks.first_weight = 1.0;
+            out_tracks.push(name, phase, 1.0);
             if clip.skeleton_id == 0 {
                 let mut acc = PoseAccum::new(local.len());
                 acc.accumulate_frames(&clip.frames, phase, 1.0);
@@ -189,9 +183,7 @@ pub(super) fn apply_named_world_weapon_action(
     if weight <= 1e-5 {
         return;
     }
-    out_tracks.first_clip = Some(clip_name.clone());
-    out_tracks.first_phase = phase;
-    out_tracks.first_weight = weight;
+    out_tracks.push(clip_name, phase, weight);
     if clip.skeleton_id == 0 {
         let mut acc = PoseAccum::new(local.len());
         acc.accumulate_frames(&clip.frames, phase, weight);
@@ -288,6 +280,39 @@ pub(super) fn rotate_local_aim(
     };
     let cur = Quat::from_array(local[bone].rotation).normalize();
     local[bone].rotation = (local_delta * cur).normalize().to_array();
+}
+
+/// Blend model-space rotations, keeping translations local as in a masked
+/// AnimGraph action. The locomotion pelvis can be turned relative to the
+/// action pelvis. A local copy at the mask boundary would turn the head
+/// and arms a second time, especially during strafes.
+pub(super) fn merge_upper_body(
+    rig: &AnimRig,
+    base: &mut [NativeBoneTransform],
+    action: &[NativeBoneTransform],
+    weight: f32,
+) {
+    let parents = &rig.world_skeleton().parents;
+    let mut rotations: Vec<[Quat; 3]> = Vec::with_capacity(base.len());
+    let weight = weight.min(1.0);
+    for (i, (dst, src)) in base.iter_mut().zip(action).enumerate() {
+        let [base_parent, action_parent, mixed_parent] =
+            parents[i].map_or([Quat::IDENTITY; 3], |p| rotations[p]);
+        let a = (base_parent * Quat::from_array(dst.rotation)).normalize();
+        let b = (action_parent * Quat::from_array(src.rotation)).normalize();
+        let mixed = if rig.upper_mask[i] {
+            let q = a.slerp(b, weight).normalize();
+            dst.rotation = (mixed_parent.conjugate() * q).normalize().to_array();
+            for (to, from) in dst.translation.iter_mut().zip(src.translation) {
+                *to += (from - *to) * weight;
+            }
+            dst.scale += (src.scale - dst.scale) * weight;
+            q
+        } else {
+            a
+        };
+        rotations.push([a, b, mixed]);
+    }
 }
 
 pub(super) fn merge_pose(

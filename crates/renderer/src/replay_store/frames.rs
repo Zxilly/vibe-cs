@@ -9,10 +9,12 @@ use super::{
         MAX_PLAYERS, MAX_STRINGS, Reader, require,
     },
 };
+use crate::RenderFireCell;
 
 #[derive(Debug)]
 pub(super) struct ReplayFrames {
     pub(super) fidelity: Fidelity,
+    pub(super) server_tick_offset: Option<f64>,
     pub(super) strings: Vec<String>,
     pub(super) roster: Vec<ReplayRosterEntry>,
     pub(super) looks: Vec<ReplayLookCosmetics>,
@@ -56,6 +58,7 @@ pub(super) struct Player {
 #[derive(Debug)]
 pub(super) struct Projectile {
     pub(super) position: [f32; 3],
+    pub(super) angles: Option<[f32; 3]>,
     pub(super) id: u16,
     pub(super) kind: u16,
     pub(super) owner: Option<u16>,
@@ -64,7 +67,7 @@ pub(super) struct Projectile {
     pub(super) radius: Option<f32>,
     pub(super) start: u32,
     pub(super) end: u32,
-    pub(super) flames: Box<[[f32; 3]]>,
+    pub(super) flames: Arc<[RenderFireCell]>,
     pub(super) smoke: Option<Arc<[SmokeKeyframe]>>,
     pub(super) smoke_color: Option<[u8; 3]>,
 }
@@ -118,6 +121,7 @@ impl ReplayFrames {
         let dense_hints_len = roster.len().saturating_mul(look_count);
         let use_dense_hints = dense_hints_len <= 131_072;
         let mut input = FrameReader {
+            tick_rate: fidelity.tick_rate,
             strings: &strings,
             pose_string_flags: &pose_string_flags,
             pose_samples: Vec::with_capacity(count.saturating_mul(16).min(1_048_576)),
@@ -139,7 +143,7 @@ impl ReplayFrames {
 
         let mut frames = Vec::with_capacity(count);
         for index in 0..count {
-            let frame = input.read(reader, index)?;
+            let mut frame = input.read(reader, index)?;
             require(
                 frames
                     .last()
@@ -148,6 +152,19 @@ impl ReplayFrames {
                     && (index + 1 != count || frame.tick == fidelity.end_tick),
                 "frame tick order or bounds",
             )?;
+            if let Some(prev) = frames.last()
+                && f64::from(frame.tick - prev.tick) <= 0.25 * fidelity.tick_rate
+            {
+                for player in &mut frame.players {
+                    let item = looks[usize::from(player.look)].weapon_item_def;
+                    if player.alive
+                        && crate::animation_rig::is_grenade_weapon(item.map(|id| id as u16))
+                        && let Some(prior) = prev.player(player.actor).filter(|p| p.alive)
+                    {
+                        player.motion.observe_pin(prior.motion, frame.tick);
+                    }
+                }
+            }
             frames.push(frame);
         }
         let mut cosmetic_hints = if use_dense_hints {
@@ -169,9 +186,17 @@ impl ReplayFrames {
         if !use_dense_hints {
             cosmetic_hints.sort_unstable();
         }
+        // ARPL stores paired Demo and net_Tick values in the smoke journal. Keep
+        // the recording's origin independent of the currently visible effects.
+        let server_tick_offset = frames
+            .iter()
+            .flat_map(|frame| &frame.projectiles)
+            .find_map(|projectile| projectile.smoke.as_ref()?.first())
+            .map(|sample| f64::from(sample.server_tick) - f64::from(sample.tick));
         let pose_samples = input.pose_samples;
         Ok(Self {
             fidelity,
+            server_tick_offset,
             strings,
             roster,
             looks,
@@ -237,10 +262,12 @@ fn read_roster(reader: &mut Reader<'_>, strings: &[String]) -> Result<Vec<Replay
 struct ProjectileHistory {
     position: [i32; 3],
     stamp: usize,
+    flames: Arc<[RenderFireCell]>,
     smoke: Option<Arc<[SmokeKeyframe]>>,
 }
 
 struct FrameReader<'a> {
+    tick_rate: f64,
     strings: &'a [String],
     pose_string_flags: &'a PoseStringFlags,
     pose_samples: Vec<CompactPoseSample>,
@@ -316,7 +343,7 @@ impl FrameReader<'_> {
             "projectile count",
         )?;
         let projectiles = (0..count)
-            .map(|_| self.read_projectile(reader, index + 1))
+            .map(|_| self.read_projectile(reader, index + 1, tick))
             .collect::<Result<_>>()?;
         let has_bomb = reader.flag()?;
         let bomb = reader.optional(has_bomb, |reader| {
@@ -338,7 +365,12 @@ impl FrameReader<'_> {
         })
     }
 
-    fn read_projectile(&mut self, reader: &mut Reader<'_>, stamp: usize) -> Result<Projectile> {
+    fn read_projectile(
+        &mut self,
+        reader: &mut Reader<'_>,
+        stamp: usize,
+        tick: u32,
+    ) -> Result<Projectile> {
         let id = reader.u16()?;
         let previous = self
             .projectile_state
@@ -350,7 +382,7 @@ impl FrameReader<'_> {
         let kind_name = string(self.strings, kind)?;
         let owner = optional_string_index(self.strings, reader.u16()?)?;
         let flags = reader.u8()?;
-        require(flags <= 15, "projectile flags")?;
+        require(flags <= 31, "projectile flags")?;
         let flying = flags & 4 == 0;
         let is_smoke = kind_name == "smoke" && !flying;
         let smoke_color = reader.optional(flags & 8 != 0, |r| {
@@ -358,6 +390,15 @@ impl FrameReader<'_> {
             r.bytes()
         })?;
         let position = reader.position(&mut previous.position)?;
+        let angles = reader.optional(flags & 16 != 0, |r| {
+            require(flying, "projectile angles on effect")?;
+            let angles = [r.angle()?, r.angle()?, r.angle()?];
+            require(
+                angles.iter().all(|axis| axis.abs() <= 180.0),
+                "projectile angles",
+            )?;
+            Ok(angles)
+        })?;
         let raw_radius = reader.f32()?;
         let radius = (!raw_radius.is_nan()).then_some(raw_radius);
         require(
@@ -370,9 +411,37 @@ impl FrameReader<'_> {
         let count = reader.u8()?;
         require(count <= 64, "flame count")?;
         let mut flame = previous.position;
-        let flames = (0..count)
-            .map(|_| reader.position(&mut flame))
-            .collect::<Result<_>>()?;
+        // Position deltas are quantized to sixteenths. Cells remain stationary
+        // but the network list can shrink or reorder as the inferno spreads.
+        // Record births at decode time so random access and playback agree.
+        let mut cells = [[0.0; 3]; 64];
+        let positions = &mut cells[..usize::from(count)];
+        for position in positions.iter_mut() {
+            *position = reader.position(&mut flame)?;
+        }
+        if !previous
+            .flames
+            .iter()
+            .map(|cell| &cell.position)
+            .eq(positions.iter())
+        {
+            let birth_sec = (f64::from(tick.saturating_sub(start)) / self.tick_rate) as f32;
+            previous.flames = positions
+                .iter()
+                .map(|&position| {
+                    previous
+                        .flames
+                        .iter()
+                        .find(|c| c.position == position)
+                        .copied()
+                        .unwrap_or(RenderFireCell {
+                            position,
+                            birth_sec,
+                        })
+                })
+                .collect();
+        }
+        let flames = Arc::clone(&previous.flames);
         let smoke_count = reader.u16()?;
         match smoke_count {
             u16::MAX => previous.smoke = None,
@@ -387,6 +456,7 @@ impl FrameReader<'_> {
         }
         Ok(Projectile {
             position,
+            angles,
             id,
             kind,
             owner,

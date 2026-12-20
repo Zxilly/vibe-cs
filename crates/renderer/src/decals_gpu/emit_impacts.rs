@@ -23,15 +23,7 @@ impl WorldDecalSystem {
         material_hint: Option<SurfaceMaterialKind>,
         _seed: u32,
     ) -> Option<ProjectedDecal> {
-        let delta = end_world - start_world;
-        let len = delta.length();
-        if len < 1e-3 {
-            return None;
-        }
-        let dir = delta / len;
-        let probe_start = end_world - dir * len.min(4.0);
-        let probe_end = end_world + dir * 2.0;
-        let hit = bvh.segment_cast(probe_start, probe_end)?;
+        let hit = bvh.bullet_surface(start_world, end_world)?;
         let mat = material_hint.unwrap_or(hit.material);
         if mat == SurfaceMaterialKind::Water {
             return None;
@@ -66,15 +58,25 @@ impl WorldDecalSystem {
         let j = hash_f32(seed ^ 0x55);
         let angle = hash_f32(seed) * std::f32::consts::TAU;
         let tangent = rotated_surface_tangent(hit.normal, angle);
-        // Exact `08e0becc:worldDecals.ts::DECAL_CONFIG.bulletSize`:
-        // full width = (wood ? 5.6 : 3.5) + j * 1.8, full height = 3.1 + j * 1.6, opacity = 0.88.
-        let base_w = if mat == SurfaceMaterialKind::Wood {
-            5.6
-        } else {
-            3.5
+        let (half_width, half_height, opacity) = match mat {
+            SurfaceMaterialKind::Concrete | SurfaceMaterialKind::Dirt => {
+                // concrete1.vmat: 5.8 by 5.8 with half a unit of variance.
+                let radius = 0.5 * (5.8 + j - 0.5);
+                (radius, radius, 1.)
+            }
+            _ => {
+                let base_w = if mat == SurfaceMaterialKind::Wood {
+                    5.6
+                } else {
+                    3.5
+                };
+                (
+                    f32::midpoint(base_w, j * 1.8),
+                    f32::midpoint(3.1, j * 1.6),
+                    0.88,
+                )
+            }
         };
-        let half_width = f32::midpoint(base_w, j * 1.8);
-        let half_height = f32::midpoint(3.1, j * 1.6);
         let decal = ProjectedDecal {
             center: hit.point + hit.normal * DECAL_NORMAL_OFFSET,
             normal: hit.normal,
@@ -82,7 +84,7 @@ impl WorldDecalSystem {
             half_width,
             half_height,
             slot: mat.decal_slot(),
-            opacity: 0.88,
+            opacity,
             variant: hash_f32(seed ^ 0xA5A5),
         };
         let (vertices, indices) = clip_decal_to_bvh(

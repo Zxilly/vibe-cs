@@ -29,9 +29,8 @@ fn clip_decal_polygon(polygon: &[Vec3], axis: usize, limit: f32, sign: f32) -> V
     clipped
 }
 
-/// Clips a decal box `(centre, normal, tangent, half_width, half_height, ±1.0 depth)` against
-/// coplanar receiver triangles (`dot(face_n, normal) >= 0.94`) in `bvh`, emitting clipped world
-/// vertices offset by `normal * 0.14`.
+/// Clips the projector to receiver triangles, retaining the receiver normals
+/// for spray that spans a bevel.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn clip_decal_to_bvh(
     bvh: &WorldCollisionBvh,
@@ -54,11 +53,19 @@ pub(super) fn clip_decal_to_bvh(
 
     let width = (half_width * 2.0).max(1e-3);
     let height = (half_height * 2.0).max(1e-3);
-    let extent = Vec3::new(
-        unit_t.x.abs() * half_width + unit_b.x.abs() * half_height + DECAL_RECEIVER_DEPTH,
-        unit_t.y.abs() * half_width + unit_b.y.abs() * half_height + DECAL_RECEIVER_DEPTH,
-        unit_t.z.abs() * half_width + unit_b.z.abs() * half_height + DECAL_RECEIVER_DEPTH,
-    );
+    let blood = params[0] == 5.;
+    // blood_decals_10 / _15 VMATs specify 10 units of depth, a -2
+    // offset and an 85 degree cutoff. Chips stay on their original plane.
+    let (near, far, min_dot) = if blood {
+        (-7., 3., 85_f32.to_radians().cos())
+    } else {
+        (
+            -DECAL_RECEIVER_DEPTH,
+            DECAL_RECEIVER_DEPTH,
+            TRIANGLE_NORMAL_DOT_MIN,
+        )
+    };
+    let extent = unit_t.abs() * half_width + unit_b.abs() * half_height + unit_n.abs() * (-near);
     let bmin = centre - extent;
     let bmax = centre + extent;
 
@@ -70,19 +77,19 @@ pub(super) fn clip_decal_to_bvh(
         Vec3::new(rel.dot(unit_t), rel.dot(unit_b), rel.dot(unit_n))
     };
 
-    let mut push_vert = |local: Vec3| -> u32 {
+    let mut push_vert = |local: Vec3, receiver_n: Vec3| -> u32 {
+        // Offset every triangle along the projector axis. Offsetting along
+        // individual face normals opens a crack across a shared bevel.
         let world_pos =
             centre + unit_t * local.x + unit_b * local.y + unit_n * (local.z + DECAL_NORMAL_OFFSET);
         let uv_u = 0.5 + (if mirror { -local.x } else { local.x }) / width;
         // Top of texture is v = 0 (+bitangent), bottom is v = 1 (-bitangent).
         let uv_v = 0.5 - local.y / height;
         let mut proj_aux = proj_base;
-        if (params[0] + 0.5) as u32 == 5 {
+        let probe_light = if blood {
             proj_aux[2] = 0.5 + local.z / 10.0;
-        }
-        let probe_light = if (params[0] + 0.5) as u32 == 5 {
             actor_probes.map_or([-1.0; 4], |probes| {
-                sample_actor_probes_directional(probes, world_pos, unit_n)
+                sample_actor_probes_directional(probes, world_pos, receiver_n)
             })
         } else {
             [-1.0; 4]
@@ -90,7 +97,7 @@ pub(super) fn clip_decal_to_bvh(
         let idx = verts.len() as u32;
         verts.push(DecalVertex {
             pos: world_pos.to_array(),
-            normal: unit_n.to_array(),
+            normal: receiver_n.to_array(),
             tangent: unit_t.to_array(),
             uv: [uv_u, uv_v],
             params,
@@ -102,18 +109,21 @@ pub(super) fn clip_decal_to_bvh(
 
     bvh.visit_triangles(bmin, bmax, |tri| {
         let alignment = tri.normal.dot(unit_n);
-        if alignment < TRIANGLE_NORMAL_DOT_MIN
-            && (!tri.two_sided || alignment > -TRIANGLE_NORMAL_DOT_MIN)
-        {
+        if alignment < min_dot && (!tri.two_sided || alignment > -min_dot) {
             return;
         }
+        let receiver_n = if blood {
+            tri.normal * alignment.signum()
+        } else {
+            unit_n
+        };
         let mut poly = if alignment > 0.0 {
             vec![to_local(tri.a), to_local(tri.b), to_local(tri.c)]
         } else {
             vec![to_local(tri.a), to_local(tri.c), to_local(tri.b)]
         };
-        poly = clip_decal_polygon(&poly, 2, -DECAL_RECEIVER_DEPTH, 1.0);
-        poly = clip_decal_polygon(&poly, 2, DECAL_RECEIVER_DEPTH, -1.0);
+        poly = clip_decal_polygon(&poly, 2, near, 1.0);
+        poly = clip_decal_polygon(&poly, 2, far, -1.0);
         poly = clip_decal_polygon(&poly, 0, -half_width, 1.0);
         poly = clip_decal_polygon(&poly, 0, half_width, -1.0);
         poly = clip_decal_polygon(&poly, 1, -half_height, 1.0);
@@ -121,10 +131,10 @@ pub(super) fn clip_decal_to_bvh(
         if poly.len() < 3 {
             return;
         }
-        let v0 = push_vert(poly[0]);
-        let mut prev = push_vert(poly[1]);
+        let v0 = push_vert(poly[0], receiver_n);
+        let mut prev = push_vert(poly[1], receiver_n);
         for &p in &poly[2..] {
-            let cur = push_vert(p);
+            let cur = push_vert(p, receiver_n);
             indices.extend_from_slice(&[v0, prev, cur]);
             prev = cur;
         }

@@ -1,5 +1,5 @@
 //! First-person screen states drawn by the POV overlay pass: low-HP desaturation with a red
-//! edge pulse, underwater grade + wave warp, inside-smoke grade, and the official CS2
+//! edge pulse, underwater grade + wave warp, and the official CS2
 //! `#48` `csgo_flashbang_overlay:6a69fccf` (`client.dll` RVA `0x11e3937`) pass.
 //! Fully skipped (no copy, no draw) when none of them is active.
 
@@ -7,7 +7,7 @@ use bytemuck::{Pod, Zeroable};
 
 use super::helpers::create_copy_texture;
 use super::pov_overlay::SceneCopyTarget;
-use super::{PovOverlayRenderer, PovOverlayUniforms};
+use super::{PovFlashMode, PovOverlayRenderer, PovOverlayState, PovOverlayUniforms};
 
 /// HP below which the low-health grade kicks in (dead players get no grade).
 pub const POV_LOW_HEALTH_THRESHOLD: i32 = 35;
@@ -18,29 +18,28 @@ pub struct PovScreenState {
     pub health: i32,
     /// Eye below an active water surface.
     pub underwater: bool,
-    /// Smoke density `[0, 1]` sampled from the occupied voxels at the eye.
-    pub smoke_density: f32,
     /// Seconds driving the HP pulse and water warp.
     pub time_sec: f32,
 }
 
-/// `[[low_hp, 0, underwater, smoke], [0, time, 0, 0]]`, or `None` when inactive.
+/// `[[low_hp, 0, underwater, 0], [0, time, 0, 0]]`, or `None` when inactive.
 #[must_use]
-pub fn pov_screen_fx_params(s: &PovScreenState) -> Option<[[f32; 4]; 2]> {
-    let low_hp = if s.health > 0 && s.health < POV_LOW_HEALTH_THRESHOLD {
+pub fn pov_screen_fx_params(state: &PovOverlayState) -> Option<[[f32; 4]; 2]> {
+    let s = &state.screen;
+    // GOTV keeps the scene in colour between hits, even at critical HP.
+    // Damage splatter has its own event-driven pass.
+    let low_hp = if state.flash_mode == PovFlashMode::InEye
+        && (1..POV_LOW_HEALTH_THRESHOLD).contains(&s.health)
+    {
         0.4 + 0.6 * (1.0 - s.health as f32 / POV_LOW_HEALTH_THRESHOLD as f32)
     } else {
         0.0
     };
     let underwater = f32::from(u8::from(s.underwater));
-    let smoke = s.smoke_density.clamp(0.0, 1.0);
-    if low_hp <= 0.0 && underwater <= 0.0 && smoke <= 0.0 {
+    if low_hp <= 0.0 && underwater <= 0.0 {
         return None;
     }
-    Some([
-        [low_hp, 0.0, underwater, smoke],
-        [0.0, s.time_sec, 0.0, 0.0],
-    ])
+    Some([[low_hp, 0.0, underwater, 0.0], [0.0, s.time_sec, 0.0, 0.0]])
 }
 
 impl PovOverlayRenderer {
@@ -348,40 +347,40 @@ mod tests {
 
     #[test]
     fn screen_fx_is_a_no_op_when_no_state_is_active() {
-        assert_eq!(pov_screen_fx_params(&PovScreenState::default()), None);
-        let healthy = PovScreenState {
-            health: 100,
-            time_sec: 3.0,
-            ..PovScreenState::default()
-        };
-        assert_eq!(pov_screen_fx_params(&healthy), None);
-        let replay_health = PovScreenState {
-            health: 46,
-            ..PovScreenState::default()
-        };
-        assert_eq!(pov_screen_fx_params(&replay_health), None);
+        let mut state = PovOverlayState::default();
+        for mode in [PovFlashMode::Observer, PovFlashMode::InEye] {
+            state.flash_mode = mode;
+            for health in [0, POV_LOW_HEALTH_THRESHOLD, 100] {
+                state.screen.health = health;
+                assert_eq!(pov_screen_fx_params(&state), None);
+            }
+        }
     }
 
     #[test]
-    fn screen_fx_activates_each_cs2_state() {
-        let low = pov_screen_fx_params(&PovScreenState {
-            health: 20,
-            ..PovScreenState::default()
-        })
-        .unwrap();
-        assert!(low[0][0] > 0.4);
-        let water = pov_screen_fx_params(&PovScreenState {
-            health: 90,
-            underwater: true,
-            ..PovScreenState::default()
-        });
-        assert_eq!(water.unwrap()[0][2], 1.0);
-        let smoke = pov_screen_fx_params(&PovScreenState {
-            health: 90,
-            smoke_density: 0.6,
-            ..PovScreenState::default()
-        });
-        assert_eq!(smoke.unwrap()[0][3], 0.6);
+    fn observer_preserves_water_without_the_low_health_grade() {
+        for health in [1, 20, 33, POV_LOW_HEALTH_THRESHOLD - 1] {
+            let mut state = PovOverlayState {
+                flash_mode: PovFlashMode::Observer,
+                screen: PovScreenState {
+                    health,
+                    time_sec: 3.,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            assert_eq!(pov_screen_fx_params(&state), None);
+            state.screen.underwater = true;
+            let [fx, timing] = pov_screen_fx_params(&state).unwrap();
+            assert_eq!(fx, [0., 0., 1., 0.]);
+            assert_eq!(timing[1], 3.);
+            state.screen.underwater = false;
+            assert_eq!(pov_screen_fx_params(&state), None);
+            state.flash_mode = PovFlashMode::InEye;
+            let [fx, _] = pov_screen_fx_params(&state).unwrap();
+            assert!(fx[0] > 0.4);
+            assert_eq!(fx[3], 0.);
+        }
     }
 
     #[test]

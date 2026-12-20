@@ -2451,13 +2451,11 @@ fn shade_surface(in: VertexOutput, front_facing: bool) -> vec4<f32> {
     // 3. Detail texture (6 CS2 modes, dedicated color & normal slots)
     if (has_detail) {
         let d_uv = eval_affine(mat.detail_u, mat.detail_v, in.uv, in.uv2, in.world_pos, base_n);
-        var d_mask = mat.detail_params.y;
         var d_mask_tex: f32 = 1.0;
         if ((flags1 & 16384u) != 0u) {
             // 968dc392 mapSurfaceResponse.ts:1087: `maskUvSet == secondary ? uv2 : uv` (`detail_v.w`).
             let d_mask_uv = select(in.uv, in.uv2, mat.detail_v.w > 1.5);
             d_mask_tex = textureSampleBias(tex_aux, samp_repeat, d_mask_uv, frame.wind_dir_extra.z).r;
-            d_mask = d_mask * d_mask_tex;
         }
         let d_mode = mat.flags.w;
         // mapSurfaceResponse.ts:1053-1104: a detail authored on height-blend layer `detail_params.w`
@@ -2468,18 +2466,17 @@ fn shade_surface(in: VertexOutput, front_facing: bool) -> vec4<f32> {
             let d_share1 = clamp(1.0 - d_share2 - w2, 0.0, 1.0);
             d_layer_w = select(select(d_share1, d_share2, mat.detail_params.w > 0.5), w2, mat.detail_params.w > 1.5);
         }
-        d_mask = d_mask * d_layer_w;
-        let d_amount = select(mat.detail_params.y * max(d_mask_tex, mat.detail_params.z), 1.0, d_mode == 4u || d_mode == 5u) * d_layer_w;
+        let d_amount = select(mat.detail_params.y * max(d_mask_tex, mat.detail_params.z), 1.0, d_mode == 4u) * d_layer_w;
         if ((flags1 & 4096u) != 0u) {
-            // 968dc392 mapSurfaceResponse.ts loads detail textures with srgb=false: colorSample stays encoded.
             let d_raw = textureSampleBias(tex_detail_color, samp_repeat, d_uv, frame.wind_dir_extra.z).rgb;
-            let d_gamma22 = (flags1 & 2048u) != 0u;
             if (d_mode == 5u) {
-                let d_col = select(detail_srgb_to_linear(d_raw), pow(max(d_raw, vec3<f32>(0.0)), vec3<f32>(2.2)), d_gamma22);
-                albedo = mix(albedo, albedo * mix(vec3<f32>(1.0), d_col * mat.detail_tint.rgb * 2.0, mat.detail_params.x), clamp(d_mask, 0.0, 1.0));
+                // csgo_lightmappedgeneric S_DETAILTEXTURE=1 declares Linear, SrgbRead(false).
+                // One sheet modulates the blended albedo, with 0.5 neutral and unbounded blend.
+                albedo = albedo * mix(vec3<f32>(1.0), d_raw * mat.detail_tint.rgb * 2.0, mat.detail_params.y);
             } else {
                 var d_target = albedo * d_raw * 1.9922;
                 if (d_mode != 0u) {
+                    let d_gamma22 = (flags1 & 2048u) != 0u;
                     d_target = detail_overlay(albedo, d_raw, d_gamma22);
                 }
                 albedo = mix(albedo, d_target, clamp(d_amount, 0.0, 1.0));
@@ -2836,8 +2833,9 @@ fn shade_surface(in: VertexOutput, front_facing: bool) -> vec4<f32> {
         }
         indirect_light = irr;
     } else if (has_vlight) {
-        // The generic vertex-stream PS reads RGB only (vertexlit sid 0 dyn 1).
-        sun_vis = select(in.vlight.a, 1.0, is_generic);
+        // The scene builder packs the probes' sun visibility in the fourth
+        // vertex-light component, including for vertexlitgeneric props.
+        sun_vis = in.vlight.a;
         indirect_light = in.vlight.rgb;
     } else {
         // VRF `ApplyEnvironmentDiffuse` (lighting.slang:693-713): with no lightmap, probe or vertex
@@ -2856,6 +2854,12 @@ fn shade_surface(in: VertexOutput, front_facing: bool) -> vec4<f32> {
         }
     }
 
+    // Lightmapped maps put near static casters in separate cascades. Both baked
+    // lightmaps and vertex lighting miss thin occluders between their samples.
+    if (!is_sky && frame.sky_color.w > 0.5 && !is_dynamic_prop && (use_lm || has_vlight)) {
+        sun_vis = resolve_baked_sun_shadow(sun_vis, in.world_pos, base_n);
+    }
+
     // 968dc392 pixelProbes / foliageProbes: foliage always uses the per-pixel probe sample;
     // other two-sided / transmissive props keep the baked term on front faces only
     // (TSL `select(faceDirection > 0, baked, sampled)`).
@@ -2870,15 +2874,10 @@ fn shade_surface(in: VertexOutput, front_facing: bool) -> vec4<f32> {
         }
     }
 
-    if (!is_sky) {
-        // Static-world sun occlusion is already baked into lm_shadows; the CSM only carries
-        // dynamic casters, so combine with min() like 968dc392 mapSunVisibility (skip on water).
-        if (!is_water && sun_vis > select(0.001, 0.0, is_generic)) {
-            let csm = sample_sun_shadow_csm(in.world_pos, base_n, in.clip_pos.xy);
-            // _24154 = CSM * baked visibility (lightmapped dyn 4 and vertexlit dyn 2/4).
-            sun_vis = select(min(sun_vis, csm), sun_vis * csm, is_generic);
-        }
-        sun_vis = sun_vis * evaluate_smoke_sun_occlusion(in.world_pos);
+    if (!is_sky && !is_water && sun_vis > select(0.001, 0.0, is_generic)) {
+        let csm = sample_sun_shadow_csm(in.world_pos, base_n, in.clip_pos.xy);
+        // _24154 = CSM * baked visibility (lightmapped dyn 4 and vertexlit dyn 2/4).
+        sun_vis = select(min(sun_vis, csm), sun_vis * csm, is_generic);
     }
 
     // Foliage vertex AO & height boost

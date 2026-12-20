@@ -4,13 +4,15 @@ use crate::map_gpu::{GpuBatch, GpuDynamicProp};
 
 use super::omni_shadows::LocalShadowSelection;
 use super::{
-    LOCAL_ATLAS_TILES, LOCAL_SHADOW_ATLAS_SIZE, MAX_DYNAMIC_POINT_LIGHTS, MAX_LOCAL_SHADOW_SLOTS,
-    MAX_SMOKE_SHADOW_CASTERS, MAX_SUN_CASCADES, SUN_CASCADE_0_SIZE, SUN_DIR_LEN_SQ_EPS,
-    ShadowActorRenderList, ShadowFrameInput, ShadowFrameReport, ShadowPassUniforms, ShadowQuality,
-    ShadowSystem, ShadowSystemUniforms, VIEWMODEL_STATIC_LAYER,
+    BAKED_SHADOW_CASCADES, CLIP_TO_TEX_WGPU, LOCAL_ATLAS_TILES, LOCAL_SHADOW_ATLAS_SIZE,
+    MAX_DYNAMIC_POINT_LIGHTS, MAX_LOCAL_SHADOW_SLOTS, MAX_SUN_CASCADES, NEAR_STATIC_LAYER,
+    SUN_CASCADE_0_SIZE, SUN_DIR_LEN_SQ_EPS, ShadowActorRenderList, ShadowFrameInput,
+    ShadowFrameReport, ShadowPassUniforms, ShadowQuality, ShadowSystem, ShadowSystemUniforms,
+    VIEWMODEL_SUN_LAYER, VIEWMODEL_SUN_ORIGIN, VIEWMODEL_SUN_SIZE,
     frustum::{
         SUN_CASCADE_CROSSFADE, aabb_contains, build_light_basis, fit_receiver_bounds,
-        fit_texel_snapped_cascade, sun_cascade_split_distances,
+        fit_texel_snapped_cascade, sun_cascade_split_distances, viewmodel_sun_projection,
+        viewmodel_sun_tile,
     },
     local_shadows::{
         draw_actor_shadow_list, draw_map_shadow_batches, select_dynamic_point_lights,
@@ -22,7 +24,7 @@ use super::{
 impl ShadowSystem {
     /// Computes texel-snapped sun cascade frustums, checks static-world depth cache validity,
     /// selects up to 4 local shadow-casting lights, selects up to 4 combat point lights, and
-    /// uploads all uniforms and smoke caster instances to the GPU.
+    /// uploads lighting and cascade transforms to the GPU.
     pub fn prepare_frame(
         &mut self,
         queue: &wgpu::Queue,
@@ -49,6 +51,20 @@ impl ShadowSystem {
         };
         self.sun_enabled = sun_valid;
         self.active_sun_cascades = active_cascades;
+
+        let viewmodel_sun_tile = viewmodel_sun_tile(input.viewmodel_visible, active_cascades);
+        let viewmodel_sun_matrix = if viewmodel_sun_tile[1] > 0.0 {
+            let projection = viewmodel_sun_projection(input.camera, sun_dir);
+            let pass = ShadowPassUniforms {
+                light_view_proj: projection.to_cols_array_2d(),
+                clip_plane: [0.0; 4],
+                light_dir_flags: [0.0; 4],
+            };
+            queue.write_buffer(&self.viewmodel_sun_buf, 0, bytemuck::bytes_of(&pass));
+            CLIP_TO_TEX_WGPU * projection
+        } else {
+            Mat4::IDENTITY
+        };
 
         let near_dist = input
             .near_receiver_distance
@@ -166,58 +182,6 @@ impl ShadowSystem {
         // Select up to 4 closest active combat dynamic point lights.
         let selected_points = select_dynamic_point_lights(input.point_lights, input.camera.eye);
 
-        // Pack up to 16 volumetric smoke shadow spheres for analytic fallback (when voxel atlas is inactive).
-        let mut smoke_pos_radius = [[0.0_f32; 4]; MAX_SMOKE_SHADOW_CASTERS];
-        let mut smoke_opacities = [[0.0_f32; 4]; 4];
-        let mut smoke_count = 0usize;
-        for sphere in input.smoke_spheres {
-            if smoke_count >= MAX_SMOKE_SHADOW_CASTERS {
-                break;
-            }
-            if !sphere.radius.is_finite()
-                || sphere.radius <= 1.0
-                || !sphere.opacity.is_finite()
-                || sphere.opacity <= 0.02
-            {
-                continue;
-            }
-            let opacity = sphere.opacity.clamp(0.0, 1.0);
-            smoke_pos_radius[smoke_count] = [
-                sphere.center.x,
-                sphere.center.y,
-                sphere.center.z,
-                sphere.radius,
-            ];
-            smoke_opacities[smoke_count / 4][smoke_count % 4] = opacity;
-            smoke_count += 1;
-        }
-
-        // Preserve any active voxel-projected smoke shadow uniforms unless sun shadows are disabled.
-        let (
-            smoke_shadow_u,
-            smoke_shadow_v,
-            smoke_shadow_sun,
-            smoke_shadow_rects,
-            smoke_shadow_depths,
-        ) = if sun_valid {
-            (
-                self.uniforms.smoke_shadow_u,
-                self.uniforms.smoke_shadow_v,
-                self.uniforms.smoke_shadow_sun,
-                self.uniforms.smoke_shadow_rects,
-                self.uniforms.smoke_shadow_depths,
-            )
-        } else {
-            self.active_smoke_voxel_count = 0;
-            (
-                [1.0, 0.0, 0.0, 0.0],
-                [0.0, 1.0, 0.0, 0.0],
-                [0.0, 0.0, 1.0, 0.0],
-                [[0.0; 4]; MAX_SMOKE_SHADOW_CASTERS],
-                [[0.0; 4]; MAX_SMOKE_SHADOW_CASTERS],
-            )
-        };
-
         // Assemble final `ShadowSystemUniforms`.
         let view_r2 = input.camera.view.row(2);
         let sun_view_depth = [-view_r2.x, -view_r2.y, -view_r2.z, -view_r2.w];
@@ -265,7 +229,7 @@ impl ShadowSystem {
                 SUN_CASCADE_CROSSFADE,
                 active_cascades as f32,
                 selected_points.len() as f32,
-                smoke_count as f32,
+                0.0,
             ],
             sun_cascade_splits: cascade_distances,
             local_matrices,
@@ -281,13 +245,8 @@ impl ShadowSystem {
             point_pos_radius,
             point_color_intensity,
             point_inverse_square,
-            smoke_pos_radius,
-            smoke_opacities,
-            smoke_shadow_u,
-            smoke_shadow_v,
-            smoke_shadow_sun,
-            smoke_shadow_rects,
-            smoke_shadow_depths,
+            viewmodel_sun_matrix: viewmodel_sun_matrix.to_cols_array_2d(),
+            viewmodel_sun_tile,
         };
         queue.write_buffer(
             &self.sample_uniform_buf,
@@ -304,19 +263,21 @@ impl ShadowSystem {
             omni_shadow_count: self.active_omni_count,
             omni_light_indices: self.omni_light_indices(),
             point_light_count: selected_points.len(),
-            smoke_sphere_count: smoke_count,
         }
     }
 
     /// Renders active sun cascades using the static-world depth cache plus dynamic props,
-    /// and skinned actors. Viewmodel-only static casters use the same near projection.
+    /// volumetric smoke and skinned actors. Lightmapped maps also cache the two nearest world cascades.
+    #[allow(clippy::too_many_arguments)]
     pub fn render_sun_cascades(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         static_batches: &[GpuBatch],
-        viewmodel_static_batches: &[GpuBatch],
+        near_static_batches: &[GpuBatch],
         dynamic_props: &[GpuDynamicProp],
         actors: Option<ShadowActorRenderList<'_>>,
+        viewmodel: Option<ShadowActorRenderList<'_>>,
+        smoke: Option<&crate::smoke_gpu::VolumetricSmokeSystem>,
     ) {
         if !self.sun_enabled || self.active_sun_cascades == 0 {
             return;
@@ -325,9 +286,14 @@ impl ShadowSystem {
             .iter()
             .any(|p| p.visible && !p.batches.is_empty());
         let has_actors = actors.is_some_and(|a| !a.draws.is_empty());
-        let has_dynamic = has_dynamic_props || has_actors;
+        let smoke = smoke.and_then(|s| s.sun_caster());
+        let viewmodel =
+            viewmodel.filter(|v| self.uniforms.viewmodel_sun_tile[1] > 0.0 && !v.draws.is_empty());
 
         for c in 0..self.active_sun_cascades {
+            let viewmodel = viewmodel.filter(|_| c == VIEWMODEL_SUN_LAYER);
+            let has_dynamic =
+                has_dynamic_props || has_actors || viewmodel.is_some() || smoke.is_some();
             let size = self.cascades[c].size;
             let redraw_static = self.cascades[c].needs_static_redraw;
             let dynamic_cleared = self.cascades[c].dynamic_cleared;
@@ -339,12 +305,12 @@ impl ShadowSystem {
             // 1. Redraw static-world depth cache only when invalidated.
             if redraw_static {
                 self.render_static_sun_depth(encoder, c, c, static_batches);
-                if c == 0 {
+                if c < BAKED_SHADOW_CASCADES {
                     self.render_static_sun_depth(
                         encoder,
                         c,
-                        VIEWMODEL_STATIC_LAYER,
-                        viewmodel_static_batches,
+                        NEAR_STATIC_LAYER + c,
+                        near_static_batches,
                     );
                 }
                 self.cascades[c].static_valid = true;
@@ -390,6 +356,32 @@ impl ShadowSystem {
                         actor_list,
                     );
                 }
+                if let Some((scene, count)) = smoke {
+                    pass.set_pipeline(&self.smoke_pipeline);
+                    pass.set_bind_group(0, scene, &[]);
+                    pass.set_bind_group(1, &self.sun_pass_bgs[c], &[]);
+                    pass.draw(0..4, 0..count);
+                }
+                // Never mix the eye-space rig into world or local-light depth.
+                if let Some(viewmodel) = viewmodel {
+                    let origin = VIEWMODEL_SUN_ORIGIN;
+                    let edge = VIEWMODEL_SUN_SIZE;
+                    pass.set_viewport(
+                        origin as f32,
+                        origin as f32,
+                        edge as f32,
+                        edge as f32,
+                        0.0,
+                        1.0,
+                    );
+                    pass.set_scissor_rect(origin, origin, edge, edge);
+                    draw_actor_shadow_list(
+                        &mut pass,
+                        &self.actor_cutout_pipeline,
+                        &self.viewmodel_sun_bg,
+                        viewmodel,
+                    );
+                }
             }
             self.cascades[c].dynamic_cleared = !has_dynamic;
         }
@@ -415,7 +407,13 @@ impl ShadowSystem {
             }),
             ..Default::default()
         });
-        let size = self.cascades[cascade].size;
+        // Thin static casters need the full layer even where the dynamic
+        // cascade uses a smaller viewport on the same projection.
+        let size = if layer >= NEAR_STATIC_LAYER {
+            SUN_CASCADE_0_SIZE
+        } else {
+            self.cascades[cascade].size
+        };
         pass.set_viewport(0.0, 0.0, size as f32, size as f32, 0.0, 1.0);
         pass.set_scissor_rect(0, 0, size, size);
         draw_map_shadow_batches(

@@ -14,11 +14,11 @@
 struct ActorPbrFrameUniforms {
     view_proj: mat4x4<f32>,
     viewmodel_to_world: mat4x4<f32>,
-    // xyz: world eye pos, w: is_viewmodel (0.0 or 1.0)
+    // xyz: world eye pos, w: world 0, viewmodel +1 (right) or -1 (mirrored)
     eye_pos: vec4<f32>,
     // xyz: sun dir (world Y-up), w: sun min roughness
     sun_dir: vec4<f32>,
-    // rgb: linear sun color, w: unused
+    // rgb: linear sun color, w: first-person leg distortion (squared downward look)
     sun_color: vec4<f32>,
     // rgb: fallback sky color, w: has_sky_cube (0.0 or 1.0)
     sky_color: vec4<f32>,
@@ -28,7 +28,7 @@ struct ActorPbrFrameUniforms {
     mip_bias: f32,
     // rgb: sky backdrop intensity, w: backdrop_yaw_rad
     backdrop_intensity: vec4<f32>,
-    // xyz: viewmodel world anchor (for coarse grid fallback), w: ironsight [0, 1]
+    // xyz: viewmodel world anchor, w: viewmodel ironsight or world first-person leg fade
     viewmodel_anchor: vec4<f32>,
     // xyz: cutaway clip plane normal, w: plane offset d
     clip_plane: vec4<f32>,
@@ -263,20 +263,16 @@ const FLAG_IS_HAIR: u32 = 1048576u;
 const FLAG_HAS_SELF_ILLUM: u32 = 2097152u;
 const FLAG_HAS_DETAIL: u32 = 4194304u;
 const FLAG_HAS_RIM_MASK: u32 = 8388608u;
+const FLAG_TWO_SIDED: u32 = 16777216u;
 // World Mod2X detail gain (`map_full.wgsl` detail branch, `968dc392 mapSurfaceResponse.ts`):
 // the encoded detail sample gain copied verbatim from the world Mod2X branch.
 const DETAIL_MOD2X_SCALE: f32 = 1.9922;
 
 const LUMA_REC709: vec3<f32> = vec3<f32>(0.2125, 0.7154, 0.0721);
-const LUMA_PLAYER_REC709: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
 const BRDF_LUT_SCALE: f32 = 0.984375;
 const BRDF_LUT_BIAS: f32 = 0.0078125;
 const BRDF_MULTI_SCATTER_FACTOR: f32 = 0.0476190485;
 const IBL_MAX_LOCAL_PROBES: u32 = 16u;
-const IBL_MAX_SAMPLES: u32 = 2u;
-const IBL_REMAINING_CUTOFF: f32 = 0.01;
-const IBL_PARALLAX_MAX_ROUGHNESS: f32 = 0.8;
-const IBL_PARALLAX_BLEND_START: f32 = 0.65;
 const IBL_ATLAS_LOD_SCALE: f32 = 3.0;
 
 struct VertexInput {
@@ -336,173 +332,114 @@ fn specular_direction(n: vec3<f32>, view: vec3<f32>, roughness: f32) -> vec3<f32
     return normalize(mix(n, reflect(-view, n), smoothness * (sqrt(max(smoothness, 0.0)) + alpha)));
 }
 
-fn sample_actor_sky_env(world_dir: vec3<f32>, lod: f32) -> vec3<f32> {
-    if (frame.sky_color.w > 0.5) {
-        let sky_max_lod = select(5.0, ibl_params.ibl_flags.w, ibl_params.ibl_flags.w > 0.0);
-        let cd = to_sky_cube_dir(world_dir, frame.backdrop_intensity.w);
-        return max(
-            textureSampleLevel(sky_cube, samp_clamp, cd, clamp(lod, 0.0, sky_max_lod)).rgb * frame.backdrop_intensity.rgb,
-            vec3<f32>(0.0),
-        );
-    }
-    return vec3<f32>(0.0);
+fn sample_actor_sky_env(world_dir: vec3<f32>, roughness: f32) -> vec3<f32> {
+    let sky_max_lod = select(5.0, ibl_params.ibl_flags.w, ibl_params.ibl_flags.w > 0.0);
+    let cd = to_sky_cube_dir(world_dir, frame.backdrop_intensity.w);
+    return max(
+        textureSampleLevel(sky_cube, samp_clamp, cd, sqrt(roughness) * sky_max_lod).rgb * frame.backdrop_intensity.rgb,
+        vec3<f32>(0.0),
+    );
 }
 
+// csgo_weapon Vulkan PS b7dec050, static 0 / dynamic 2, :1845-1964 and :2022.
+// Weapons and characters accumulate radiance and its normalization SH with the same weights.
 fn sample_actor_local_ibl(
     world_pos: vec3<f32>, world_refl: vec3<f32>, raw_roughness: f32,
-    env_normal: vec3<f32>, ambient_luma: f32,
-    native_character_ibl: bool, is_viewmodel: bool,
+    env_normal: vec3<f32>, ambient_luma: f32, is_viewmodel: bool,
 ) -> vec3<f32> {
     let roughness = clamp(raw_roughness, 0.0, 1.0);
-    let mip_roughness = select(roughness, sqrt(roughness), native_character_ibl);
+    let mip_roughness = sqrt(roughness);
     var result = vec3<f32>(0.0);
-    var remaining: f32 = 1.0;
-    // _16308 / _16311 are seeded at 0.01, independently for both hair IBL samples.
+    // _16317 in csgo_weapon and _16308 / _16311 for the two hair lobes.
     let initial_weight = 0.00999999977648258209228515625;
     var native_weight = initial_weight;
     var normalization_sh = vec4<f32>(0.0);
 
-    if (ibl_params.ibl_flags.x > 0.5) {
-        let p = world_to_source(world_pos);
-        let dir = world_to_source(world_refl);
-        let cell_f = floor((p - ibl_params.ibl_origin_cell.xyz) / max(ibl_params.ibl_origin_cell.w, 1e-5));
-        let dims = ibl_params.ibl_grid_meta.xyz;
+    let p = world_to_source(world_pos);
+    let dir = world_to_source(world_refl);
+    let cell_f = floor((p - ibl_params.ibl_origin_cell.xyz) / max(ibl_params.ibl_origin_cell.w, 1e-5));
+    let dims = ibl_params.ibl_grid_meta.xyz;
 
-        if (all(cell_f >= vec3<f32>(0.0)) && all(cell_f < dims)) {
-            let cell = vec3<i32>(cell_f);
-            let entry = textureLoad(tex_ibl_grid, cell, 0);
-            let offset = entry.x;
-            let count = min(entry.y, IBL_MAX_LOCAL_PROBES);
-            let cols = max(ibl_params.ibl_grid_meta.w, 1.0);
-            let max_mip = min(ibl_params.ibl_flags.y, IBL_ATLAS_LOD_SCALE);
-            let mip_level = mip_roughness * max_mip;
+    if (all(cell_f >= vec3<f32>(0.0)) && all(cell_f < dims)) {
+        let cell = vec3<i32>(cell_f);
+        let entry = textureLoad(tex_ibl_grid, cell, 0);
+        let offset = entry.x;
+        let count = min(entry.y, IBL_MAX_LOCAL_PROBES);
+        let cols = max(ibl_params.ibl_grid_meta.w, 1.0);
+        let max_mip = min(ibl_params.ibl_flags.y, IBL_ATLAS_LOD_SCALE);
+        let mip_level = mip_roughness * max_mip;
 
-            var samples: u32 = 0u;
-            for (var i: u32 = 0u; i < count; i = i + 1u) {
-                let probe_idx = ibl_probe_indices[offset + i];
-                let pr = ibl_probes[probe_idx];
-                let axis_aligned = pr.mins_slice.w < 0.0;
+        for (var i: u32 = 0u; i < count; i = i + 1u) {
+            let probe_idx = ibl_probe_indices[offset + i];
+            let pr = ibl_probes[probe_idx];
+            let axis_aligned = pr.mins_slice.w < 0.0;
 
-                var q = p;
-                var row_x = vec3<f32>(1.0, 0.0, 0.0);
-                var row_y = vec3<f32>(0.0, 1.0, 0.0);
-                var row_z = vec3<f32>(0.0, 0.0, 1.0);
-                if (!axis_aligned) {
-                    row_x = pr.row0.xyz;
-                    row_y = pr.row1.xyz;
-                    row_z = pr.row2.xyz;
-                    q = vec3<f32>(
-                        dot(pr.row0.xyz, p) + pr.row0.w,
-                        dot(pr.row1.xyz, p) + pr.row1.w,
-                        dot(pr.row2.xyz, p) + pr.row2.w,
-                    );
-                }
-
-                let inside = min(q - pr.mins_slice.xyz, pr.maxs_fade0.xyz - q);
-                if (min(inside.x, min(inside.y, inside.z)) < 0.0) {
-                    continue;
-                }
-
-                let capture = select(vec3<f32>(0.0), pr.row0.xyz, axis_aligned);
-                let inv_fade = select(
-                    vec3<f32>(pr.maxs_fade0.w, pr.proj_mins_fade1.w, pr.proj_maxs_fade2.w),
-                    pr.row1.xyz,
-                    axis_aligned,
+            var q = p;
+            var row_x = vec3<f32>(1.0, 0.0, 0.0);
+            var row_y = vec3<f32>(0.0, 1.0, 0.0);
+            var row_z = vec3<f32>(0.0, 0.0, 1.0);
+            if (!axis_aligned) {
+                row_x = pr.row0.xyz;
+                row_y = pr.row1.xyz;
+                row_z = pr.row2.xyz;
+                q = vec3<f32>(
+                    dot(pr.row0.xyz, p) + pr.row0.w,
+                    dot(pr.row1.xyz, p) + pr.row1.w,
+                    dot(pr.row2.xyz, p) + pr.row2.w,
                 );
-                let edge = clamp(inside * inv_fade, vec3<f32>(0.0), vec3<f32>(1.0));
-                let weight = min(edge.x, min(edge.y, edge.z));
-                if (weight <= 0.0) {
-                    continue;
-                }
-
-                var corrected = dir;
-                if (native_character_ibl) {
-                    // Hair PS :1542-1546 and :1688-1692.
-                    let ray = vec3<f32>(dot(row_x, dir), dot(row_y, dir), dot(row_z, dir));
-                    // Character PS sid 4 dyn 2 :3706-3718. client.dll RVA 0x126cba
-                    // registers r_csgo_viewmodel_envmap_position_bias = 0.8500000238418579.
-                    let center = pr.proj_mins_fade1.xyz + (pr.proj_maxs_fade2.xyz - pr.proj_mins_fade1.xyz) * 0.5;
-                    let origin = select(q, (q - center) * 0.8500000238418579 + center, is_viewmodel);
-                    let exit = max((pr.proj_maxs_fade2.xyz - origin) / ray, (pr.proj_mins_fade1.xyz - origin) / ray);
-                    let projected = origin - capture + ray * abs(min(exit.x, min(exit.y, exit.z)));
-                    let sample_dir = mix(projected, ray, roughness);
-                    corrected = row_x * sample_dir.x + row_y * sample_dir.y + row_z * sample_dir.z;
-                } else if (roughness < IBL_PARALLAX_MAX_ROUGHNESS) {
-                    let ray = select(vec3<f32>(dot(row_x, dir), dot(row_y, dir), dot(row_z, dir)), dir, axis_aligned);
-                    let r_sign = vec3<f32>(
-                        select(-1.0, 1.0, ray.x >= 0.0),
-                        select(-1.0, 1.0, ray.y >= 0.0),
-                        select(-1.0, 1.0, ray.z >= 0.0),
-                    );
-                    let inv = r_sign / max(abs(ray), vec3<f32>(1e-5));
-                    let a = (pr.proj_mins_fade1.xyz - q) * inv;
-                    let b = (pr.proj_maxs_fade2.xyz - q) * inv;
-                    let enter = min(a, b);
-                    let exit = max(a, b);
-                    let dist = min(exit.x, min(exit.y, exit.z));
-                    if (dist >= max(0.0, max(enter.x, max(enter.y, enter.z)))) {
-                        let hit = q + ray * dist - capture;
-                        if (dot(hit, hit) > 1e-5) {
-                            let hit_dir = select(
-                                row_x * hit.x + row_y * hit.y + row_z * hit.z,
-                                hit,
-                                axis_aligned,
-                            );
-                            let blend_t = smoothstep(IBL_PARALLAX_BLEND_START, IBL_PARALLAX_MAX_ROUGHNESS, roughness);
-                            corrected = select(
-                                hit_dir,
-                                mix(normalize(hit_dir), dir, blend_t),
-                                roughness > IBL_PARALLAX_BLEND_START,
-                            );
-                        }
-                    }
-                }
-
-                let slice = select(pr.mins_slice.w, -pr.mins_slice.w - 1.0, axis_aligned);
-                let tile = vec2<f32>(slice % cols, floor(slice / cols));
-                let atlas_uv = (tile + actor_octahedron_uv(corrected)) / cols;
-                let tile_col = textureSampleLevel(tex_ibl_atlas, samp_clamp, atlas_uv, mip_level).rgb;
-
-                if (native_character_ibl) {
-                    let w = (weight * weight) * ((-2.0 * weight) + 3.0) * (1.0 - native_weight);
-                    result = result + tile_col * w;
-                    normalization_sh = normalization_sh + pr.normalization * w;
-                    native_weight = native_weight + w;
-                    if (native_weight > 0.9900000095367431640625) { break; }
-                    continue;
-                }
-                result = result + tile_col * (remaining * weight);
-                remaining = remaining * (1.0 - weight);
-                samples = samples + 1u;
-                if (samples >= IBL_MAX_SAMPLES || remaining < IBL_REMAINING_CUTOFF) {
-                    break;
-                }
             }
+
+            let inside = min(q - pr.mins_slice.xyz, pr.maxs_fade0.xyz - q);
+            if (min(inside.x, min(inside.y, inside.z)) < 0.0) {
+                continue;
+            }
+
+            let capture = select(vec3<f32>(0.0), pr.row0.xyz, axis_aligned);
+            let inv_fade = select(
+                vec3<f32>(pr.maxs_fade0.w, pr.proj_mins_fade1.w, pr.proj_maxs_fade2.w),
+                pr.row1.xyz,
+                axis_aligned,
+            );
+            let edge = clamp(inside * inv_fade, vec3<f32>(0.0), vec3<f32>(1.0));
+            let weight = min(edge.x, min(edge.y, edge.z));
+            if (weight <= 0.0) {
+                continue;
+            }
+
+            let ray = vec3<f32>(dot(row_x, dir), dot(row_y, dir), dot(row_z, dir));
+            // Character PS sid 4 dyn 2 :3706-3718. client.dll registers
+            // r_csgo_viewmodel_envmap_position_bias at 0x126cba and uploads it at 0x1204970.
+            let center = pr.proj_mins_fade1.xyz + (pr.proj_maxs_fade2.xyz - pr.proj_mins_fade1.xyz) * 0.5;
+            let origin = select(q, (q - center) * 0.8500000238418579 + center, is_viewmodel);
+            let exit = max((pr.proj_maxs_fade2.xyz - origin) / ray, (pr.proj_mins_fade1.xyz - origin) / ray);
+            let projected = origin - capture + ray * abs(min(exit.x, min(exit.y, exit.z)));
+            let sample_dir = mix(projected, ray, roughness);
+            let corrected = row_x * sample_dir.x + row_y * sample_dir.y + row_z * sample_dir.z;
+
+            let slice = select(pr.mins_slice.w, -pr.mins_slice.w - 1.0, axis_aligned);
+            let tile = vec2<f32>(slice % cols, floor(slice / cols));
+            let atlas_uv = (tile + actor_octahedron_uv(corrected)) / cols;
+            let tile_col = textureSampleLevel(tex_ibl_atlas, samp_clamp, atlas_uv, mip_level).rgb;
+
+            let w = (weight * weight) * ((-2.0 * weight) + 3.0) * (1.0 - native_weight);
+            result = result + tile_col * w;
+            normalization_sh = normalization_sh + pr.normalization * w;
+            native_weight = native_weight + w;
+            if (native_weight > 0.9900000095367431640625) { break; }
         }
     }
 
-    if (native_character_ibl) {
-        if (native_weight == initial_weight) {
-            return vec3<f32>(0.0);
-        }
-        let radiance = result / native_weight;
-        // _13144 / _16308 (or _13148 / _16311), then the corresponding normal in :1771.
-        if (normalization_sh.w > 0.0) {
-            let captured_luma = max(dot(vec4<f32>(world_to_source(env_normal), 1.0), normalization_sh / native_weight), 1e-5);
-            // Installed scenesystem.dll (`r_directional_lightmaps = 1`): linear ramp from 32.0 at r = 0.0
-            // to 1.0 at r = 0.1 (`slope = (32 - 1) / (0 - 0.1) = -310`, `intercept = 32 - slope * 0 = 32`),
-            // preventing dark reflection probes from over-amplifying smooth character lenses/visors.
-            let norm_cap = max(roughness * -310.0 + 32.0, 1.0);
-            return radiance * min(ambient_luma / captured_luma, norm_cap);
-        }
-        return radiance;
+    if (native_weight == initial_weight) {
+        return vec3<f32>(0.0);
     }
-    if (remaining > 0.0) {
-        let sky_max_lod = select(5.0, ibl_params.ibl_flags.w, ibl_params.ibl_flags.w > 0.0);
-        result = result + sample_actor_sky_env(world_refl, mip_roughness * sky_max_lod) * remaining;
+    let radiance = result / native_weight;
+    // _13144 / _16308 (or _13148 / _16311), then the corresponding normal in :1771.
+    if (normalization_sh.w > 0.0) {
+        let captured_luma = max(dot(vec4<f32>(world_to_source(env_normal), 1.0), normalization_sh / native_weight), 1e-5);
+        let norm_cap = csgo_env_normalization_cap(roughness);
+        return radiance * min(ambient_luma / captured_luma, norm_cap);
     }
-
-    return result;
+    return radiance;
 }
 
 fn select_channel(s: vec4<f32>, ch: u32) -> f32 {
@@ -744,23 +681,17 @@ fn csgo_character_probe_rim(irradiance: vec3<f32>, n: vec3<f32>, v: vec3<f32>, g
     return irradiance * (((pow(grazing, 2.170138835906982421875) / ((g + nv) - (g * nv))) * 0.7925341129302978515625) * g);
 }
 
-// Source 2 `HemiOctAnisoRoughness`: RG stores the hemi-octahedral encoding of `(rough_u, rough_v, 1)`,
-// so the per-axis roughness pair is the decoded vector's tangent components over its Z.
-fn decode_hemi_oct_aniso_roughness(rg: vec2<f32>) -> vec2<f32> {
-    let v = decode_hemi_oct_normal(rg);
-    return clamp(abs(v.xy) / max(v.z, 1e-3), vec2<f32>(0.0), vec2<f32>(1.0));
-}
-
-// `csgo_weapon` `g_flPearlescentScale`: shifts paint albedo hue across view incidence in sRGB space
-// so saturated finishes (e.g. AK-47 Nightwish, Printstream) transition across the hue wheel cleanly.
-fn pearlescent_albedo(rgb: vec3<f32>, ndotv: f32, scale: f32) -> vec3<f32> {
-    let srgb = pow(max(rgb, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
-    let angle = (1.0 - ndotv) * scale * 1.35;
-    let k = vec3<f32>(0.57735027);
+// csgo_weapon PS b7dec050 sid 0 dyn 2 :463-488. Rotate the linear
+// colour about the neutral axis and attenuate low-saturation colours.
+fn pearlescent_albedo(rgb: vec3<f32>, ndotv: f32, scale: f32, mask: f32) -> vec3<f32> {
+    let peak = max(rgb.r, max(rgb.g, rgb.b));
+    if (peak == 0.0) { return rgb; }
+    let saturation = (peak - min(rgb.r, min(rgb.g, rgb.b))) / peak;
+    let angle = scale * (1.0 - ndotv) * mask;
+    let k = vec3<f32>(0.57735002040863037109375);
     let c = cos(angle);
-    let s = sin(angle);
-    let rotated = clamp(srgb * c + cross(k, srgb) * s + k * dot(k, srgb) * (1.0 - c), vec3<f32>(0.0), vec3<f32>(1.0));
-    return pow(rotated, vec3<f32>(2.2));
+    let rotated = rgb * c + cross(k, rgb) * sin(angle) + k * dot(k, rgb) * (1.0 - c);
+    return mix(vec3<f32>(dot(rgb, LUMA_REC709)), rotated, pow(saturation, 0.125));
 }
 
 struct CharacterHair {
@@ -783,7 +714,7 @@ fn csgo_character_hair_specular(
     let ndoth = dot(h, n);
     let hdot = vec3<f32>(dot(h, hair.t), dot(h, hair.b), ndoth);
     let axes = max(hair.axes, vec2<f32>(min_roughness));
-    let regular_ndf_vis = csgo_character_hair_ndf_vis(hdot, axes, ndotl, ndotv);
+    let regular_ndf_vis = csgo_character_aniso_ndf_vis(hdot, axes, ndotl, ndotv);
     var regular_lobe = regular_ndf_vis;
     if (cloth > 0.0) {
         regular_lobe = mix(regular_ndf_vis,
@@ -800,13 +731,13 @@ fn csgo_character_hair_specular(
         shifted_hdot.x = dot(h, normalize((hair.t + n * mat.material_extras.y) + vec3<f32>(9.9999997473787516355514526367188e-06)));
     }
     let shifted_axes = clamp(axes * mat.material_extras.z, vec2<f32>(0.0), vec2<f32>(1.0));
-    let shifted_ndf_vis = csgo_character_hair_ndf_vis(shifted_hdot, shifted_axes, ndotl, ndotv);
+    let shifted_ndf_vis = csgo_character_aniso_ndf_vis(shifted_hdot, shifted_axes, ndotl, ndotv);
     let shifted_fresnel = hair.f0 + (vec3<f32>(1.0) - hair.f0) * pow(edge, 5.0);
     return mix(regular_fresnel * regular_lobe, shifted_fresnel * shifted_ndf_vis,
         vec3<f32>(hair.transmission)) * ndotl;
 }
 
-fn csgo_character_hair_ndf_vis(hdot: vec3<f32>, r: vec2<f32>, ndotl: f32, ndotv: f32) -> f32 {
+fn csgo_character_aniso_ndf_vis(hdot: vec3<f32>, r: vec2<f32>, ndotl: f32, ndotv: f32) -> f32 {
     let a = r * r;
     let hv = hdot / vec3<f32>(a, 1.0);
     let d = dot(hv, hv);
@@ -816,47 +747,10 @@ fn csgo_character_hair_ndf_vis(hdot: vec3<f32>, r: vec2<f32>, ndotl: f32, ndotv:
     return 1.0 / ((d * ((d * a.x) * a.y)) * ((4.0 * ((ndotl * ik) + k)) * ((ndotv * ik) + k)));
 }
 
-fn fresnel_schlick(f0: vec3<f32>, cosine: f32) -> vec3<f32> {
-    let g = 1.0 - clamp(cosine, 0.0, 1.0);
-    let g2 = g * g;
-    return mix(f0, vec3<f32>(1.0), g2 * g2 * g);
-}
-
 fn env_fresnel(f0: vec3<f32>, ndotv: f32, roughness: f32) -> vec3<f32> {
     let g = 1.0 - clamp(ndotv, 0.0, 1.0);
     let g2 = g * g;
     return f0 + (max(vec3<f32>(1.0 - roughness), f0) - f0) * (g2 * g2 * g);
-}
-
-// Official csgo_character / csgo_weapon PS env composite (w9c1_csgo_character_vrf.vfx:2347,
-// w9c1_csgo_weapon_vrf.vfx:2256):
-//   env/acc * min(dot(ambientSH(N), (0.2125, 0.7154, 0.0721)) / dot(vec4(N, 1), normSH/acc),
-//                 max(_17751 * PVL._m4.x + PVL._m4.y, 1.0)) * (E + Ems) * occ
-// with `_17751 = dot(roughness.xy, vec2(0.5))` (character vfx:2147). The engine stand-ins are the probe
-// irradiance (ambientSH) and the atlas capture along N (normSH/acc). PVL._m4.xy
-// supplies the same per-view roughness ramp as world surfaces.
-
-fn env_map_normalization(roughness: f32, baked_luma: f32, irradiance: vec3<f32>) -> f32 {
-    if (baked_luma <= 0.0) {
-        return 1.0;
-    }
-    let cap = csgo_env_normalization_cap(roughness);
-    return min(dot(irradiance, LUMA_REC709) / baked_luma, cap);
-}
-
-fn ggx_distribution(ndoth: f32, roughness: f32) -> f32 {
-    let alpha = max(roughness * roughness, 1e-4);
-    let a = ndoth * alpha;
-    let d = min(alpha / max((1.0 - ndoth * ndoth) + a * a, 1e-6), 453.5);
-    return d * d;
-}
-
-// Official csgo_character / csgo_weapon PS sun specular (w9c1_csgo_character_vrf.vfx:1743-1747,
-// w9c1_csgo_weapon_vrf.vfx:1733-1746): k = (r + 1)^2 * 0.125,
-// Vis = 1 / (4 * (NdotL * (1 - k) + k) * (NdotV * (1 - k) + k)); mix(x, 1, k) == x * (1 - k) + k.
-fn ggx_visibility(ndotl: f32, ndotv: f32, roughness: f32) -> f32 {
-    let k = (roughness + 1.0) * (roughness + 1.0) * 0.125;
-    return 0.25 / max(mix(ndotl, 1.0, k) * mix(ndotv, 1.0, k), 1e-4);
 }
 
 fn direct_cloth_lobe(ndoth: f32, ndotl: f32, ndotv: f32, roughness: f32) -> f32 {
@@ -935,7 +829,7 @@ fn csgo_character_sss_diffuse(n: vec3<f32>, soft_n: vec3<f32>, l: vec3<f32>, cur
 }
 
 // Character PS sid 4 dyn 2 :3222-3235 and :3558-3563.
-// DXBC cb4[2].w is set from r_csgo_microshadowing at client.dll RVA 0x12030a3.
+// DXBC cb4[2].w is set from r_csgo_microshadowing at client.dll RVA 0x1204413.
 // The default is enabled (RVA 0x124824). Apply the authored AO to sun and local horizons.
 fn csgo_character_horizon_term(n: vec3<f32>, l: vec3<f32>, ao: f32) -> f32 {
     return smoothstep(0.0, 1.0, clamp(dot(n, l) / sqrt(max(1.0 - ao, 9.9999997473787516355514526367188e-06)), 0.0, 1.0));
@@ -1277,6 +1171,10 @@ fn actor_skin(in: VertexInput, base_slot: u32) -> mat4x4<f32> {
 
 @vertex
 fn vs_main(in: VertexInput, @builtin(instance_index) base_slot: u32) -> VertexOutput {
+    return actor_vertex(in, base_slot);
+}
+
+fn actor_vertex(in: VertexInput, base_slot: u32) -> VertexOutput {
     let skin = actor_skin(in, base_slot);
     let wp = (skin * vec4<f32>(in.pos, 1.0)).xyz;
     let wn = normalize((skin * vec4<f32>(in.normal, 0.0)).xyz + vec3<f32>(0.0, 1e-5, 0.0));
@@ -1308,7 +1206,12 @@ fn vs_main(in: VertexInput, @builtin(instance_index) base_slot: u32) -> VertexOu
     out.clip_pos = frame.view_proj * vec4<f32>(wp, 1.0);
     out.world_pos = wp;
     out.world_normal = wn;
-    out.world_tangent = vec4<f32>(wt, in.tangent.w);
+    // Character PS 49d7b58f :433-443 and weapon PS b7dec050 :412-423
+    // (sid 0 dyn 2) negate cross(N, T) * sign(tangent.w) when
+    // PerViewConstantBufferCsgo_t._m3.w is set. client.dll 0x120499c
+    // uploads the same handedness test used at 0x10cbc98 for HUD offsets.
+    // Fold the mirror sign into tangent.w so the bitangent follows the mesh.
+    out.world_tangent = vec4<f32>(wt, select(in.tangent.w, -in.tangent.w, frame.eye_pos.w < 0.0));
     out.uv = in.uv;
     out.uv2 = in.uv2;
     out.local_pos = in.pos;
@@ -1324,10 +1227,60 @@ fn vs_depth_only(in: VertexInput, @builtin(instance_index) base_slot: u32) -> @b
     return frame.view_proj * vec4<f32>(wp, 1.0);
 }
 
+// csgo_legs_prepass VS 31d301f2 and csgo_character VS use the same projection.
+// Both draws must produce identical depth. World shadows still use the original rig.
+@vertex
+fn vs_legs(in: VertexInput, @builtin(instance_index) base_slot: u32) -> VertexOutput {
+    var out = actor_vertex(in, base_slot);
+    let height = clamp((in.pos.z + 1.0) * 0.0125, 0.0, 1.0) * 0.5;
+    let amount = pow(height * frame.sun_color.w, 1.5);
+    if (amount > 0.0) {
+        let clip = out.clip_pos;
+        let xy = clip.xy * (1.0 + 5.0 * amount);
+        out.clip_pos = vec4<f32>(xy.x, xy.y - 200.0 * amount, clip.z - 40.0 * amount, clip.w);
+        out.world_normal = normalize(out.world_normal + vec3<f32>(0.0, 0.5, 0.0));
+    }
+    return out;
+}
+
+// Only the mask pass uses this group. Its matching forward pass binds map lighting here.
+@group(1) @binding(1) var legs_noise: texture_2d<f32>;
+
 @fragment
-fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
+fn fs_legs_depth(in: VertexOutput) -> @location(0) vec4<f32> {
+    // csgo_legs_prepass PS 8ec206f3: Source Z-up bind pose cone and dithered eye distance.
+    let fade_dist = frame.viewmodel_anchor.w;
+    let fade = smoothstep(fade_dist - 35.0, fade_dist, distance(frame.eye_pos.xyz, in.world_pos));
+    let cone_dir = normalize(in.local_pos - vec3<f32>(0.0, 0.0, 55.0));
+    let cone = step(0.8, -cone_dir.z);
+    let coord = vec2<i32>(vec2<u32>(in.clip_pos.xy) & (textureDimensions(legs_noise) - vec2<u32>(1u)));
+    let noise = select(textureLoad(legs_noise, coord, 0).y, 0.5, textureDimensions(legs_noise).x == 1u);
+    if (fma(6.0, fade * cone, -1.5) + noise < 0.0) {
+        discard;
+    }
+    // Holes in the material or cutaway must also leave the world depth untouched.
+    if (dot(in.world_pos, frame.clip_plane.xyz) + frame.clip_plane.w < 0.0) {
+        discard;
+    }
+    if ((mat.flags.x & FLAG_IS_CUTOUT) != 0u) {
+        let alpha = textureSampleBias(tex_albedo, samp_repeat, in.uv, frame.mip_bias).a;
+        let coverage = select(alpha, 1.0, (mat.flags.x & FLAG_METAL_FROM_ALPHA) != 0u);
+        if (coverage * mat.linear_tint.a < mat.surface_params.x) {
+            discard;
+        }
+    }
+    // PS 8ec206f3 writes this on both sides. The depth-equal material pass
+    // replaces front faces, leaving a dark interior instead of a view through the leg.
+    return vec4<f32>(0.01, 0.01, 0.01, 1.0);
+}
+
+@fragment
+fn fs_main(in: VertexOutput, @builtin(front_facing) raster_front: bool) -> @location(0) vec4<f32> {
     let flags = mat.flags.x;
-    let is_viewmodel = frame.eye_pos.w > 0.5;
+    let is_viewmodel = abs(frame.eye_pos.w) > 0.5;
+    // Only single-sided draws switch the rasterizer to CW on mirrored models.
+    let mirrored_double = frame.eye_pos.w < 0.0 && (flags & FLAG_TWO_SIDED) != 0u;
+    let front_facing = raster_front != mirrored_double;
 
     // Cutaway clip plane for third-person world actors.
     if (!is_viewmodel) {
@@ -1365,7 +1318,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     let base_tex = textureSampleBias(tex_albedo, samp_repeat, sample_uv, frame.mip_bias);
 
     // Resolve ironsight opacity modulation.
-    let ironsight = clamp(frame.viewmodel_anchor.w, 0.0, 1.0);
+    let ironsight = select(0.0, clamp(frame.viewmodel_anchor.w, 0.0, 1.0), is_viewmodel);
     let cover = 1.0 - ironsight;
     var mat_opacity = mat.linear_tint.a;
     let is_mode = u32(mat.metal_and_opacity.z + 0.5);
@@ -1444,7 +1397,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     var metalness: f32 = select(mat.surface_params.y, clamp(base_tex.a, 0.0, 1.0), metal_from_alpha);
     var ao: f32 = 1.0;
     var cloth: f32 = 0.0;
-    var sticker_cov: f32 = 0.0;
+    var pearlescence_mask = 0.0;
     let is_weapon = (flags & FLAG_IS_WEAPON) != 0u;
     let is_hair = (flags & FLAG_IS_HAIR) != 0u;
 
@@ -1462,7 +1415,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         if ((flags & FLAG_PACKED_SURFACE) != 0u) {
             ao = rm.b;
             if (is_weapon) {
-                sticker_cov = rm.a;
+                pearlescence_mask = rm.a;
             } else {
                 cloth = rm.a;
             }
@@ -1638,28 +1591,27 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     }
 
     // Roughness + Source 2 geometric roughness floor.
-    var roughness_axes = vec2<f32>(roughness, roughness);
-    if ((flags & FLAG_HAS_ANISO) != 0u) {
-        let gloss = textureSampleBias(tex_aniso, samp_repeat, in.uv, frame.mip_bias).rg;
-        // The compiled hair gloss texture is read directly as _22872.xy (:427, :516).
-        roughness_axes = select(decode_hemi_oct_aniso_roughness(gloss), gloss, is_hair);
+    let has_aniso = (flags & FLAG_HAS_ANISO) != 0u;
+    var roughness_axes = vec2<f32>(roughness);
+    if (has_aniso) {
+        // Character PS static 1 and 8193, dynamic 2: _22872.xy is the compiled
+        // roughness pair. Only the separate normal texture uses hemi-oct decoding.
+        roughness_axes = textureSampleBias(tex_aniso, samp_repeat, in.uv, frame.mip_bias).rg;
     }
     // Eye roughness `_17190 = mix(_17116, vec2(0.1), _4372)` (eyeballs vfx :593), before the geometric floor.
     roughness_axes = mix(roughness_axes, vec2<f32>(0.100000001490116119384765625), vec2<f32>(eye_cov));
     let geom_r = pow(clamp(max(dot(dn_dx, dn_dx), dot(dn_dy, dn_dy)), 0.0, 1.0), 0.333);
     let has_sss = (flags & FLAG_HAS_SKIN_SSS) != 0u;
     let unfloored_axes = roughness_axes;
-    // csgo_character SSS PS uses only the derivative floor (_11004) and
-    // takes the mean (_17751) directly for the IBL roughness.
-    let shader_roughness = is_hair || has_sss;
-    roughness_axes = max(roughness_axes, vec2<f32>(select(max(geom_r, 0.04), geom_r, shader_roughness)));
-    let mean_roughness = dot(roughness_axes, vec2<f32>(0.5));
-    roughness = select(clamp(mean_roughness, 0.04, 0.98), mean_roughness, shader_roughness);
+    // Weapon PS b7dec050 :1000-1006 / character PS 49d7b58f :679-685.
+    // The angular sun radius affects direct light only, after this derivative floor.
+    roughness_axes = max(roughness_axes, vec2<f32>(geom_r));
+    roughness = dot(roughness_axes, vec2<f32>(0.5));
 
     // csgo_character PS static 4 dyn 2: _9642 / _10021 for diffuse and
     // _9643 / _11008 for reflection probes. In camera-relative coordinates the
     // plane distance is dot(position, forward) + near - clamp_distance.
-    // client.dll registers the 16-unit clamp at 0x126e9a and uploads it at 0x1203612.
+    // client.dll registers the 16-unit clamp at 0x126e9a and uploads it at 0x1204982.
     var probe_pos = world_pos;
     if (is_viewmodel) {
         let forward = -frame.viewmodel_to_world[2].xyz;
@@ -1691,26 +1643,35 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     let hair_trans = mat.material_extras.w * hair_mask;
     // _9186 and _13051 (:475-487). The two direct lobes share the dielectric input.
     let hair_dielectric = mix(mat.surface_params.z, 0.0460000000894069671630859375, hair_mask);
+    let spherical_aniso = (flags & FLAG_HAS_SPHERICAL_ANISO) != 0u;
+    let aniso_frame = has_aniso && (has_frame || spherical_aniso);
+    var spec_t = frame_t;
+    var spec_b = frame_b;
+    if (aniso_frame || is_hair) {
+        if (spherical_aniso) {
+            // PS sid 8239: _12021 / _15658 supply both direct and IBL tangent axes.
+            let sph = select(in.spherical_tangent, (frame.viewmodel_to_world * vec4<f32>(in.spherical_tangent, 0.0)).xyz, is_viewmodel);
+            spec_t = normalize(cross(sph, shade_n));
+            spec_b = normalize(cross(shade_n, spec_t));
+        } else {
+            // Character PS sid 1 dyn 2 :687-688.
+            spec_t = normalize(cross(frame_b, shade_n));
+            spec_b = normalize(cross(shade_n, frame_t));
+        }
+    }
     var hair: CharacterHair;
     hair.enabled = is_hair;
     if (is_hair) {
-        if ((flags & FLAG_HAS_SPHERICAL_ANISO) != 0u) {
-            // PS sid 8239: _12021 / _15658 supply both direct and IBL tangent axes.
-            let sph = select(in.spherical_tangent, (frame.viewmodel_to_world * vec4<f32>(in.spherical_tangent, 0.0)).xyz, is_viewmodel);
-            hair.t = normalize(cross(sph, shade_n));
-            hair.b = normalize(cross(shade_n, hair.t));
-        } else {
-            hair.t = normalize(cross(frame_b, shade_n));
-            hair.b = normalize(cross(shade_n, frame_t));
-        }
+        hair.t = spec_t;
+        hair.b = spec_b;
         hair.axes = roughness_axes;
         hair.f0 = normalize(albedo + vec3<f32>(0.001000000047497451305389404296875)) * hair_dielectric;
         hair.transmission = hair_trans;
     }
 
-    if (is_weapon && mat.material_extras.x != 0.0) {
-        // Mask out baked stickers (`sticker_cov` in `rm.a`) so decals keep their authored colors.
-        albedo = mix(pearlescent_albedo(albedo, ndotv, mat.material_extras.x), albedo, sticker_cov);
+    if (is_weapon && mat.material_extras.x != 0.0 && pearlescence_mask > 0.0) {
+        // The bake removes exposed substrate and sticker coverage from this mask.
+        albedo = pearlescent_albedo(albedo, dot(view_dir, shade_n), mat.material_extras.x, pearlescence_mask);
     }
 
     var base_diffuse: vec3<f32>;
@@ -1782,11 +1743,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     let indirect_ao = ao * (sample_dynamic_ao(in.clip_pos, geom_n) * sample_screen_sao(in.clip_pos.xy));
     var indirect = base_diffuse * diffuse_weight * diffuse_irradiance * indirect_ao;
     var env_spec = vec3<f32>(0.0);
-    if (ibl_params.ibl_flags.x > 0.5 || frame.sky_color.w > 0.5) {
-        // Every `csgo_character` material (not only hair/SSS) uses the native SH-normalized local IBL path
-        // when local probes exist (w9c1_csgo_character_vrf.vfx:2347); sky-only maps keep the fallback.
-        let native_character_ibl = (is_hair || has_sss) || (!is_weapon && ibl_params.ibl_flags.x > 0.5);
-        // One IBL path for characters, weapons, knives, gloves and viewmodels (VRF lighting.slang:761-805).
+    if (ibl_params.ibl_flags.x > 0.5) {
         var env_normals = array(shade_n, shade_n);
         var env_roughness = vec2<f32>(roughness);
         var lobe_count = 1u;
@@ -1813,17 +1770,14 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
             let env_n = env_normals[i];
             let r = env_roughness[i];
             let ray = specular_direction(env_n, view_dir, r);
-            let sample_r = select(sqrt(r), r, native_character_ibl);
-            sampled[i] = sample_actor_local_ibl(probe_pos, ray, sample_r, env_n, ambient_luma, native_character_ibl, is_viewmodel);
+            sampled[i] = sample_actor_local_ibl(probe_pos, ray, r, env_n, ambient_luma, is_viewmodel);
         }
         // _15733 (:1771): blend the sampled radiance before applying the shared BRDF and AO.
-        var radiance = mix(sampled[0], sampled[1], vec3<f32>(hair_trans));
-        if (!native_character_ibl && ibl_params.ibl_flags.x > 0.5 && box_count > 0u) {
-            // VRF lighting.slang:773 + :802: baked luma = the capture along the normal; ratio vs probe irradiance.
-            let captured = dot(sample_actor_local_ibl(world_pos, shade_n, 1.0, shade_n, ambient_luma, false, false), LUMA_PLAYER_REC709);
-            radiance = radiance * env_map_normalization(roughness, captured, probe.rgb);
-        }
+        let radiance = mix(sampled[0], sampled[1], vec3<f32>(hair_trans));
         env_spec = indirect_fresnel * radiance;
+    } else if (!is_hair && !has_sss && frame.sky_color.w > 0.5) {
+        let ray = specular_direction(shade_n, view_dir, roughness);
+        env_spec = indirect_fresnel * sample_actor_sky_env(ray, roughness);
     }
     // Third-person probe rim `_10306` (w10g2_character_vrf.vfx:1767-2025, under `!_6495`):
     // env specular becomes max(rim * mask, env) per channel before the shared `* _13436`, and the rim is
@@ -1841,54 +1795,18 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     // Env specular `* _13436` (plain indirect AO): w9c1_csgo_character_vrf.vfx:2347 / w9c1_csgo_weapon_vrf.vfx:2256.
     indirect = indirect + env_spec * indirect_ao;
 
-    // Direct sun lighting + anisotropic GGX + skin SSS + CSM.
-    var visibility = probe.a;
+    // Character PS 49d7b58f :984-1159 and weapon PS b7dec050 :1305-1480,
+    // static 0 / dynamic 2. Both multiply the baked visibility by the
+    // particle-limited CSM term. The POV has separate world and eye-space depth.
+    var csm: f32;
     if (is_viewmodel) {
-        let csm = sample_viewmodel_world_sun_shadow(world_pos, geom_n, in.clip_pos.xy);
-        let world_csm = particle_sun_visibility(csm, length(surface_to_eye), in.clip_pos.xy);
-        let smoke_occ = evaluate_smoke_sun_occlusion(world_pos);
-        // Character PS sid 4 dyn 2 takes min(CSM, particle shadow), then applies baked visibility.
-        let sun_shadow = min(world_csm, smoke_occ);
-        // scenesystem.dll 0x138a4–0x138c7 defaults csm_viewmodel_shadows to 0.
-        // The 0x497cb6 branch skips the extra viewmodel cascade at that setting.
-        visibility = select(min(visibility, world_csm) * smoke_occ, visibility * sun_shadow, has_sss);
+        csm = sample_viewmodel_world_sun_shadow(world_pos);
+        csm = min(csm, sample_viewmodel_self_shadow(in.world_pos));
     } else {
-        let csm = sample_sun_shadow_csm(in.world_pos, geom_n, in.clip_pos.xy);
-        let world_csm = particle_sun_visibility(csm, length(surface_to_eye), in.clip_pos.xy);
-        let smoke_occ = evaluate_smoke_sun_occlusion(in.world_pos);
-        let sun_shadow = min(world_csm, smoke_occ);
-        visibility = select(min(visibility, world_csm) * smoke_occ, visibility * sun_shadow, has_sss);
+        csm = sample_sun_shadow_csm(world_pos, geom_n, in.clip_pos.xy);
     }
-
-    let half_vec = normalize(sun_dir + view_dir);
-    let ndoth = clamp(dot(shade_n, half_vec), 0.0, 1.0);
-    var dist = ggx_distribution(ndoth, roughness);
-
-    if ((flags & FLAG_HAS_ANISO) != 0u) {
-        var orientation = duv_dx.x * duv_dy.y - duv_dx.y * duv_dy.x;
-        var tang = dp_dx * duv_dy.y - dp_dy * duv_dx.y;
-        if ((flags & FLAG_HAS_SPHERICAL_ANISO) != 0u) {
-            let sph = select(in.spherical_tangent, (frame.viewmodel_to_world * vec4<f32>(in.spherical_tangent, 0.0)).xyz, is_viewmodel);
-            if (dot(sph, sph) > 1e-10) {
-                tang = sph;
-                orientation = 1.0;
-            }
-        }
-        let bitang_raw = cross(geom_n, tang);
-        let ortho_t = cross(bitang_raw, shade_n) * sign(orientation);
-        let alpha_xy = max(roughness_axes * roughness_axes, vec2<f32>(1e-4));
-        if (dot(ortho_t, ortho_t) >= 1e-10 && orientation != 0.0) {
-            let t_u = normalize(ortho_t);
-            let b_u = cross(shade_n, t_u);
-            let h_loc = vec3<f32>(
-                dot(half_vec, t_u) / alpha_xy.x,
-                dot(half_vec, b_u) / alpha_xy.y,
-                dot(half_vec, shade_n),
-            );
-            let d_aniso = dot(h_loc, h_loc);
-            dist = 1.0 / max(d_aniso * d_aniso * alpha_xy.x * alpha_xy.y, 1e-4);
-        }
-    }
+    let world_csm = particle_sun_visibility(csm, length(surface_to_eye), in.clip_pos.xy);
+    let visibility = probe.a * world_csm;
 
     // Valve `_7515` (w10d1b_char_sss_nocurv_ps_vrf.vfx:903): _10476 * g_flCurvatureScale * 0.39767775
     // - 0.01010101, sampled through g_sTrilinearClamp (no explicit clamp). This is the
@@ -1911,14 +1829,17 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     // The F_SUBSURFACE_SCATTERING variant has no such gate (w9c1_csgo_character_sss_vrf.vfx:900-913
     // evaluates the wrapped sun term unconditionally), so SSS skin is lit wherever the shadow allows.
     if (has_sss || dot(sun_dir, shade_n) * visibility > 0.0) {
-        var fresnel = fresnel_schlick(f0, clamp(dot(view_dir, half_vec), 0.0, 1.0));
-        var ndf_vis = dist * ggx_visibility(ndotl, ndotv, max(roughness_axes.x, roughness_axes.y));
-        let sun_axes = select(roughness_axes, max(roughness_axes, vec2<f32>(frame.sun_dir.w)), has_sss);
-        let sun_noh = select(ndoth, dot(shade_n, half_vec), has_sss);
-        if (has_sss) {
-            // Character PS _17301 through _15806.
-            ndf_vis = csgo_sun_ggx(sun_axes.x, sun_noh, ndotl, ndotv);
-            fresnel = csgo_sun_fresnel(f0, dot(sun_dir, half_vec));
+        // Weapon PS b7dec050 :1500-1513, character PS 49d7b58f sid 0
+        // :1179-1206, sid 1 :1188-1215. Use the same minimum roughness
+        // for GGX and cloth, with signed N.H and Fresnel evaluated at L.H.
+        let half_vec = normalize(sun_dir + view_dir);
+        let sun_noh = dot(shade_n, half_vec);
+        let sun_axes = max(roughness_axes, vec2<f32>(frame.sun_dir.w));
+        let fresnel = csgo_sun_fresnel(f0, dot(sun_dir, half_vec));
+        var ndf_vis = csgo_sun_ggx(sun_axes.x, sun_noh, ndotl, ndotv);
+        if (aniso_frame && !is_hair) {
+            let hdot = vec3<f32>(dot(half_vec, spec_t), dot(half_vec, spec_b), sun_noh);
+            ndf_vis = csgo_character_aniso_ndf_vis(hdot, sun_axes, ndotl, ndotv);
         }
         // csgo_weapon has no g_bClothShading (w9c1_csgo_weapon_vrf.vfx): weapon sun cloth is always 0.
         let sun_cloth = select(cloth, 0.0, is_weapon);
@@ -1936,7 +1857,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         direct = base_diffuse * diffuse_sun * sun_energy * sun_horizon;
         var spec_lobe = fresnel * ndf_vis * ndotl;
         if (is_hair) {
-            spec_lobe = csgo_character_hair_specular(hair, shade_n, view_dir, sun_dir, 0.0, f0, sun_cloth);
+            spec_lobe = csgo_character_hair_specular(hair, shade_n, view_dir, sun_dir, frame.sun_dir.w, f0, sun_cloth);
         }
         direct_spec = spec_lobe * sun_energy * sun_horizon;
     }

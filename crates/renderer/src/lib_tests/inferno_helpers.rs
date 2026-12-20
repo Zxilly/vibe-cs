@@ -181,13 +181,19 @@ pub(super) fn build_inferno_overview_snapshot(
                 flying: false,
                 age_sec: 2.0,
                 duration_sec: Some(7.0),
-                fire_cells: vec![
+                fire_cells: [
                     [1945.0, 215.0, 160.0],
                     [1970.0, 200.0, 160.0],
                     [1925.0, 230.0, 160.0],
                     [1955.0, 238.0, 160.0],
                     [1918.0, 202.0, 160.0],
-                ],
+                ]
+                .into_iter()
+                .map(|position| crate::RenderFireCell {
+                    position,
+                    birth_sec: 0.0,
+                })
+                .collect(),
                 ..Default::default()
             },
         ],
@@ -205,6 +211,7 @@ pub(super) fn build_inferno_overview_snapshot(
                 weapon: Some("weapon_m4a1_silencer".to_owned()),
                 weapon_item_def: Some(60),
                 silenced: true,
+                ray: None,
             },
             RenderCombatEvent::Fire {
                 tick: 1200.0,
@@ -212,6 +219,7 @@ pub(super) fn build_inferno_overview_snapshot(
                 weapon: Some("weapon_ak47".to_owned()),
                 weapon_item_def: Some(7),
                 silenced: false,
+                ray: None,
             },
             RenderCombatEvent::Impact {
                 tick: 1200.0,
@@ -240,6 +248,7 @@ pub(super) fn build_inferno_closeup_snapshot(
             weapon: Some("weapon_ak47".to_owned()),
             weapon_item_def: Some(7),
             silenced: false,
+            ray: None,
         },
         RenderCombatEvent::Kill {
             tick: 1204.0,

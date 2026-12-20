@@ -34,7 +34,7 @@ fn networked_cs2_smoke_occludes_background_and_rolls_over_time() {
         id: 77,
         origin_source: [0.0, 0.0, 0.0],
         radius: 144.0,
-        age_sec: 4.0,
+        age_sec: clock_sec,
         clock_sec,
         duration_sec: 18.0,
         opacity: 1.0,
@@ -182,6 +182,34 @@ fn networked_cs2_smoke_occludes_background_and_rolls_over_time() {
         bytes
     };
 
+    // Keyframe zero contains the whole field. At the same voxel revision,
+    // the visible core should expand before reaching the rim.
+    let mut coverage = Vec::new();
+    for age in [0.0, 0.55, 4.0] {
+        sys.update_clouds(&gpu.queue, &[make_cloud(age)]);
+        assert_eq!(sys.gpu_clouds[0].state[1..=2], sys.active_clouds[0].reveal);
+        if age == 0.0 {
+            assert_eq!(sys.active_clouds[0].reveal[1], 0.0);
+            assert!(sys.density_at_world(Vec3::ZERO) <= f32::EPSILON);
+        } else {
+            assert!(sys.density_at_world(Vec3::ZERO) > 0.2);
+            assert_eq!(sys.density_at_world(Vec3::X * 140.0) > 0.15, age > 1.0);
+        }
+        render_at(&mut sys, age, 8.0);
+        let image = read_tex(&hdr_tex, 1024);
+        coverage.push(
+            image
+                .chunks_exact(8)
+                .filter(|pixel| {
+                    lighting::f16_to_f32(u16::from_le_bytes([pixel[0], pixel[1]])) < 4.0
+                })
+                .count(),
+        );
+    }
+    assert!(sys.active_moments().is_some());
+    assert_eq!(coverage[0], 0);
+    assert!(coverage[1] > 0 && coverage[1] < coverage[2], "{coverage:?}");
+    assert_eq!(sys.atlas_upload_count(), 1);
     render_at(&mut sys, 4.0, 8.0);
     let hdr_t0 = read_tex(&hdr_tex, 1024);
     render_at(&mut sys, 4.0, 0.0);
@@ -199,6 +227,9 @@ fn networked_cs2_smoke_occludes_background_and_rolls_over_time() {
     sys.update_clouds(&gpu.queue, &[make_cloud(7.5)]);
     render_at(&mut sys, 7.5, 8.0);
     let hdr_t1 = read_tex(&hdr_tex, 1024);
+    sys.update_clouds(&gpu.queue, &[]);
+    assert!(sys.active_moments().is_none());
+    assert!(sys.prepare_moments(&gpu.device, w, h).is_none());
     let diff_bytes = hdr_t0
         .iter()
         .zip(hdr_t1.iter())

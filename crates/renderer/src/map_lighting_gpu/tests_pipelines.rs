@@ -51,9 +51,12 @@ fn map_full_pipelines_ibl_local_lights_sky_effects_and_ropes_compile_and_draw_on
         emitters: Vec::new(),
         spritecards: std::collections::BTreeMap::new(),
         ropes: vec![NativeRopeSegment {
-            start: [-64.0, 0.0, 96.0],
-            end: [64.0, 0.0, 96.0],
-            slack: 0.8,
+            particles: vec![
+                [-64.0, 0.0, 96.0],
+                [-20.0, 0.0, 94.0],
+                [20.0, 0.0, 94.0],
+                [64.0, 0.0, 96.0],
+            ],
             width: 2.0,
             radius_scales: [[1.0, 1.0], [1.0, 1.0]],
             color: [0.15, 0.15, 0.15],
@@ -66,7 +69,6 @@ fn map_full_pipelines_ibl_local_lights_sky_effects_and_ropes_compile_and_draw_on
                 ambient_occlusion: 0.65,
                 ..NativeCableMaterial::default()
             }),
-            subdivisions: 8,
         }],
         gradient_fog: None,
         wind: Some(NativeWind {
@@ -94,6 +96,7 @@ fn map_full_pipelines_ibl_local_lights_sky_effects_and_ropes_compile_and_draw_on
 
     // Sky effects test
     let empty_scene = NativeMapScene {
+        shot_geometry: Default::default(),
         textures: Vec::new(),
         foliage_volumes: Vec::new(),
         materials: Vec::new(),
@@ -508,7 +511,10 @@ fn rope_wgsl_is_split_from_sky_and_samples_the_csm() {
 /// (vfx:1013-1300) are evaluated in `fs_rope`. The Vulkan draw test above compiles `rope.wgsl` with wgpu.
 #[test]
 fn rope_wgsl_samples_local_ibl_and_clustered_local_lights() {
-    let rope = include_str!("../shaders/rope.wgsl");
+    let rope = concat!(
+        include_str!("../shaders/rope.wgsl"),
+        include_str!("../shaders/prop_lighting.wgsl"),
+    );
     for binding in [
         "@group(1) @binding(1) var ibl_atlas: texture_2d<f32>;",
         "@group(1) @binding(2) var ibl_grid: texture_3d<u32>;",
@@ -518,13 +524,14 @@ fn rope_wgsl_samples_local_ibl_and_clustered_local_lights() {
     ] {
         assert!(rope.contains(binding), "missing {binding}");
     }
-    assert!(rope.contains("textureSampleLevel(ibl_atlas, rope_fog_sampler, uv, lod)"));
+    assert!(rope.contains("textureSampleLevel(ibl_atlas, prop_sampler, uv, lod)"));
     assert!(rope.contains("var acc_w: f32 = 0.00999999977648258209228515625;"));
     assert!(rope.contains("if (acc_w > 0.9900000095367431640625) { break; }"));
     assert!(rope.contains("let cluster = local_light_cluster(world_pos);"));
     assert!(rope.contains("let lt = local_lights[i];"));
     assert!(rope.contains("vis = sample_local_shadow_atlas(orig_light_idx, world_pos, n);"));
-    assert!(rope.contains("let env_ibl = rope_env_ibl(in.world_center, n, v, roughness);"));
+    assert!(rope.contains("prop_reflection(in.world_center, n, v, roughness, ambient_irr, brdf)"));
+    assert!(rope.contains("let env_ibl = prop_env_ibl(world_pos, n, v, roughness);"));
     assert!(rope.contains("sample_dynamic_ao(in.clip_pos, n) * sample_screen_sao(in.clip_pos.xy)"));
     assert!(rope.contains("min(lum / sh, csgo_env_normalization_cap(roughness))"));
     for stale in [
@@ -538,7 +545,7 @@ fn rope_wgsl_samples_local_ibl_and_clustered_local_lights() {
     let probes = include_str!("../actor_probes_gpu/mod.rs");
     assert!(probes.contains("mipmap_filter: wgpu::MipmapFilterMode::Linear"));
     assert!(
-        rope.contains("let local_out = rope_local_lights(in.world_center, n, v, roughness, f0);")
+        rope.contains("let local_out = prop_local_lights(in.world_center, n, v, roughness, f0);")
     );
     assert!(
         !rope.contains("frame."),

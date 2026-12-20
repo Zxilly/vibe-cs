@@ -1,7 +1,9 @@
 //! Agent skinning palette construction, weapon/dual-berettas skinning, and mount transforms.
 
 use glam::{EulerRot, Mat4, Quat, Vec3};
-use vibe_cs_source_assets::{NativeBoneTransform, NativeKitSkeleton, NativeWeaponEntry};
+use vibe_cs_source_assets::{
+    NativeBoneTransform, NativeKitSkeleton, NativeTwistConstraint, NativeWeaponEntry,
+};
 
 use crate::camera::source_to_world;
 
@@ -61,19 +63,15 @@ impl AnimRig {
             return compose_skeleton(parents, bind);
         };
         let mut mixed = None;
-        for (name, phase, weight) in [
-            (&tracks.first_clip, tracks.first_phase, tracks.first_weight),
-            (
-                &tracks.second_clip,
-                tracks.second_phase,
-                tracks.second_weight,
-            ),
-        ] {
-            let Some(track) = name
-                .as_ref()
-                .and_then(|name| self.kit.action_clips.get(name))
+        for sample in &tracks.samples {
+            let phase = sample.phase;
+            let weight = sample.weight;
+            let Some(track) = self
+                .kit
+                .action_clips
+                .get(&sample.clip)
                 .and_then(|clip| find_secondary_track(clip, id))
-                .filter(|track| !track.frames.is_empty() && weight > 0.0)
+                .filter(|track| !track.frames.is_empty())
             else {
                 continue;
             };
@@ -206,26 +204,16 @@ impl AnimRig {
         pose: &EvaluatedPlayerPose,
         model_bone_parents: &[Option<usize>],
         model_bone_bind: &[NativeBoneTransform],
-        skel_map: &[Option<usize>],
+        model_bone_names: &[String],
+        constraints: &[NativeTwistConstraint],
         inverse_binds: &[Mat4],
     ) -> (Vec<Mat4>, Vec<[[f32; 4]; 4]>) {
-        let bone_count = model_bone_bind.len();
-        let mut model_world = vec![Mat4::IDENTITY; bone_count];
-        for i in 0..bone_count {
-            if let Some(skel_idx) = skel_map.get(i).copied().flatten()
-                && let Some(&sw) = pose.world_bones.get(skel_idx)
-            {
-                model_world[i] = sw;
-            } else {
-                let local = motion_to_mat4(model_bone_bind[i]);
-                model_world[i] = model_bone_parents
-                    .get(i)
-                    .copied()
-                    .flatten()
-                    .and_then(|p| model_world.get(p).copied())
-                    .map_or(local, |pm| pm * local);
-            }
-        }
+        let model_world = map_agent_bones(model_bone_parents, model_bone_bind, constraints, |i| {
+            let index = self
+                .bone_index
+                .get(&model_bone_names[i].to_ascii_lowercase())?;
+            pose.world_bones.get(*index).copied()
+        });
         let palette = model_world
             .iter()
             .zip(inverse_binds)
@@ -235,18 +223,48 @@ impl AnimRig {
     }
 }
 
-/// Computes a renderer Y-up world matrix for a dropped weapon lying on the map floor.
+/// Both agent skeletons omit the VMDL's procedural twist bones. Evaluate their
+/// drivers after retargeting so the animated wrist and its parent share a space.
+pub(crate) fn map_agent_bones(
+    parents: &[Option<usize>],
+    bind: &[NativeBoneTransform],
+    constraints: &[NativeTwistConstraint],
+    animated: impl Fn(usize) -> Option<Mat4>,
+) -> Vec<Mat4> {
+    let mut world = vec![Mat4::IDENTITY; bind.len()];
+    for i in 0..bind.len() {
+        world[i] = animated(i).unwrap_or_else(|| {
+            let local = motion_to_mat4(bind[i]);
+            parents[i].map_or(local, |p| world[p] * local)
+        });
+    }
+    for c in constraints {
+        let parent = |i: usize| parents[i].map_or(Mat4::IDENTITY, |p| world[p]);
+        let local = parent(c.target).inverse() * world[c.target];
+        let (_, rotation, _) = local.to_scale_rotation_translation();
+        // X and W project out swing. The shortest signed roll can also
+        // counter-rotate the upper arm, where the authored weights are negative.
+        let delta = Quat::from_array(c.offset).conjugate() * rotation;
+        let delta = if delta.w < 0. { -delta } else { delta };
+        let angle = 2. * delta.x.atan2(delta.w) * c.weight;
+        let twist = NativeBoneTransform {
+            rotation: Quat::from_rotation_x(angle).to_array(),
+            ..bind[c.bone]
+        };
+        world[c.bone] = parent(c.bone) * motion_to_mat4(twist);
+    }
+    world
+}
+
+/// Unparented entities report their model origin, including while in flight.
+/// Only a held weapon needs the inverse hand attachment.
 #[must_use]
-pub fn dropped_weapon_world_matrix(
-    source_position: [f32; 3],
-    source_angles_deg: [f32; 3],
-    attach_inv_bind: Mat4,
-) -> Mat4 {
+pub fn dropped_weapon_world_matrix(source_position: [f32; 3], source_angles_deg: [f32; 3]) -> Mat4 {
     let world_pos = source_to_world(source_position);
     let pitch = source_angles_deg[0].to_radians();
     let yaw = source_angles_deg[1].to_radians();
     let roll = source_angles_deg[2].to_radians();
     let src_rot =
         Mat4::from_rotation_z(yaw) * Mat4::from_rotation_y(pitch) * Mat4::from_rotation_x(roll);
-    Mat4::from_translation(world_pos) * SOURCE_TO_WORLD_MAT * src_rot * attach_inv_bind
+    Mat4::from_translation(world_pos) * SOURCE_TO_WORLD_MAT * src_rot
 }

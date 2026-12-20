@@ -6,27 +6,144 @@ use glam::Vec3;
 
 use crate::{
     camera::{CameraMode, source_angles_to_forward, source_to_world},
+    decals_gpu::WorldCollisionBvh,
     fire_gpu::{FireKind, GroundFireInput},
     fx_gpu::{
         CombatFrameInput, FlyingGrenadeState, GrenadeKind, MagDropEvent, PlantedC4State,
-        TracerInput,
+        TracerInput, WeaponAttachmentTransforms, combat_shot_has_tracer,
     },
-    scene::{SceneFrameSnapshot, active_pov_player, weapon_name_to_item_def},
-    shadows_gpu::{DynamicPointLight as ShadowPointLight, ShadowSmokeSphere},
-    smoke_gpu::{SmokeBlastHole, SmokeBulletTunnel, SmokeCloudInput, SmokeTeam},
+    scene::{RenderCombatEvent, SceneFrameSnapshot, active_pov_player, weapon_name_to_item_def},
+    shadows_gpu::DynamicPointLight as ShadowPointLight,
+    smoke_gpu::{SmokeCloudInput, SmokeTeam},
     viewmodel_gpu::{ITEM_MOLOTOV, pov_molotov_wick_light, solve_pov_eye_height},
 };
 
 use super::{
-    NativeSceneEngine, combat_events::emit_combat_events, decals_stage::replay_decal_events,
-    round_decals::DecalUpdate, smoke_fields::utility_id, types::hash_u32,
+    NativeSceneEngine,
+    combat_events::{emit_combat_events, hits_body, receiver_behind_hit, unconfirmed_ray},
+    decals_stage::replay_decal_events,
+    round_decals::DecalUpdate,
+    smoke_fields::utility_id,
+    types::hash_u32,
 };
 
-pub(super) struct VfxStageOutput {
-    pub(super) smoke_shadow_spheres: Vec<ShadowSmokeSphere>,
-    pub(super) blast_holes: Vec<SmokeBlastHole>,
-    pub(super) bullet_tunnels: Vec<SmokeBulletTunnel>,
-    pub(super) combined_point_lights: Vec<ShadowPointLight>,
+pub(super) fn capture_frame_sec(snapshot: &SceneFrameSnapshot) -> f32 {
+    snapshot
+        .shot
+        .map(|shot| shot.fps)
+        .filter(|&fps| fps > 0)
+        .map_or(0., |fps| 1. / fps as f32)
+}
+
+/// Resample flying tracers on every presentation, independently of the
+/// one-shot event cursor. Both recorded segments and firing rays use the same
+/// live muzzle, flight profile and ribbon. Impact emission stays on the
+/// one-shot clock so resampling a tracer never creates another impact.
+fn frame_tracers(
+    snapshot: &SceneFrameSnapshot,
+    bvh: Option<&WorldCollisionBvh>,
+    pov_id: Option<&str>,
+    pov_muzzle: Option<Vec3>,
+    attachments: &HashMap<String, WeaponAttachmentTransforms>,
+) -> Vec<TracerInput> {
+    if !snapshot.show_utilities {
+        return Vec::new();
+    }
+    let simulation_step_sec = 1. / snapshot.tick_rate.max(1.0) as f32;
+    let segments = snapshot.tracers.iter().map(|tr| {
+        let start = source_to_world(tr.start);
+        let mut end = source_to_world(tr.end);
+        let pov = tr.player_id.is_some() && tr.player_id.as_deref() == pov_id;
+        // Preserve the recorded contact time before replacing the eye ray
+        // by a muzzle ray converging on the wall chip behind the player.
+        let mut body_distance = None;
+        if let Some(age) = tr.age_sec
+            && combat_shot_has_tracer(tr.weapon_item_def, tr.silenced, tr.shot_index, pov)
+            && hits_body(
+                &snapshot.events,
+                (snapshot.tick - f64::from(age) * snapshot.tick_rate).round(),
+                tr.start,
+                tr.end,
+            )
+        {
+            body_distance = Some(start.distance(end));
+            if let Some(hit) = bvh.and_then(|world| receiver_behind_hit(world, start, end)) {
+                end = hit.point;
+            }
+        }
+        (
+            tr.player_id.as_deref(),
+            TracerInput {
+                start_world: start,
+                end_world: end,
+                body_distance,
+                pov,
+                age_sec: tr
+                    .age_sec
+                    .unwrap_or_else(|| (1.0 - tr.alpha.clamp(0.0, 1.0)) * TracerInput::MAX_AGE_SEC),
+                simulation_step_sec,
+                weapon_item_def: tr.weapon_item_def,
+                suppressed: tr.silenced,
+                shot_index: tr.shot_index,
+            },
+        )
+    });
+    let rays = snapshot.events.iter().filter_map(|event| {
+        let RenderCombatEvent::Fire {
+            tick,
+            player_id,
+            weapon_item_def,
+            silenced,
+            ray: Some(ray),
+            ..
+        } = event
+        else {
+            return None;
+        };
+        let age_sec = ((snapshot.tick - tick) / snapshot.tick_rate.max(1.0)) as f32;
+        let shot_index = Some(ray.shot_index);
+        let pov = Some(player_id.as_str()) == pov_id;
+        // Avoid a BVH query for an expired shot or a round with no tracer.
+        if !(0.0..TracerInput::MAX_AGE_SEC).contains(&age_sec)
+            || !combat_shot_has_tracer(*weapon_item_def, *silenced, shot_index, pov)
+        {
+            return None;
+        }
+        let path = unconfirmed_ray(bvh, &snapshot.events, *tick, *weapon_item_def, ray)?;
+        Some((
+            Some(player_id.as_str()),
+            TracerInput {
+                start_world: path.start,
+                end_world: path.end,
+                body_distance: None,
+                pov,
+                age_sec,
+                simulation_step_sec,
+                weapon_item_def: *weapon_item_def,
+                suppressed: *silenced,
+                shot_index,
+            },
+        ))
+    });
+    segments
+        .chain(rays)
+        .filter_map(|(player, mut tr)| {
+            let ray = tr.end_world - tr.start_world;
+            let length = ray.length();
+            if length < 1.0 {
+                return None;
+            }
+            tr.start_world = if tr.pov {
+                pov_muzzle?
+            } else if let Some(att) = player.and_then(|id| attachments.get(id)) {
+                att.muzzle.w_axis.truncate()
+            } else {
+                tr.start_world + ray / length * length.min(22.0)
+            };
+            // A wall can be closer than the muzzle. Never send the tracer backwards.
+            ((tr.end_world - tr.start_world).dot(ray) > 0.0).then_some(tr)
+        })
+        .collect()
 }
 
 impl NativeSceneEngine {
@@ -37,11 +154,10 @@ impl NativeSceneEngine {
         viewport_id: &str,
         snapshot: &SceneFrameSnapshot,
         tick: f64,
-        player_muzzle_transforms: &HashMap<String, crate::fx_gpu::WeaponAttachmentTransforms>,
+        player_muzzle_transforms: &HashMap<String, WeaponAttachmentTransforms>,
         emitted_mag_drops: &mut Vec<MagDropEvent>,
         elapsed_sec: f32,
-        dt_sec: f32,
-    ) -> VfxStageOutput {
+    ) -> Vec<ShadowPointLight> {
         let tick_rate = snapshot.tick_rate.max(1.0);
         let round_num = snapshot.round_number;
         let decal_time_sec = if tick > 0.0 {
@@ -61,7 +177,6 @@ impl NativeSceneEngine {
         session.decals.set_decal_time(decal_time_sec);
         session.decals.set_map_fog(map_fog);
         session.combat_fx.set_map_fog(map_fog);
-        session.smoke_system.step_holes(dt_sec);
 
         let mut smoke_inputs: Vec<SmokeCloudInput> = Vec::new();
         let mut fire_inputs: Vec<GroundFireInput> = Vec::new();
@@ -70,13 +185,8 @@ impl NativeSceneEngine {
             round_index: round_num.unwrap_or(0),
             tick,
             tick_rate,
-            // The captured light grid trails the visible muzzle by one output frame.
-            // Use the shot clock so seeks and paused redraws sample the same state.
-            light_delay_sec: snapshot
-                .shot
-                .map(|shot| shot.fps)
-                .filter(|&fps| fps > 0)
-                .map_or(0., |fps| 1. / fps as f32),
+            // Use the shot clock so seeks and paused redraws sample the same exposure.
+            capture_frame_sec: capture_frame_sec(snapshot),
             mag_drops: std::mem::take(emitted_mag_drops),
             ..CombatFrameInput::default()
         };
@@ -108,11 +218,7 @@ impl NativeSceneEngine {
                         Some(t) if t.eq_ignore_ascii_case("t") => SmokeTeam::T,
                         _ => SmokeTeam::Neutral,
                     };
-                    let age = if util.age_sec > 0.0 {
-                        util.age_sec
-                    } else {
-                        3.5
-                    };
+                    let age = util.age_sec;
                     let clock_sec = util.smoke_clock_sec.unwrap_or_else(|| {
                         if tick > 0.0 {
                             (tick / tick_rate) as f32
@@ -136,11 +242,7 @@ impl NativeSceneEngine {
                     });
                 } else if kind_lower.contains("molotov") || kind_lower.contains("inc") {
                     let kind = FireKind::from_name(&kind_lower);
-                    let age = if util.age_sec > 0.0 {
-                        util.age_sec
-                    } else {
-                        1.5
-                    };
+                    let age = util.age_sec;
                     // Official CS2 inferno lifetimes: T Molotov = 7.0s, CT Incendiary = 5.5s (May 2024 patch).
                     let default_dur = if kind == FireKind::Incendiary {
                         5.5
@@ -152,6 +254,7 @@ impl NativeSceneEngine {
                         id: uid,
                         kind,
                         origin_source: util.position,
+                        impact_velocity: util.velocity,
                         flames_source: util.fire_cells.clone(),
                         radius: util.radius.max(95.0),
                         age_sec: age,
@@ -173,8 +276,8 @@ impl NativeSceneEngine {
                             for (ci, &cell) in util.fire_cells.iter().enumerate() {
                                 session.decals.add_molotov_burn_cell(
                                     b,
-                                    source_to_world(cell),
-                                    burn_birth,
+                                    source_to_world(cell.position),
+                                    burn_birth + cell.birth_sec,
                                     burn_ext,
                                     hash_u32(&(uid, ci as u32)),
                                 );
@@ -253,6 +356,16 @@ impl NativeSceneEngine {
 
         if let Some(map) = &self.map {
             map.place_shards(&mut combat_input.breakables);
+            if let Some(probes) = map.raw_actor_probes.as_deref() {
+                for hit in &mut combat_input.hurt_events {
+                    let [r, g, b, sun] = crate::decals_gpu::sample_actor_probes_directional(
+                        probes,
+                        hit.victim_pos_world,
+                        Vec3::Y,
+                    );
+                    hit.set_probe_tint(Vec3::new(r, g, b) + map.sun_color * sun);
+                }
+            }
         }
         combat_input.flying_grenades = flying_grenades;
         let pov_molotov = pov_held_molotov_wick(
@@ -263,46 +376,13 @@ impl NativeSceneEngine {
         );
         combat_input.pov_molotov_wick_world = pov_molotov.map(|(_, fx_pos, _)| fx_pos);
 
-        // Deterministic CS2 flying bullet tracers anchored to weapon muzzles (never eye center).
-        if snapshot.show_utilities && !snapshot.tracers.is_empty() {
-            let pov_player = active_pov_player(session.camera.mode, snapshot);
-            let pov_id = pov_player.map(|p| p.id.as_str());
-            for tr in &snapshot.tracers {
-                let raw_start = source_to_world(tr.start);
-                let end_world = source_to_world(tr.end);
-                let ray_delta = end_world - raw_start;
-                let ray_len = ray_delta.length();
-                if ray_len < 1.0 {
-                    continue;
-                }
-                let ray_dir = ray_delta / ray_len;
-                let start_world = if let Some(pid) = tr.player_id.as_deref() {
-                    if pov_id == Some(pid) {
-                        let Some(muzzle) = session.pov_muzzle_fx_world else {
-                            continue;
-                        };
-                        muzzle.position
-                    } else if let Some(att) = player_muzzle_transforms.get(pid) {
-                        att.muzzle.w_axis.truncate()
-                    } else {
-                        raw_start + ray_dir * ray_len.min(22.0)
-                    }
-                } else {
-                    raw_start + ray_dir * ray_len.min(22.0)
-                };
-                let age_sec = tr
-                    .age_sec
-                    .unwrap_or_else(|| (1.0 - tr.alpha.clamp(0.0, 1.0)) * 0.11);
-                combat_input.tracers.push(TracerInput {
-                    start_world,
-                    end_world,
-                    age_sec,
-                    weapon_item_def: tr.weapon_item_def,
-                    suppressed: tr.silenced,
-                    shot_index: tr.shot_index,
-                });
-            }
-        }
+        combat_input.tracers = frame_tracers(
+            snapshot,
+            bvh,
+            active_pov_player(session.camera.mode, snapshot).map(|p| p.id.as_str()),
+            session.pov_muzzle_fx_world.map(|muzzle| muzzle.position),
+            player_muzzle_transforms,
+        );
 
         // Update volumetric smoke clouds, ground fire (attenuated by smoke), and combat FX.
         session.smoke_system.update_clouds_from(
@@ -311,29 +391,9 @@ impl NativeSceneEngine {
                 .iter()
                 .map(|cloud| (cloud, session.smoke_fields.get(cloud.id))),
         );
-        let bloom_smoke_slots = session.smoke_system.smoke_slots_for_fire_bloom();
-        session
-            .fire_system
-            .update(&fire_inputs, bvh, Some(&session.smoke_system), elapsed_sec);
-        session
-            .fire_system
-            .set_bloom_smoke_slots(&bloom_smoke_slots);
+        session.fire_system.update(&fire_inputs, bvh, elapsed_sec);
         session.combat_fx.step(&combat_input, bvh);
         *emitted_mag_drops = std::mem::take(&mut combat_input.mag_drops);
-
-        let blast_holes = session.smoke_system.blast_holes().to_vec();
-        let bullet_tunnels = session.smoke_system.bullet_tunnels().to_vec();
-
-        let smoke_shadow_spheres: Vec<ShadowSmokeSphere> = session
-            .smoke_system
-            .active_shadow_spheres()
-            .into_iter()
-            .map(|s| ShadowSmokeSphere {
-                center: s.center_world,
-                radius: s.radius,
-                opacity: s.opacity,
-            })
-            .collect();
 
         let mut combined_point_lights: Vec<ShadowPointLight> = Vec::new();
         for l in session.fire_system.dynamic_point_lights() {
@@ -359,12 +419,7 @@ impl NativeSceneEngine {
             combined_point_lights.push(pov_molotov_wick_light(wick_world, eye_world, elapsed_sec));
         }
 
-        VfxStageOutput {
-            smoke_shadow_spheres,
-            blast_holes,
-            bullet_tunnels,
-            combined_point_lights,
-        }
+        combined_point_lights
     }
 }
 
@@ -397,4 +452,121 @@ fn pov_held_molotov_wick(
     let light_pos = wick_world.unwrap_or(fallback);
     let fx_pos = wick_fx_world.unwrap_or(fallback);
     Some((light_pos, fx_pos, eye))
+}
+
+#[test]
+fn tracer_rays_follow_cadence_stop_at_walls_and_yield_to_recorded_segments() {
+    use crate::{
+        RenderFireRay, RenderTracerState,
+        decals_gpu::{CollisionTriangle, SurfaceMaterialKind},
+    };
+    let wall = WorldCollisionBvh::from_triangles(vec![CollisionTriangle::new(
+        Vec3::new(300., -150., -150.),
+        Vec3::new(300., 150., -150.),
+        Vec3::new(300., 0., 150.),
+        true,
+        SurfaceMaterialKind::Concrete,
+    )]);
+    let origin = [0., 0., 64.];
+    let fire = |tick, shot_index, silenced| RenderCombatEvent::Fire {
+        tick,
+        player_id: "shooter".into(),
+        weapon: None,
+        weapon_item_def: Some(33),
+        silenced,
+        ray: Some(RenderFireRay {
+            origin,
+            yaw: 0.,
+            pitch: 0.,
+            shot_index,
+        }),
+    };
+    let muzzle = Vec3::new(21., 59., 4.);
+    let mut frame = SceneFrameSnapshot {
+        tick: 100.5,
+        tick_rate: 64.,
+        show_utilities: true,
+        events: vec![
+            fire(90., 0, false), // expired
+            fire(99., 0, true),  // suppressed
+            fire(100., 3, false),
+            fire(105., 6, false), // future
+        ],
+        ..Default::default()
+    };
+    let sample = |frame: &SceneFrameSnapshot, socket| {
+        frame_tracers(frame, Some(&wall), Some("shooter"), socket, &HashMap::new())
+    };
+    assert!(sample(&frame, None).is_empty());
+    assert!(sample(&frame, Some(Vec3::X * 320.)).is_empty());
+    let rays = sample(&frame, Some(muzzle));
+    assert_eq!(rays.len(), 1);
+    let ray = rays[0];
+    assert_eq!(ray.start_world, muzzle);
+    assert_eq!(ray.body_distance, None);
+    assert!(ray.pov);
+    assert!(!frame_tracers(&frame, Some(&wall), None, None, &HashMap::new())[0].pov);
+    assert!(ray.end_world.abs_diff_eq(Vec3::new(300., 64., 0.), 1e-3));
+    assert_eq!(ray.age_sec, 0.5 / 64.);
+    assert_eq!(ray.shot_index, Some(3));
+    assert!(frame.round_decal_events.is_empty());
+    assert_eq!(sample(&frame, Some(muzzle))[0].end_world, ray.end_world);
+
+    let end = [110., 0., 55.];
+    frame.events.push(RenderCombatEvent::Impact {
+        tick: 100.,
+        start: origin,
+        end,
+    });
+    frame.tracers.push(RenderTracerState {
+        start: origin,
+        end,
+        player_id: Some("shooter".into()),
+        weapon_item_def: Some(33),
+        shot_index: Some(3),
+        age_sec: Some(ray.age_sec),
+        ..Default::default()
+    });
+    let confirmed = sample(&frame, Some(muzzle));
+    assert_eq!(confirmed.len(), 1);
+    assert_eq!(confirmed[0].start_world, muzzle);
+    assert_eq!(confirmed[0].end_world, source_to_world(end));
+    assert_eq!(confirmed[0].body_distance, None);
+    assert!(confirmed[0].pov);
+    frame.events.push(RenderCombatEvent::Hurt {
+        tick: 100.,
+        attacker_id: Some("shooter".into()),
+        victim_id: "victim".into(),
+        damage: 17.,
+        headshot: false,
+        hitgroup: 2,
+        armor_damage: 0.,
+        hit_pose: Some(crate::scene::RenderHitPose {
+            victim_position: [110., 0., 0.],
+            victim_duck: 0.,
+            victim_yaw: 0.,
+            attacker_position: Some([0.; 3]),
+            attacker_duck: 0.,
+            attacker_eye_z: Some(64.),
+            blood_trace: Some([origin, end]),
+            screen_hit: None,
+        }),
+    });
+    let continued = sample(&frame, Some(muzzle));
+    assert_eq!(continued.len(), 1);
+    let behind = Vec3::new(300., 64. - 9. * 300. / 110., 0.);
+    assert!(continued[0].end_world.abs_diff_eq(behind, 1e-3));
+    assert_eq!(
+        continued[0].body_distance,
+        Some(source_to_world(origin).distance(source_to_world(end)))
+    );
+    assert_eq!(frame.tracers[0].end, end);
+    // A round between remote tracers still leaves a streak in the scope
+    // of the firing player's camera, including when it is only a ray.
+    frame.events = vec![fire(100., 2, false)];
+    frame.tracers.clear();
+    assert_eq!(sample(&frame, Some(muzzle)).len(), 1);
+    assert!(frame_tracers(&frame, Some(&wall), None, None, &HashMap::new()).is_empty());
+    frame.show_utilities = false;
+    assert!(sample(&frame, Some(muzzle)).is_empty());
 }

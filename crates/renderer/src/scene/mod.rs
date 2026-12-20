@@ -14,7 +14,7 @@ mod tests_blast_shake;
 mod tests_camera_parity;
 mod world_types;
 
-pub(crate) use self::world_types::ResolvedDeathFrame;
+pub(crate) use self::world_types::{ResolvedDeathFrame, ScreenHitStyle};
 pub use self::{
     blast_shake::{
         HE_SHAKE_DURATION_SEC, HE_SHAKE_RADIUS, he_blast_shake_angles, he_shake_envelope,
@@ -31,8 +31,8 @@ pub use self::{
     },
     primitives::build_dynamic_primitives,
     world_types::{
-        RenderBombState, RenderCameraSample, RenderCombatEvent, RenderDroppedWeapon, RenderHitPose,
-        RenderPovPresentation, RenderPropState, RenderTracerState, RenderUtilityState,
-        SceneFrameSnapshot,
+        RenderBombState, RenderCameraSample, RenderCombatEvent, RenderDroppedWeapon,
+        RenderFireCell, RenderFireRay, RenderHitPose, RenderPovPresentation, RenderPropState,
+        RenderTracerState, RenderUtilityState, SceneFrameSnapshot,
     },
 };

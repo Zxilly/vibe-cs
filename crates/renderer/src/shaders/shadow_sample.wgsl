@@ -2,7 +2,7 @@
 // Designed to be composed directly into `map.wgsl` and `actor.wgsl` / `actor_pbr.wgsl`
 // via `vibe_cs_renderer::shadows_gpu::SHADOW_SAMPLE_WGSL`.
 //
-// Byte-aligned to `ShadowSystemUniforms` (`#[repr(C)]`, 2784 bytes, 16-byte aligned).
+// Byte-aligned to `ShadowSystemUniforms` (`#[repr(C)]`, 2000 bytes, 16-byte aligned).
 
 // Full-sphere 6-face planar omni casters (`omni_shadows.rs`, 1008 bytes): caster `o` face `f`
 // (+X, -X, +Y, -Y, +Z, -Z) lives at index `o * 6 + f` and atlas tile `4 + o * 6 + f`.
@@ -29,7 +29,7 @@ struct ShadowSystemUniforms {
     sun_up_local_count: vec4<f32>,
     // View-depth row: view_depth = dot(vec4(world_pos, 1.0), sun_view_depth)
     sun_view_depth: vec4<f32>,
-    // [cascade_crossfade_width, active_cascade_count, dynamic_point_light_count, smoke_sphere_count]
+    // [cascade_crossfade_width, active_cascade_count, dynamic_point_light_count, unused]
     sun_crossfade_counts: vec4<f32>,
     // View-depth end of each sun cascade
     sun_cascade_splits: vec4<f32>,
@@ -46,32 +46,20 @@ struct ShadowSystemUniforms {
     // 4 dynamic combat point lights: rgb = linear color, w = intensity
     point_color_intensity: array<vec4<f32>, 4>,
     point_inverse_square: vec4<u32>,
-    // Up to 16 volumetric smoke shadow spheres (analytic fallback): xyz = world center, w = radius
-    smoke_pos_radius: array<vec4<f32>, 16>,
-    // Packed opacities for up to 16 smoke spheres: [op0..3], [op4..7], [op8..11], [op12..15]
-    smoke_opacities: array<vec4<f32>, 4>,
-    // Voxel-projected 48x48x2ch smoke shadow basis in Source Z-up space (`968dc392:smokeSunShadows.ts`):
-    // xyz = U basis, w = active voxel smoke caster count (0..16)
-    smoke_shadow_u: vec4<f32>,
-    // xyz = V basis, w = 0.0
-    smoke_shadow_v: vec4<f32>,
-    // xyz = unit sun vector in Source Z-up space, w = 0.0
-    smoke_shadow_sun: vec4<f32>,
-    // Up to 16 voxel-projected smoke shadow rects [u_min, v_min, inv_u_span, inv_v_span]
-    smoke_shadow_rects: array<vec4<f32>, 16>,
-    // Up to 16 voxel-projected smoke shadow intervals [depth_start, inv_depth_span, weight, layer]
-    smoke_shadow_depths: array<vec4<f32>, 16>,
     // Full-sphere 6-face planar omni local dynamic shadow casters
     omni: OmniShadowUniforms,
+    // Eye-space palette to normalized shadow coordinates before tile placement.
+    viewmodel_sun_matrix: mat4x4<f32>,
+    // [UV origin on both axes, tile scale (zero when disabled), depth per texel, layer].
+    viewmodel_sun_tile: vec4<f32>,
 };
 
 @group(3) @binding(0) var<uniform> shadow_u: ShadowSystemUniforms;
 @group(3) @binding(1) var shadow_sun_depth: texture_depth_2d_array;
 @group(3) @binding(2) var shadow_local_depth: texture_depth_2d;
 @group(3) @binding(3) var shadow_cmp_sampler: sampler_comparison;
-@group(3) @binding(4) var shadow_smoke_atlas: texture_2d_array<f32>;
-@group(3) @binding(5) var shadow_smoke_sampler: sampler;
-// Static world depth cache. Layer 4 holds near world casters for viewmodels on baked maps.
+@group(3) @binding(5) var shadow_screen_sampler: sampler;
+// Static world depth cache, including the two nearest world cascades on lightmapped maps.
 @group(3) @binding(6) var shadow_sun_static_depth: texture_depth_2d_array;
 @group(3) @binding(7) var screen_sao_tex: texture_2d<f32>;
 struct ScreenShadowParams {
@@ -115,7 +103,7 @@ fn sample_dynamic_ao(pos: vec4<f32>, n: vec3<f32>) -> f32 {
 
 fn sample_screen_sao(framebuffer_xy: vec2<f32>) -> f32 {
     let uv = framebuffer_xy * screen_shadow.inverse_size.xy;
-    return textureSampleLevel(screen_sao_tex, shadow_smoke_sampler, uv, 0.0).r;
+    return textureSampleLevel(screen_sao_tex, shadow_screen_sampler, uv, 0.0).r;
 }
 
 // cables PS :946-955, character PS :883-893 and smoke_volume_cs :32381.
@@ -125,7 +113,7 @@ fn particle_sun_visibility(csm: f32, dist: f32, pixel: vec2<f32>) -> f32 {
     }
     let faded = mix(csm, 1.0, saturate(dist * screen_shadow.particle.y + screen_shadow.particle.x));
     let uv = pixel * screen_shadow.inverse_size.zw;
-    return min(faded, textureSampleLevel(particle_shadow_buffer, shadow_smoke_sampler, uv, 0.0).z);
+    return min(faded, textureSampleLevel(particle_shadow_buffer, shadow_screen_sampler, uv, 0.0).z);
 }
 
 
@@ -144,18 +132,20 @@ fn csgo_sun_fresnel(f0: vec3<f32>, loh: f32) -> vec3<f32> {
     return f0 + (vec3<f32>(1.0) - f0) * pow(max(1e-6, 1.0 - max(0.0, loh)), 5.0);
 }
 
-// Installed build 27215354, scenesystem.dll: registrations at RVAs 0x1118f, 0x1123f,
-// 0x11659 and coefficient construction at 0x1af917-0x1af992.
+// scenesystem.dll: 0x11187 and 0x11237 register 32.0 and 0.1.
+// 0x1af849 loads 1.0 into xmm13. After storing the directional lightmap
+// flag at +0x10, 0x1af94b reloads that 1.0 for the denominator. The
+// coefficients at +0x30/+0x34 cap the ratio at 1 up to r=0.1 and 32 at r=1.
 fn csgo_env_normalization_cap(roughness: f32) -> f32 {
     let lb_cubemap_normalization_max = 32.0;
     let lb_cubemap_normalization_roughness_begin = 0.100000001490116119384765625;
-    // r_directional_lightmaps is enabled by default, so the upper endpoint is zero.
-    let slope = (lb_cubemap_normalization_max - 1.0) / (0.0 - lb_cubemap_normalization_roughness_begin);
+    let slope = (lb_cubemap_normalization_max - 1.0) / (1.0 - lb_cubemap_normalization_roughness_begin);
     let intercept = lb_cubemap_normalization_max - slope;
     return max(roughness * slope + intercept, 1.0);
 }
 
-const VIEWMODEL_STATIC_LAYER: i32 = 4;
+const NEAR_STATIC_LAYER: i32 = 4;
+const BAKED_SHADOW_CASCADES: i32 = 2;
 
 
 const SHADOW_LOCAL_PCF_OFFSETS: array<vec2<f32>, 4> = array<vec2<f32>, 4>(
@@ -173,18 +163,58 @@ fn shadow_coverage_fade(uvz: vec3<f32>) -> f32 {
 
 // Lightmappedgeneric and environment SID 0/D4: one hardware compare at the
 // unshifted world position. Forward-Z LessEqual reverses Valve's reverse-Z bias.
-fn shadow_compare_sun(uvz: vec3<f32>, layer: i32, viewmodel: bool) -> f32 {
+fn shadow_compare_sun(uvz: vec3<f32>, layer: i32) -> f32 {
     let sample_uv = uvz.xy * shadow_u.sun_cascade_params[layer].z;
     let ref_depth = saturate(uvz.z - shadow_u.sun_dir_bias.w);
     let dynamic_lit = textureSampleCompareLevel(shadow_sun_depth, shadow_cmp_sampler, sample_uv, layer, ref_depth);
     let static_lit = textureSampleCompareLevel(shadow_sun_static_depth, shadow_cmp_sampler, sample_uv, layer, ref_depth);
-    var lit = min(dynamic_lit, static_lit);
-    if (viewmodel) {
-        lit = min(lit, textureSampleCompareLevel(
-            shadow_sun_static_depth, shadow_cmp_sampler, sample_uv, VIEWMODEL_STATIC_LAYER, ref_depth,
-        ));
+    return min(dynamic_lit, static_lit);
+}
+
+fn sun_split_fade(split: f32, depth: f32) -> f32 {
+    return 1.0 - smoothstep(split - shadow_u.sun_crossfade_counts.x, split, depth);
+}
+
+// Recover thin geometry (leaves, cables) that the baked mask cannot resolve.
+// The baked visibility remains an upper bound, including across cascade fades.
+fn resolve_baked_sun_shadow(baked: f32, world_pos: vec3<f32>, normal: vec3<f32>) -> f32 {
+    let count = min(i32(shadow_u.sun_crossfade_counts.y + 0.5), BAKED_SHADOW_CASCADES);
+    let ndotl = dot(normal, shadow_u.sun_dir_bias.xyz);
+    if (baked <= 0.0 || count == 0 || ndotl <= 0.0) {
+        return baked;
     }
-    return lit;
+
+    // One bilinear comparison spans up to one texel on each axis. Allow
+    // the receiving plane's depth change over that footprint to avoid acne.
+    let slope = (abs(dot(normal, shadow_u.sun_right_mode.xyz))
+        + abs(dot(normal, shadow_u.sun_up_local_count.xyz))) / ndotl;
+    let pos = vec4<f32>(world_pos, 1.0);
+    let depth = dot(pos, shadow_u.sun_view_depth);
+    var visibility = 0.0;
+    var remaining = 1.0;
+    for (var c = 0; c < count; c++) {
+        let split = shadow_u.sun_cascade_splits[c];
+        if (depth >= split) {
+            continue;
+        }
+        let uvz = (shadow_u.sun_cascade_matrices[c] * pos).xyz;
+        let weight = shadow_coverage_fade(uvz) * sun_split_fade(split, depth);
+        if (weight > 0.0) {
+            let params = shadow_u.sun_cascade_params[c];
+            // These cached layers use the entire texture. Scale the dynamic
+            // cascade's per-texel bias by its viewport-to-texture ratio.
+            let ref_depth = saturate(uvz.z - shadow_u.sun_dir_bias.w - slope * params.y * params.z);
+            let resolved = textureSampleCompareLevel(
+                shadow_sun_static_depth, shadow_cmp_sampler, uvz.xy, NEAR_STATIC_LAYER + c, ref_depth,
+            );
+            visibility += remaining * weight * min(baked, resolved);
+            remaining *= 1.0 - weight;
+        }
+        if (remaining <= 1e-3) {
+            break;
+        }
+    }
+    return visibility + remaining * baked;
 }
 
 // Smoke has a separate receiver contract in smoke_ray.wgsl.
@@ -203,7 +233,6 @@ fn sample_sun_shadow_csm(world_pos: vec3<f32>, world_normal: vec3<f32>, frag_coo
 
 
     let cascade_count = i32(shadow_u.sun_crossfade_counts.y + 0.5);
-    let crossfade = shadow_u.sun_crossfade_counts.x;
     let view_depth = dot(vec4<f32>(world_pos, 1.0), shadow_u.sun_view_depth);
 
     var visibility: f32 = 0.0;
@@ -217,10 +246,10 @@ fn sample_sun_shadow_csm(world_pos: vec3<f32>, world_normal: vec3<f32>, frag_coo
         let uvz = (shadow_u.sun_cascade_matrices[c] * vec4<f32>(world_pos, 1.0)).xyz;
         var weight = shadow_coverage_fade(uvz);
         if (!is_last) {
-            weight = weight * (1.0 - smoothstep(split - crossfade, split, view_depth));
+            weight *= sun_split_fade(split, view_depth);
         }
         if (weight > 0.0) {
-            let cascade_vis = shadow_compare_sun(uvz, c, false);
+            let cascade_vis = shadow_compare_sun(uvz, c);
             visibility = visibility + remaining * weight * cascade_vis;
             remaining = remaining * (1.0 - weight);
         }
@@ -231,13 +260,11 @@ fn sample_sun_shadow_csm(world_pos: vec3<f32>, world_normal: vec3<f32>, frag_coo
     return visibility + remaining;
 }
 
-/// Samples the near world cascade at the viewmodel's world-space position.
-/// Uses the geometric world normal.
-fn sample_viewmodel_world_sun_shadow(
-    world_pos: vec3<f32>,
-    world_normal: vec3<f32>,
-    frag_coord_xy: vec2<f32>,
-) -> f32 {
+// The world dynamic cascade contains the POV player's third-person rig and
+// weapon. Projecting those onto the separately posed hands casts a second
+// silhouette. Use the near static geometry from either a regular or a
+// lightmapped map. The eye-space palette has its own depth tile.
+fn sample_viewmodel_world_sun_shadow(world_pos: vec3<f32>) -> f32 {
     let mode = u32(shadow_u.sun_right_mode.w + 0.5);
     if (mode == 0u) {
         return 1.0;
@@ -248,8 +275,33 @@ fn sample_viewmodel_world_sun_shadow(
     if (coverage <= 0.0) {
         return 1.0;
     }
-    let visibility = shadow_compare_sun(uvz, 0, true);
-    return mix(1.0, visibility, coverage);
+    let ref_depth = saturate(uvz.z - shadow_u.sun_dir_bias.w);
+    let world = textureSampleCompareLevel(
+        shadow_sun_static_depth, shadow_cmp_sampler, uvz.xy, 0, ref_depth,
+    );
+    let near = textureSampleCompareLevel(
+        shadow_sun_static_depth, shadow_cmp_sampler, uvz.xy, NEAR_STATIC_LAYER, ref_depth,
+    );
+    return mix(1.0, min(world, near), coverage);
+}
+
+fn sample_viewmodel_self_shadow(eye_pos: vec3<f32>) -> f32 {
+    let tile = shadow_u.viewmodel_sun_tile;
+    if (tile.y == 0.0) {
+        return 1.0;
+    }
+    let uvz = (shadow_u.viewmodel_sun_matrix * vec4<f32>(eye_pos, 1.0)).xyz;
+    let coverage = shadow_coverage_fade(uvz);
+    if (coverage <= 0.0) {
+        return 1.0;
+    }
+    // The skinned rasterizer applies slope bias. Keep only a small contact
+    // bias in the first-person frustum's own texel units on the receiver.
+    let depth = saturate(uvz.z - SUN_CONSTANT_BIAS_TEXELS * tile.z);
+    let lit = textureSampleCompareLevel(
+        shadow_sun_depth, shadow_cmp_sampler, uvz.xy * tile.y + tile.xx, i32(tile.w), depth,
+    );
+    return mix(1.0, lit, coverage);
 }
 
 // Local (spot/omni) shadow bias. The reference `playerLocalShadows.ts` applies `depthBias = 0.0015`
@@ -441,11 +493,15 @@ fn sample_dynamic_point_light(i: u32, world_pos: vec3<f32>, world_normal: vec3<f
     let ndotl = max(0.0, dot(world_normal, to_light) * inverseSqrt(max(d2, 0.01)));
     let ci = shadow_u.point_color_intensity[i];
     let radial = max(0.0, 1.0 - d2 / max(r2, 1e-6));
-    // Standard VPCF light intensity is referenced to one metre. Keep the
-    // same one-Source-unit near clamp as the static local light pass.
-    let distance_sq_m = max(d2, 1.0) * (0.0254 * 0.0254);
-    let denominator = select(1.0 + d2 * 0.002, distance_sq_m, shadow_u.point_inverse_square[i] != 0u);
-    let radiance = ci.rgb * (ci.w * radial * radial / denominator);
+    var radiance = ci.rgb * (ci.w * radial * radial / (1.0 + d2 * 0.002));
+    if (shadow_u.point_inverse_square[i] != 0u) {
+        // Muzzle lights share the static omni's one-unit near clamp and
+        // ten-percent edge falloff. The meter-space gain is calibrated against
+        // the change in diffuse wall irradiance from a close-range MP7 burst.
+        let distance_sq_m = max(d2, 1.0) * (0.0254 * 0.0254);
+        let edge = smoothstep(0.0, 1.0, (1.0 - sqrt(d2 / r2)) * 10.0);
+        radiance = ci.rgb * (ci.w * 3.5 * edge / distance_sq_m);
+    }
     let direction = to_light * inverseSqrt(max(d2, 1e-8));
     return DynamicPointLightSample(direction, ndotl, radiance);
 }
@@ -502,88 +558,4 @@ fn evaluate_dynamic_point_lights_pbr(
         }
     }
     return light;
-}
-
-/// Authoritative sun visibility through active volumetric smoke clouds, returning `[0.05, 1.0]`.
-///
-/// Uses the exact 1:1 `968dc392:smokeSunShadows.ts` 48×48×2ch voxel-projected atlas when voxel
-/// smoke casters are active (preserving HE blast cavities and bullet tunnels), and falls back
-/// cleanly to 16-sphere analytic chord occlusion when only sphere casters are provided.
-fn evaluate_smoke_sun_occlusion(world_pos: vec3<f32>) -> f32 {
-    let voxel_count = min(u32(shadow_u.smoke_shadow_u.w + 0.5), 16u);
-    if (voxel_count > 0u) {
-        let source = vec3<f32>(world_pos.x, -world_pos.z, world_pos.y);
-        let projected = vec2<f32>(
-            dot(source, shadow_u.smoke_shadow_u.xyz),
-            dot(source, shadow_u.smoke_shadow_v.xyz),
-        );
-        let depth = dot(source, shadow_u.smoke_shadow_sun.xyz);
-        var coverage: f32 = 0.0;
-        for (var i: u32 = 0u; i < voxel_count; i = i + 1u) {
-            let rect = shadow_u.smoke_shadow_rects[i];
-            let uv = (projected - rect.xy) * rect.zw;
-            if (uv.x <= 0.0 || uv.y <= 0.0 || uv.x >= 1.0 || uv.y >= 1.0) {
-                continue;
-            }
-            let interval = shadow_u.smoke_shadow_depths[i];
-            let receiver = (depth - interval.x) * interval.y;
-            if (receiver >= 1.0) {
-                continue;
-            }
-            let layer = i32(interval.w + 0.5);
-            let column = textureSampleLevel(shadow_smoke_atlas, shadow_smoke_sampler, uv, layer, 0.0).rg;
-            // Expected coverage of the depth pass's uniform stochastic discard at full fade weight.
-            if (column.x <= 0.425) {
-                continue;
-            }
-            let blocked = min(1.0, column.x * 20.0 - 8.5);
-            let ahead = clamp(
-                (column.y - receiver * column.x) / max(interval.y * 8.0 * column.x, 1e-6),
-                0.0,
-                1.0,
-            );
-            coverage = coverage + blocked * interval.z * ahead;
-        }
-        return 1.0 - min(0.95, coverage);
-    }
-
-    let count = min(u32(shadow_u.sun_crossfade_counts.w + 0.5), 16u);
-    if (count == 0u) {
-        return 1.0;
-    }
-    let sun_dir = shadow_u.sun_dir_bias.xyz;
-    var coverage: f32 = 0.0;
-    for (var i: u32 = 0u; i < count; i = i + 1u) {
-        let sr = shadow_u.smoke_pos_radius[i];
-        let radius = sr.w;
-        if (radius <= 0.1) {
-            continue;
-        }
-        let oc = sr.xyz - world_pos;
-        let proj = dot(oc, sun_dir);
-        if (proj <= -radius) {
-            continue;
-        }
-        let perp2 = dot(oc, oc) - proj * proj;
-        let r2 = radius * radius;
-        if (perp2 >= r2) {
-            continue;
-        }
-        let half_chord = sqrt(max(r2 - perp2, 0.0));
-        let t_enter = max(0.0, proj - half_chord);
-        let t_exit = max(0.0, proj + half_chord);
-        let chord_frac = clamp((t_exit - t_enter) / (2.0 * radius), 0.0, 1.0);
-        let packed = shadow_u.smoke_opacities[i >> 2u];
-        let lane = i & 3u;
-        var opacity: f32 = packed.w;
-        if (lane == 0u) {
-            opacity = packed.x;
-        } else if (lane == 1u) {
-            opacity = packed.y;
-        } else if (lane == 2u) {
-            opacity = packed.z;
-        }
-        coverage = coverage + smoothstep(0.0, 0.85, chord_frac) * opacity * 0.92;
-    }
-    return 1.0 - min(coverage, 0.95);
 }

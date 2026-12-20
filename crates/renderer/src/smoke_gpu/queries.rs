@@ -1,43 +1,14 @@
-//! Read-only CPU queries over active volumetric smoke clouds (shadow casters, fire bloom, density).
+//! CPU queries over the current smoke fields for density and diagnostics.
 
 use glam::Vec3;
-
-use crate::shadows_gpu::ShadowSmokeVoxelCaster;
 
 use super::{
     VolumetricSmokeSystem,
     procedural::{dist_point_segment, smoothstep},
-    types::{
-        SMOKE_CELL_SIZE, SMOKE_GRID_EDGE, SmokeBloomSlot, SmokeShadowSphere, SmokeVoxelSnapshot,
-    },
+    types::{SMOKE_CELL_SIZE, SMOKE_GRID_EDGE, SMOKE_SPAN, SmokeVoxelSnapshot},
 };
 
 impl VolumetricSmokeSystem {
-    /// Zero-copy borrowed shadow voxel casters backed by the dirty-tracked per-slot run cache.
-    #[must_use]
-    pub fn shadow_voxel_casters(&self) -> Vec<ShadowSmokeVoxelCaster<'_>> {
-        self.active_clouds
-            .iter()
-            .filter_map(|c| {
-                if c.opacity <= 0.01 {
-                    return None;
-                }
-                let cached = self.slot_voxels[c.slot as usize].as_ref()?;
-                if cached.core_runs.is_empty() {
-                    return None;
-                }
-                Some(ShadowSmokeVoxelCaster {
-                    id: c.id,
-                    origin_source: c.origin_source,
-                    opacity: c.opacity,
-                    core_runs: &cached.core_runs,
-                    expanded_runs: &cached.expanded_runs,
-                    revision: cached.runs_revision,
-                })
-            })
-            .collect()
-    }
-
     /// Returns real per-cloud 32³ voxel occupancy snapshots for diagnostics and tests.
     #[must_use]
     pub fn voxel_grid_snapshot(&self) -> Vec<SmokeVoxelSnapshot> {
@@ -64,51 +35,8 @@ impl VolumetricSmokeSystem {
             .collect()
     }
 
-    /// Returns compact active smoke slot descriptors for `GroundFireSystem` smoke-occluded bloom
-    /// transmission (`968dc392:fireBloomSmoke.ts`).
-    #[must_use]
-    pub fn smoke_slots_for_fire_bloom(&self) -> Vec<SmokeBloomSlot> {
-        self.active_clouds
-            .iter()
-            .filter(|c| c.opacity > 0.01)
-            .map(|c| SmokeBloomSlot {
-                origin_world: c.origin_world,
-                slot: c.slot,
-                aabb_min: c.aabb_min,
-                aabb_max: c.aabb_max,
-                opacity: c.opacity,
-                field_mix: c.field_mix,
-            })
-            .collect()
-    }
-
-    /// Returns world-space shadow spheres for active smokes so Wave 3 can feed them into `shadows_gpu`.
-    #[must_use]
-    pub fn active_shadow_spheres(&self) -> Vec<SmokeShadowSphere> {
-        self.active_clouds
-            .iter()
-            .filter(|c| c.opacity > 0.02)
-            .map(|c| {
-                let center_world = (c.aabb_min + c.aabb_max) * 0.5;
-                let half_ext = (c.aabb_max - c.aabb_min) * 0.5;
-                let radius = half_ext
-                    .x
-                    .max(half_ext.y)
-                    .max(half_ext.z)
-                    .max(c.radius * 0.5);
-                let growth = smoothstep(0.0, 1.2, c.age_sec);
-                SmokeShadowSphere {
-                    center_world,
-                    radius,
-                    density: (0.85 * growth * c.opacity).clamp(0.0, 1.0),
-                    opacity: c.opacity,
-                }
-            })
-            .collect()
-    }
-
     /// Evaluates effective smoke density at a world-space point (accounting for HE blast holes and
-    /// bullet tunnels). Used by `GroundFireSystem` to extinguish/dim fire inside smoke and by tests.
+    /// bullet tunnels).
     #[must_use]
     pub fn density_at_world(&self, pos_world: Vec3) -> f32 {
         let mut total = 0.0_f32;
@@ -141,7 +69,14 @@ impl VolumetricSmokeSystem {
             }
             let idx =
                 (sx as usize) + SMOKE_GRID_EDGE * ((sy as usize) + SMOKE_GRID_EDGE * (sz as usize));
-            let base = f32::from(cached.density_grid[idx]) / 255.0 * cloud.opacity;
+            let [inner, outer] = cloud.reveal;
+            let radius = (rel * Vec3::new(1.0, 1.2, 1.0)).length() / SMOKE_SPAN;
+            let reveal = if inner < outer {
+                1.0 - smoothstep(inner, outer, radius)
+            } else {
+                inner
+            };
+            let base = f32::from(cached.density_grid[idx]) / 255.0 * cloud.opacity * reveal;
             total = total.max(base);
         }
         if total <= 0.0 {
@@ -162,7 +97,8 @@ impl VolumetricSmokeSystem {
             if s <= 0.001 {
                 continue;
             }
-            let dist = dist_point_segment(pos_world, tun.start_world, tun.end_world);
+            let (start, tip) = tun.segment_world();
+            let dist = dist_point_segment(pos_world, start, tip);
             let cavity = 1.0 - smoothstep(tun.radius * 0.35, tun.radius * 1.15, dist);
             keep *= 1.0 - cavity * s;
         }

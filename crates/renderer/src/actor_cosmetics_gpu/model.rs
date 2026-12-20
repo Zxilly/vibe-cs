@@ -27,7 +27,7 @@ use super::{
     FLAG_HAS_DISTANCE_CONTRAST, FLAG_HAS_EYEBALLS, FLAG_HAS_NORMAL, FLAG_HAS_RIM_MASK, FLAG_HAS_RM,
     FLAG_HAS_SKIN_SSS, FLAG_HAS_SPHERICAL_ANISO, FLAG_HAS_STICKERS, FLAG_IS_ADDITIVE,
     FLAG_IS_BLEND, FLAG_IS_CUTOUT, FLAG_IS_HAIR, FLAG_IS_STATTRAK, FLAG_IS_UNLIT, FLAG_IS_WEAPON,
-    FLAG_METAL_FROM_ALPHA, FLAG_NORMAL_ROUGHNESS_BLUE, FLAG_PACKED_SURFACE,
+    FLAG_METAL_FROM_ALPHA, FLAG_NORMAL_ROUGHNESS_BLUE, FLAG_PACKED_SURFACE, FLAG_TWO_SIDED,
 };
 /// One draw call within a [`GpuCosmeticModel`].
 #[derive(Debug)]
@@ -65,10 +65,12 @@ pub struct GpuCosmeticModel {
     pub draws: Vec<GpuCosmeticDraw>,
     pub bone_names: Vec<String>,
     pub(crate) ao_capsules: Vec<vibe_cs_source_assets::NativeAoCapsule>,
+    pub(crate) twist_constraints: Vec<vibe_cs_source_assets::NativeTwistConstraint>,
     pub bone_parents: Vec<Option<usize>>,
     pub bone_bind: Vec<NativeBoneTransform>,
     pub inverse_binds: Vec<Mat4>,
     pub attach_inv_bind: Mat4,
+    pub(crate) thrown_palette: Vec<Mat4>,
     pub holster_inv_bind: Mat4,
     pub attachments: HashMap<String, NativeModelAttachment>,
     pub dual_grip: Option<DualGripSplit>,
@@ -113,6 +115,12 @@ impl GpuCosmeticModel {
             .map(|rows| rows3x4_to_mat4(*rows))
             .collect();
         let attach_inv_bind = rows3x4_to_mat4(model.attach_inv_bind);
+        let thrown_palette = model
+            .thrown_bones
+            .iter()
+            .zip(&inverse_binds)
+            .map(|(bone, inverse)| rows3x4_to_mat4(*bone) * *inverse)
+            .collect();
 
         let holster_inv_bind = model
             .attachments
@@ -293,6 +301,9 @@ impl GpuCosmeticModel {
             if mat.unlit {
                 flags |= FLAG_IS_UNLIT;
             }
+            if mat.two_sided {
+                flags |= FLAG_TWO_SIDED;
+            }
             if is_weapon && !mat.normal_roughness_in_blue {
                 flags |= FLAG_IS_WEAPON;
             }
@@ -464,10 +475,12 @@ impl GpuCosmeticModel {
             draws,
             bone_names,
             ao_capsules: model.ao_capsules.clone(),
+            twist_constraints: model.twist_constraints.clone(),
             bone_parents,
             bone_bind,
             inverse_binds,
             attach_inv_bind,
+            thrown_palette,
             holster_inv_bind,
             attachments,
             dual_grip,

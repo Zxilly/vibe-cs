@@ -1,6 +1,6 @@
 //! POV weapon optics, zoom FOV transitions, eye height, recoil kick, and flashbang alpha math.
 
-use glam::{EulerRot, Mat4, Quat, Vec3};
+use glam::{Mat4, Quat, Vec3};
 use vibe_cs_source_assets::NativeIronsightOpacity;
 
 use super::helpers::smoothstep01;
@@ -98,16 +98,13 @@ pub fn pov_ironsight_opacity(opacity: NativeIronsightOpacity, ironsight: f32) ->
     }
 }
 
-/// Resolves CS2 POV eye height in Source units: the networked `m_vecViewOffset.z` when present
-/// (`45.5..=65.0`), otherwise the eased stand (`64.093811`) to duck (`46.044968`) curve.
+/// Use the same `m_vecViewOffset.z` range as the replay eye samples. The eye
+/// can lag behind a rising hull even at full crouch.
 #[must_use]
-pub fn solve_pov_eye_height(duck: f32, duck_view_offset: Option<f32>) -> f32 {
-    if let Some(off) = duck_view_offset
-        && (45.5..=65.0).contains(&off)
-    {
-        return off;
-    }
-    cs2_duck_eye_height(duck)
+pub fn solve_pov_eye_height(duck: f32, eye_offset_z: Option<f32>) -> f32 {
+    eye_offset_z
+        .filter(|z| (1.0..=128.0).contains(z))
+        .unwrap_or_else(|| cs2_duck_eye_height(duck))
 }
 
 /// Resolves POV camera `(yaw, pitch, roll)` in Source degrees (+pitch down): networked aim punch
@@ -128,28 +125,17 @@ pub fn solve_pov_camera_angles(
     (yaw, pitch, view_punch[2])
 }
 
-/// Camera-local viewmodel bob & sway displacement (Source units & degrees).
+/// Camera-local HUD model displacement in Source units, with eye-space rotation.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct ViewmodelBobAndSway {
-    pub x: f32,
-    pub y: f32,
-    pub z: f32,
-    pub pitch_deg: f32,
-    pub yaw_deg: f32,
-    pub roll_deg: f32,
+    pub offset: Vec3,
+    pub rotation: Quat,
 }
 
 impl ViewmodelBobAndSway {
-    /// Converts bob & sway into a camera-local `Mat4` composed after view-punch & profile offset.
     #[must_use]
     pub fn to_matrix(&self) -> Mat4 {
-        let rot = Quat::from_euler(
-            EulerRot::XYZ,
-            self.pitch_deg.to_radians(),
-            self.yaw_deg.to_radians(),
-            self.roll_deg.to_radians(),
-        );
-        Mat4::from_rotation_translation(rot, Vec3::new(self.x, self.y, self.z))
+        Mat4::from_rotation_translation(self.rotation, self.offset)
     }
 }
 
@@ -181,6 +167,8 @@ pub struct PovOverlayState {
     pub flash_max_alpha: f32,
     /// Total flash duration in seconds when known from demo onset.
     pub flash_duration: Option<f32>,
+    /// Time since the preceding distinct observer packet on this capture grid.
+    pub flash_packet_step_sec: Option<f32>,
     /// Tick when the active flashbang detonated (identifies matching afterimage capture).
     pub flash_onset_tick: Option<f64>,
     /// When set, captures the live scene into the flash afterimage texture at the end of this frame.
@@ -189,8 +177,17 @@ pub struct PovOverlayState {
     pub flash_mode: PovFlashMode,
     /// Observer flash scale `[0, 1]` (defaults to `0.6`).
     pub observer_flash_opacity: Option<f32>,
-    /// Low-HP / damage / underwater / inside-smoke first-person screen states.
+    /// Low-HP / damage / underwater first-person screen states.
     pub screen: super::PovScreenState,
+}
+
+impl PovOverlayState {
+    /// A low frame rate can skip packets. Repeated presentations of the
+    /// same packet at high frame rates must all show the same flash phase.
+    pub(crate) fn flash_packet_step(tick: f64, tick_rate: f64, fps: u32) -> f32 {
+        let previous = (tick - tick_rate / f64::from(fps)).floor();
+        ((tick.floor() - previous).max(1.) / tick_rate) as f32
+    }
 }
 
 /// Computes `(flash_alpha, screenshot_afterimage_alpha)` for either Observer or In-Eye flash mode.
@@ -218,11 +215,10 @@ pub fn pov_flash_alphas(state: &PovOverlayState) -> (f32, f32) {
         PovFlashMode::Observer => {
             let obs_opacity = state.observer_flash_opacity.unwrap_or(0.6).clamp(0.0, 1.0);
             let obs = obs_opacity * peak;
-            // GO TV advances both terms in discrete server ticks. The
-            // initial white pulse lasts 1/8 s. Then white fades quadratically
-            // over the final 3 s, independently of the linear afterimage.
+            // The packet crossing the buildup threshold still presents the
+            // peak. White and afterimage begin fading on the following packet.
             let age = (duration - state.flash_remaining).max(0.0);
-            if age < 0.125 {
+            if age - state.flash_packet_step_sec.unwrap_or(1. / 64.) < 0.1 {
                 let pulse = obs * (age / (6.0 / 64.0)).min(1.0);
                 return (pulse, pulse);
             }

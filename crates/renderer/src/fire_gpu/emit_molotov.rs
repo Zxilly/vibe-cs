@@ -11,7 +11,7 @@ use super::{
         GOLDEN_STEP, GroundFireInput, MOLOTOV_GAS_FRAMES, MOLOTOV_ORIGIN_FRAMES,
     },
 };
-use crate::{decals_gpu::WorldCollisionBvh, fx_gpu::sample_sequence_frame};
+use crate::decals_gpu::WorldCollisionBvh;
 
 impl GroundFireSystem {
     /// Exact port of `968dc392:groundFireSprites.ts:molotovOriginGlows` + `molotovGasGlows`.
@@ -67,10 +67,8 @@ impl GroundFireSystem {
                     * smoothstep(0.0, 0.08, t)
                     * (1.0 - smoothstep(0.5, 1.0, t));
                 let rise = fire_movement(elapsed, 0.0, 150.0, origin_damping);
-                let frame = sample_sequence_frame(
-                    &self.seq_pool.molotov_warm[seq_idx],
-                    fire_curve(MOLOTOV_ORIGIN_FRAMES, t),
-                );
+                let frame = self.seq_pool.molotov_warm[seq_idx]
+                    .sample(fire_curve(MOLOTOV_ORIGIN_FRAMES, t));
                 self.particles.push(FireParticle {
                     pos_world: Vec3::new(x, floor_y + birth_radius * 0.1 + rise, z),
                     width: radius,
@@ -131,10 +129,8 @@ impl GroundFireSystem {
                     * lerp(0.784, 0.98, rng.next())
                     * smoothstep(0.0, 0.15, t)
                     * (1.0 - smoothstep(0.5, 1.0, t));
-                let frame = sample_sequence_frame(
-                    &self.seq_pool.incendiary_gas[seq_idx],
-                    fire_curve(MOLOTOV_GAS_FRAMES, t),
-                );
+                let frame =
+                    self.seq_pool.incendiary_gas[seq_idx].sample(fire_curve(MOLOTOV_GAS_FRAMES, t));
                 self.particles.push(FireParticle {
                     pos_world: Vec3::new(x, floor_y + 16.0 + 0.1 * base + rise, z),
                     width: radius,
@@ -204,10 +200,7 @@ impl GroundFireSystem {
             let roll = lerp(-60.0_f32, 90.0, rng.next()).to_radians();
             let birth_y = site_pos.y - 10.0 * rng.next() + radius * lerp(0.01, 0.1, rng.next());
             let rise = fire_movement(elapsed, 0.0, 75.0, main_damping);
-            let frame = sample_sequence_frame(
-                &self.seq_pool.main[seq_idx],
-                fire_curve(FIRE_ANIMATION_CURVE, t),
-            );
+            let frame = self.seq_pool.main[seq_idx].sample(fire_curve(FIRE_ANIMATION_CURVE, t));
             self.particles.push(FireParticle {
                 pos_world: Vec3::new(site_pos.x + jitter_x, birth_y + rise, site_pos.z + jitter_z),
                 width: size * 0.5,
@@ -269,7 +262,7 @@ impl GroundFireSystem {
                 * strength;
             let roll = lerp(-60.0_f32, 90.0, rng.next()).to_radians();
             let rise = fire_movement(elapsed, 0.0, 35.0, center_damping);
-            let frame = sample_sequence_frame(&self.seq_pool.molotov_center[seq_idx], t);
+            let frame = self.seq_pool.molotov_center[seq_idx].sample(t);
             self.particles.push(FireParticle {
                 pos_world: Vec3::new(site_pos.x, y + rise, site_pos.z),
                 width: radius,

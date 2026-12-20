@@ -1,11 +1,11 @@
 // Persistent world decals based on `968dc392:worldDecals.ts`:
 // - HE scorch (`slot 3`): normal alpha (`opacity = 0.65`)
 // - Molotov burn (`slot 4`): 2x modulate (`Dst*Src + Src*Dst`), neutral gray 0.5, 34s burn fade
-// - Concrete/Wood bullets (`slot 0, 1`): multiply (`Dst*Src`), 6-step crater POM, neutral gray 128/255
+// - Concrete/Wood bullets (`slot 0, 1`): multiply (`Dst*Src`), 6-step crater POM
 // - Metal/glass bullets (`slot 2, 6`): alpha-blended crater chips with material-specific rim lighting
 // - Blood splatters (`slot 5`): coverage threshold, age-dependent spread and drying, and probe-lit GGX
 
-const BLOOD_HALF_TEXEL: f32 = 0.5 / 512.0;
+const BLOOD_HALF_TEXEL: f32 = 0.5 / 256.0;
 const BULLET_POM_HALF_TEXEL: f32 = 0.5 / 256.0;
 const BULLET_POM_STEPS: i32 = 6;
 const MODULATE_NEUTRAL_GRAY_SCALE: f32 = 255.0 / 128.0;
@@ -42,7 +42,7 @@ struct DecalVertex {
     // x = slot (0=concrete,1=wood,2=metal,3=he_scorch,4=molo_burn,5=blood,6=glass)
     // y = opacity, z = blood birth_sec, w = blood density or impact/scorch variation
     @location(4) params: vec4<f32>,
-    // Blood: (-tangent_up/w, bitangent_up/h, 0.5 + local_z/10, mirror_sign)
+    // Blood: (-tangent_up/w, bitangent_up/h, 0.5 + local_z/10, mirror_sign * (tile+1))
     // Burn:  (extinguished_sec, fade_sec, 0, 0) where extinguished_sec < 0 means active
     @location(5) proj_aux: vec4<f32>,
     // Baked 6-face actor probe lighting: rgb = linear irradiance, a = sun visibility (< 0 => hemi fallback)
@@ -224,8 +224,10 @@ fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
         let proj = in.proj_aux;
         let local_x = select(base_uv.x, 1.0 - base_uv.x, proj.w < 0.0);
         let local = vec3<f32>(local_x, base_uv.y, proj.z);
+        let tile = u32(abs(proj.w) + 0.5) - 1u;
+        let tile_xy = vec2<f32>(f32(tile % 2u), f32(tile / 2u));
         let color_uv = clamp(base_uv, vec2<f32>(BLOOD_HALF_TEXEL), vec2<f32>(1.0 - BLOOD_HALF_TEXEL));
-        let ink = textureSample(tex_blood_albedo, decal_sampler, color_uv);
+        let ink = textureSample(tex_blood_albedo, decal_sampler, (tile_xy + color_uv) * 0.5);
 
         let facing = dot(n, frame.eye_pos.xyz - in.world_pos) / 10.0;
         if (facing < 0.0) {
@@ -235,8 +237,7 @@ fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
         if (alpha < ALPHA_DISCARD_THRESHOLD) {
             discard;
         }
-        // Use the coverage exponent from `b9f4bf55:worldDecals.ts` with the later coverage curve.
-        let a = pow(alpha, mix(1.0, 0.60, density));
+        let a = pow(alpha, mix(1.0, 0.80, density));
 
         let aging = (age < 10.0) || (opacity < 0.98);
         let weight = clamp(ink.r * alpha, 0.0, 1.0) * (1.0 - length(local - vec3<f32>(0.5)));
@@ -251,7 +252,7 @@ fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
             vec2<f32>(BLOOD_HALF_TEXEL),
             vec2<f32>(1.0 - BLOOD_HALF_TEXEL),
         );
-        let sampled_normal = textureSample(tex_blood_normal, decal_sampler, normal_uv).rgb;
+        let sampled_normal = textureSample(tex_blood_normal, decal_sampler, (tile_xy + normal_uv) * 0.5).rgb;
         let has_blood_normal = frame.sun_color.w > 0.5;
         let authored_normal = select(
             vec3<f32>(128.0 / 255.0, 128.0 / 255.0, 0.15),
@@ -380,7 +381,14 @@ fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
         if (opacity < ALPHA_DISCARD_THRESHOLD) {
             discard;
         }
-        // Concrete and wood csgo_decalmodulate materials author neutral gray at byte 128 in linear space.
+        // The projected concrete chip carries albedo + coverage. Retain
+        // the wall lightmap and darken the cavity toward its centre.
+        if (slot == 0u) {
+            let cavity = mix(0.16, 1., smoothstep(0.05, impact.radius, radius));
+            let shaded = ink.rgb * (cavity * pom_shadow) + rim_light;
+            return vec4f(mix(vec3f(1.), shaded, ink.a * opacity * fog.a), 1.);
+        }
+        // Wood csgo_decalmodulate authors neutral grey at linear byte 128.
         let modulation = ink.rgb * MODULATE_NEUTRAL_GRAY_SCALE;
         let contrast = abs(modulation - vec3<f32>(1.0));
         let chip = clamp(3.0 * max(max(contrast.r, contrast.g), contrast.b), 0.0, 1.0);

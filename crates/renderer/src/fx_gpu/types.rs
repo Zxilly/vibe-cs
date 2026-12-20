@@ -1,12 +1,18 @@
+use std::sync::Arc;
+
 use glam::{Mat4, Quat, Vec3};
+use vibe_cs_source_assets::{
+    MotionScale, MuzzleLayer, NativeCasingEvent, ParticleCurve, TrailBloomLayer,
+};
 
 use crate::decals_gpu::SurfaceMaterialKind;
 
 pub(super) const MAX_SPRITE_QUADS: usize = 4096;
+pub(super) const HE_LENS_MODE: f32 = 8.0;
+pub(super) const HE_LENS_OFFSET: Vec3 = Vec3::new(0., 10., 0.);
 pub(super) const MAX_MESH_INSTANCES: usize = 512;
 pub(super) const CASING_SIM_HZ: f32 = 60.0;
-/// Source `sv_gravity` (800 u/s²) on ejected brass and dropped magazines: both are physics
-/// props in CS2 and fall with the same world gravity as the ragdoll solver.
+/// Source `sv_gravity` for dropped magazines and brass without a VPCF.
 pub(super) const CASING_GRAVITY: f32 = 800.0;
 pub(super) const DEBRIS_SIM_HZ: f32 = 90.0;
 
@@ -64,14 +70,21 @@ pub struct ProjectedMuzzle {
     pub radius_scale: f32,
 }
 
+/// Live ejection socket paired with the particle marker from the same animation.
+#[derive(Debug, Clone, Copy)]
+pub struct EjectionPort {
+    pub event: NativeCasingEvent,
+    pub transform: Mat4,
+}
+
 /// Weapon firing event anchored to world-space MDAT muzzle transform.
 #[derive(Debug, Clone)]
 pub struct FireEvent {
     /// Time elapsed on the demo clock, including fractional ticks on seek.
     pub age_sec: f32,
-    /// Smoke, sparks and casings are emitted once. Flash follows the barrel.
+    /// Emit detached particles and casings once. Attached flashes track the live barrel.
     pub newly_emitted: bool,
-    pub weapon: String,
+    pub weapon_item_def: Option<u32>,
     pub muzzle_pos_world: Vec3,
     /// Projected sprite coordinates only for the current first-person shooter.
     pub pov: Option<ProjectedMuzzle>,
@@ -79,12 +92,8 @@ pub struct FireEvent {
     pub muzzle_right: Vec3,
     pub muzzle_up: Vec3,
     pub suppressed: bool,
-    pub is_sniper: bool,
-    pub is_pistol: bool,
-    pub is_bolt_action: bool,
     pub seed: u32,
-    /// World transform of the held weapon's `weapon_eject` / `shell_eject` attachment.
-    pub eject_attachment_world: Option<Mat4>,
+    pub eject: Option<EjectionPort>,
 }
 
 /// Active flying bullet tracer evaluated deterministically per frame.
@@ -92,7 +101,15 @@ pub struct FireEvent {
 pub struct TracerInput {
     pub start_world: Vec3,
     pub end_world: Vec3,
+    /// Distance from the recorded shot origin to a hit pawn. The backstop
+    /// and animated muzzle control projection, not the time of contact.
+    pub body_distance: Option<f32>,
+    /// CP3.x in the weapon graph selects the first-person length and radius.
+    pub pov: bool,
     pub age_sec: f32,
+    /// Duration of one recorded simulation tick. A body contact inside this
+    /// step is coalesced with the opening tracer exposure by RenderTrails.
+    pub simulation_step_sec: f32,
     pub weapon_item_def: Option<u32>,
     pub suppressed: bool,
     pub shot_index: Option<u32>,
@@ -113,33 +130,31 @@ pub struct ImpactEvent {
 pub struct ScreenHit {
     pub age_sec: f32,
     pub damage: f32,
-    pub rear: bool,
+    pub(crate) style: crate::scene::ScreenHitStyle,
     pub seed: u32,
 }
 
-/// Player hurt event (blood spray, headshot mist, metallic helmet dink).
+/// Player hurt event (blood spray or metallic helmet dink).
 #[derive(Debug, Clone, Copy)]
 pub struct HurtEvent {
     pub victim_pos_world: Vec3,
     pub shot_dir_world: Vec3,
+    /// Distance between the impact and the recorded shot origin (CP0 to CP1).
+    pub shot_distance: Option<f32>,
+    /// Local light sampled once at the impact for the RandomColor tint.
+    pub probe_tint: Vec3,
+    /// Absolute age of this hit on the current replay presentation.
+    pub age_sec: f32,
     pub damage: f32,
-    pub headshot: bool,
     pub helmet_dink: bool,
-    pub seed: u32,
-}
-
-/// Player kill event (heavier arterial burst / headshot mist).
-#[derive(Debug, Clone, Copy)]
-pub struct KillEvent {
-    pub victim_pos_world: Vec3,
-    pub shot_dir_world: Vec3,
-    pub headshot: bool,
     pub seed: u32,
 }
 
 /// Grenade detonation event (HE, flashbang, decoy pop, etc.).
 #[derive(Debug, Clone, Copy)]
 pub struct GrenadeDetonateEvent {
+    /// Elapsed time from the detonation tick to this presentation.
+    pub age_sec: f32,
     pub kind: GrenadeKind,
     pub position_world: Vec3,
     pub team_ct: bool,
@@ -181,7 +196,7 @@ pub struct BombEvent {
     pub seed: u32,
 }
 
-/// Active flying grenade tracked across frames for spinning 3D mesh & ribbon trail.
+/// Active flying grenade tracked for flight effects.
 #[derive(Debug, Clone, Copy)]
 pub struct FlyingGrenadeState {
     pub id: u64,
@@ -208,12 +223,12 @@ pub struct CombatFrameInput {
     pub round_index: u32,
     pub tick: f64,
     pub tick_rate: f64,
-    pub light_delay_sec: f32,
+    /// Output interval for capture, or zero for an instantaneous replay preview.
+    pub capture_frame_sec: f32,
     pub fire_events: Vec<FireEvent>,
     pub impact_events: Vec<ImpactEvent>,
     pub hurt_events: Vec<HurtEvent>,
     pub screen_hits: Vec<ScreenHit>,
-    pub kill_events: Vec<KillEvent>,
     pub grenade_detonates: Vec<GrenadeDetonateEvent>,
     pub mag_drops: Vec<MagDropEvent>,
     pub breakables: Vec<BreakableEvent>,
@@ -255,7 +270,7 @@ pub(super) enum SheetId {
     ImpactSpark = 3,
     ImpactDust = 4,
     BloodSpray = 5,
-    Headshot = 6,
+    TracerRope = 6,
     HeFlare = 7,
     HeLens = 8,
     HeSmoke = 9,
@@ -266,9 +281,57 @@ pub(super) enum SheetId {
     Tracer = 14,
     MuzzleAlternate = 15,
     ScreenBlood = 16,
+    MuzzleBeam = 17,
+    BloodTop = 18,
+    BloodCore = 19,
+    ScreenGlow = 20,
+    BloodTrailLow = 21,
+    BloodTrailMed = 22,
+    BloodTrailHigh = 23,
+    TracerTrail = 24,
+    TracerAug = 25,
+    TracerMachineGun = 26,
+    TracerMachineBloom = 27,
 }
 
-pub(super) const SHEET_COUNT: usize = 17;
+pub(super) const SHEET_COUNT: usize = 28;
+
+/// Particle attribute 10 is either ramped in seconds or replaced from normalized age.
+#[derive(Debug, Clone)]
+pub(super) enum TrailTime {
+    Ramp(f32),
+    Curve {
+        knots: Arc<ParticleCurve>,
+        scale: f32,
+    },
+}
+
+/// C_OP_RenderTrails continues to grow after a flash leaves the muzzle.
+#[derive(Debug, Clone)]
+pub(super) struct MuzzleTrail {
+    pub(super) bloom_layers: Option<Arc<[TrailBloomLayer]>>,
+    pub(super) tail_color: [f32; 3],
+    pub(super) radius_taper: f32,
+    pub(super) time: TrailTime,
+    pub(super) time_limits: [f32; 2],
+    pub(super) length_fade_in: f32,
+    pub(super) max_size: Option<f32>,
+}
+
+/// Locked sprites are reconstructed at the weapon each frame. Free
+/// particles advance on their simulation clock between shutter openings.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub(super) enum FlashExposure {
+    #[default]
+    Instant,
+    Locked {
+        step: f32,
+        hold: f32,
+    },
+    Detached {
+        hold: f32,
+    },
+}
 
 #[derive(Debug, Clone)]
 pub(super) struct ActiveParticle {
@@ -280,6 +343,8 @@ pub(super) struct ActiveParticle {
     pub(super) life: f32,
     pub(super) size_start: f32,
     pub(super) size_end: f32,
+    /// Unit-space bias of C_OP_InterpolateRadius. 0.5 is linear.
+    pub(super) growth_bias: f32,
     pub(super) roll: f32,
     pub(super) spin: f32,
     pub(super) color: [f32; 4],
@@ -289,13 +354,29 @@ pub(super) struct ActiveParticle {
     pub(super) lit_factor: f32,
     pub(super) soft_depth: f32,
     pub(super) bloom_ratio: f32,
+    pub(super) bloom_lighten: bool,
+    /// VPCF renderer is marked `m_bOnlyRenderInEffectsBloomPass`.
+    pub(super) bloom_only: bool,
+    pub(super) muzzle_layer: Option<MuzzleLayer>,
+    pub(super) motion_scale: Option<MotionScale>,
+    /// Source alpha remapped to zero by the blood spray renderer.
+    pub(super) source_alpha_zero: f32,
     pub(super) fade_out_sec: Option<f32>,
-    pub(super) manual_frame: Option<f32>,
+    pub(super) fade_size: Option<[f32; 2]>,
+    pub(super) exposure: FlashExposure,
+    /// Initial normalized frame and C_OP_RampScalarLinearSimple rate per second.
+    pub(super) manual_frame: Option<[f32; 2]>,
+    /// Unit-space bias of the normalized-age frame lookup.
+    pub(super) frame_bias: f32,
     pub(super) ground_aligned: bool,
     /// Seed selecting one CS2 sprite-sheet sequence so multi-sequence atlases don't strobe.
     pub(super) seq_seed: u32,
     /// If > 0, renders as a velocity-stretched tapered spark streak of length `vel * velocity_streak`.
     pub(super) velocity_streak: f32,
+    /// C_OP_RenderTrails can use the initial impact plus a falling offset
+    /// (attribute 17) instead of extrapolating from the current velocity.
+    pub(super) ribbon_tail: Option<Vec3>,
+    pub(super) muzzle_trail: Option<MuzzleTrail>,
     /// Optional world-space barrel direction for elongated `muzzleTongue` flash orientation.
     pub(super) barrel_axis: Option<Vec3>,
     /// True for POV viewmodel muzzle flash particles drawn after smoke, behind the weapon.
@@ -313,6 +394,7 @@ impl Default for ActiveParticle {
             life: 0.1,
             size_start: 1.0,
             size_end: 1.0,
+            growth_bias: 0.5,
             roll: 0.0,
             spin: 0.0,
             color: [1.0; 4],
@@ -322,23 +404,45 @@ impl Default for ActiveParticle {
             lit_factor: 0.0,
             soft_depth: 0.0,
             bloom_ratio: 0.0,
+            bloom_lighten: false,
+            bloom_only: false,
+            muzzle_layer: None,
+            motion_scale: None,
+            source_alpha_zero: 0.0,
             fade_out_sec: None,
+            fade_size: None,
+            exposure: FlashExposure::Instant,
             manual_frame: None,
+            frame_bias: 0.5,
             ground_aligned: false,
             seq_seed: 0,
             velocity_streak: 0.0,
+            ribbon_tail: None,
+            muzzle_trail: None,
             barrel_axis: None,
             pov_overlay: false,
         }
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct CasingPose {
+    pub model: usize,
+    pub yaw: f32,
+}
+
 /// 60Hz rigid-body shell casing or dropped magazine.
 #[derive(Debug, Clone)]
 pub struct RigidBodyProp {
+    /// Presented pose, including motion since the last physics boundary.
     pub pos: Vec3,
     pub vel: Vec3,
+    pub gravity: f32,
+    pub drag: f32,
+    /// Simulated orientation. For brass, +Y tracks the particle normal.
     pub rot: Quat,
+    /// Last fixed pose while pos/rot are interpolated for presentation.
+    pub(super) fixed_pose: Option<(Vec3, Quat)>,
     pub ang_vel: Vec3,
     pub radius: f32,
     pub scale: Vec3,
@@ -349,7 +453,8 @@ pub struct RigidBodyProp {
     pub color: [f32; 4],
     pub metalness: f32,
     pub roughness: f32,
-    pub is_mag: bool,
+    /// Model and local yaw in radians for brass. Magazines use the body pose directly.
+    pub casing: Option<CasingPose>,
 }
 
 /// 90Hz breakable prop debris shard.
@@ -375,6 +480,9 @@ pub(super) struct StaticMeshGpu {
     pub(super) vb: wgpu::Buffer,
     pub(super) ib: wgpu::Buffer,
     pub(super) index_count: u32,
+    pub(super) material: Option<(wgpu::BindGroup, f32)>,
+    pub(super) radius: f32,
+    pub(super) instances: Vec<super::pipeline::FxMeshInstance>,
 }
 
 pub(super) struct DrawBatch {
@@ -383,13 +491,11 @@ pub(super) struct DrawBatch {
     pub(super) pov_overlay: bool,
     pub(super) index_start: u32,
     pub(super) index_count: u32,
-    /// Only the muzzle prefix of a sheet batch belongs in the isolated bloom target.
-    pub(super) muzzle_indices: u32,
 }
 
 /// Per-player held-weapon attachment transforms resolved from the weapon model each frame.
 #[derive(Debug, Clone, Copy)]
 pub struct WeaponAttachmentTransforms {
     pub muzzle: Mat4,
-    pub eject: Option<Mat4>,
+    pub eject: Option<EjectionPort>,
 }

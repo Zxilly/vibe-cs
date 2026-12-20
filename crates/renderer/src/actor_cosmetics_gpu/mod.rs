@@ -72,6 +72,8 @@ pub const FLAG_HAS_SELF_ILLUM: u32 = 1 << 21;
 pub const FLAG_HAS_DETAIL: u32 = 1 << 22;
 /// `csgo_character` `g_tMetalness.a` rim mask bound in `tex_ao` (`@binding(3)`).
 pub const FLAG_HAS_RIM_MASK: u32 = 1 << 23;
+/// Two-sided draws keep CCW winding even in the mirrored viewmodel.
+pub const FLAG_TWO_SIDED: u32 = 1 << 24;
 
 pub(super) const MAX_STICKER_FINISHES: usize = 8;
 
@@ -151,11 +153,11 @@ impl ActorVertexFull {
 pub struct ActorPbrFrameUniforms {
     pub view_proj: [[f32; 4]; 4],
     pub viewmodel_to_world: [[f32; 4]; 4],
-    /// `[eye_x, eye_y, eye_z, is_viewmodel (0 or 1)]`.
+    /// Eye XYZ with 0 for world, +1 for right-hand and −1 for left-hand viewmodels.
     pub eye_pos: [f32; 4],
     /// `[sun_x, sun_y, sun_z, min_roughness]`.
     pub sun_dir: [f32; 4],
-    /// `[sun_r, sun_g, sun_b, unused]`.
+    /// `[sun_r, sun_g, sun_b, first_person_legs_distortion]`.
     pub sun_color: [f32; 4],
     /// `[sky_r, sky_g, sky_b, has_sky_cube (0 or 1)]`.
     pub sky_color: [f32; 4],
@@ -164,7 +166,7 @@ pub struct ActorPbrFrameUniforms {
     pub mip_bias: f32,
     /// `[intensity_r, intensity_g, intensity_b, backdrop_yaw_rad]`.
     pub backdrop_intensity: [f32; 4],
-    /// `[anchor_x, anchor_y, anchor_z, ironsight (0..1)]`.
+    /// XYZ: anchor. W: ironsight for viewmodels or first-person leg fade for world draws.
     pub viewmodel_anchor: [f32; 4],
     /// Cutaway clip plane `[nx, ny, nz, d]`.
     pub clip_plane: [f32; 4],

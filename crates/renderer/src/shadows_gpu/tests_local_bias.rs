@@ -154,5 +154,5 @@ fn sun_receiver_uses_the_forward_depth_comparison_bias() {
     assert_eq!(u.sun_dir_bias[3].to_bits(), 0x3780_029a);
     assert!(SHADOW_SAMPLE_WGSL.contains("saturate(uvz.z - shadow_u.sun_dir_bias.w)"));
     assert!(SHADOW_SAMPLE_WGSL.contains("sun_cascade_matrices[c] * vec4<f32>(world_pos, 1.0)"));
-    assert!(SHADOW_SAMPLE_WGSL.contains("var lit = min(dynamic_lit, static_lit);"));
+    assert!(SHADOW_SAMPLE_WGSL.contains("return min(dynamic_lit, static_lit);"));
 }

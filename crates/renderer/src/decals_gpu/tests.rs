@@ -45,6 +45,21 @@ fn sample_room_bvh() -> WorldCollisionBvh {
 }
 
 #[test]
+fn a_rising_shot_can_clear_the_wall_while_its_spray_lands_on_it() {
+    let bvh = sample_room_bvh();
+    let start = Vec3::new(0., 90., 24.);
+    let dir = Vec3::new(0., 0.75, -1.).normalize();
+    assert!(bvh.raycast(start, dir, 168.).is_none());
+    let hit = super::emit_blood::falling_spray_hit(&bvh, start, dir).unwrap();
+    assert_eq!(hit.material, SurfaceMaterialKind::Metal);
+    let time = 124. / (300. * -dir.z);
+    let y = 90. + 300. * dir.y * time - 225. * time * time;
+    assert!((hit.point.y - y).abs() < 0.4);
+    assert!((hit.point.z + 100.).abs() < 1e-4);
+    assert!(super::emit_blood::falling_spray_hit(&bvh, start, Vec3::Y).is_none());
+}
+
+#[test]
 fn bvh_raycast_and_decal_ring_buffers_project_and_render_on_vulkan() {
     let gpu = GpuContext::new(None).expect("headless Vulkan GPU context");
     let bvh = sample_room_bvh();
@@ -72,7 +87,7 @@ fn bvh_raycast_and_decal_ring_buffers_project_and_render_on_vulkan() {
         .expect("projected bullet hole");
     assert!(bullet.normal.z > 0.99);
 
-    // Project lethal headshot blood splatter onto wall + floor.
+    // Project a lethal headshot onto the wall.
     let blood_count = decals.add_blood_splatter(
         &bvh,
         Vec3::new(0.0, 56.0, -70.0),
@@ -82,17 +97,14 @@ fn bvh_raycast_and_decal_ring_buffers_project_and_render_on_vulkan() {
         true,
         11,
     );
-    assert!(
-        blood_count >= 2,
-        "expected wall + floor blood decals, got {blood_count}"
-    );
-    for density in [0.55, 1.0] {
+    assert_eq!(blood_count, 2);
+    for (density, tile) in [(0.55, 3.), (1., 4.)] {
         assert!(
             decals
                 .blood_ring
                 .iter()
                 .flat_map(|entry| &entry.vertices)
-                .any(|v| v.params[3] == density)
+                .any(|v| v.params[3] == density && v.proj_aux[3].abs() == tile)
         );
     }
 
@@ -225,6 +237,46 @@ fn bvh_raycast_and_decal_ring_buffers_project_and_render_on_vulkan() {
     // Round reset clears all categories cleanly.
     decals.reset_round();
     assert_eq!(decals.counts(), (0, 0, 0));
+}
+
+#[test]
+fn blood_wraps_a_bevel_only_inside_its_projector_depth() {
+    let bevel = CollisionTriangle::new(
+        Vec3::new(-10., -10., 10.),
+        Vec3::new(10., -10., -10.),
+        Vec3::new(0., 10., 0.),
+        false,
+        SurfaceMaterialKind::Concrete,
+    );
+    let bvh = WorldCollisionBvh::from_triangles(vec![bevel]);
+    let clip = |slot| {
+        clip_decal_to_bvh(
+            &bvh,
+            Vec3::ZERO,
+            Vec3::Z,
+            Vec3::X,
+            16.,
+            16.,
+            false,
+            [slot, 1., 0., 0.55],
+            [0., 0., 0.5, 3.],
+            None,
+        )
+        .0
+    };
+    assert!(clip(0.).is_empty());
+    let vertices = clip(5.);
+    assert!(!vertices.is_empty());
+    let (mut near, mut far) = (f32::MAX, f32::MIN);
+    for v in vertices {
+        assert_eq!(v.normal, bevel.normal.to_array());
+        let p = Vec3::from_array(v.pos) - Vec3::Z * DECAL_NORMAL_OFFSET;
+        assert!((v.uv[0] - (0.5 + p.x / 32.)).abs() < 1e-5);
+        assert!((v.proj_aux[2] - (0.5 + p.z / 10.)).abs() < 1e-5);
+        near = near.min(p.z);
+        far = far.max(p.z);
+    }
+    assert!((near + 7.).abs() < 1e-5 && (far - 3.).abs() < 1e-5);
 }
 
 #[test]
@@ -392,7 +444,8 @@ fn blood_coverage_threshold_aging_and_decal_sizing_match_baseline() {
             1,
         )
         .expect("concrete bullet");
-    assert!(concrete_hit.half_width >= 1.75 && concrete_hit.half_width <= 2.65);
+    assert!((2.65..=3.15).contains(&concrete_hit.half_width));
+    assert_eq!(concrete_hit.half_width, concrete_hit.half_height);
 
     // Per-cell Molotov burns deduplicate within the same 15u grid cell.
     let b1 = decals.add_molotov_burn_cell(&bvh, Vec3::new(3.0, 4.0, 2.0), 5.0, Some(12.0), 1);

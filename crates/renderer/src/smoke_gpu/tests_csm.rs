@@ -68,13 +68,16 @@ fn smoke_ray_ports_official_csm_sun_shadow_term() {
     // vfx:32387-32390: sun_vis = sun * lpv.w * csm at the HE and noise displaced position `_13734`.
     assert!(SMOKE_RAY.contains("let sun_lpv = sun * lpv.w; // _22438"));
     assert!(SMOKE_RAY.contains("csm_vis = smoke_csm_visibility(displaced, c.aabb_max.w);"));
-    assert!(SMOKE_RAY.contains("sun_vis = sun_lpv * csm_vis; // _12506"));
+    assert!(SMOKE_RAY.contains("sun_vis = sun_lpv * mix(0.25, 1.0, csm_vis);"));
 }
 
 #[test]
 fn smoke_gpu_samples_blue_noise_with_replay_time() {
-    assert!(SMOKE_RAY.contains("@binding(4) var blue_noise: texture_2d<f32>"));
-    assert!(SMOKE_RAY.contains("textureLoad(blue_noise,"));
+    assert!(
+        include_str!("../shaders/smoke_field.wgsl")
+            .contains("@binding(4) var blue_noise: texture_2d<f32>")
+    );
+    assert!(SMOKE_RAY.contains("textureLoad(blue_noise, vec2<i32>(noise_pixel), 0).x;"));
     assert!(SMOKE_RAY.contains("let clock = scene.clouds[0].state.w;"));
     assert!(SMOKE_RAY.contains("fract(blue + clock * 0.61803399)"));
     assert!(!SMOKE_RAY.contains("frame.counts.w"));
@@ -125,8 +128,8 @@ fn smoke_ray_ports_new_visuals_lpv_saturation_ao_and_rim_terms() {
     assert!(SMOKE_RAY.contains(
         "let ao = smoothstep(0.0, 0.2, material + 0.3) * (saturate((16.0 - ao_dist) / 16.0) * d * 6.0 * 0.06);"
     ));
-    assert!(SMOKE_RAY.contains("ao_sum += ao * 1.5;"));
-    assert!(SMOKE_RAY.contains("sun_sum += sun_vis * 1.5;"));
+    assert!(SMOKE_RAY.contains("ao_sum += ao * weight;"));
+    assert!(SMOKE_RAY.contains("sun_sum += sun_vis * weight;"));
     assert!(SMOKE_RAY.contains("let ao_k = saturate(ao_sum - acc.w * 0.2);"));
     assert!(
         SMOKE_RAY

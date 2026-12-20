@@ -6,7 +6,9 @@ use rapier3d::prelude::{Pose, Rotation, SharedShape, Vector};
 use super::{RAGDOLL_HZ, RAGDOLL_NODE_COUNT, RAGDOLL_SECONDS};
 
 pub(super) const IMPACT_STEPS: usize = 18;
-pub(super) const FRAME_STEPS: usize = 120 + IMPACT_STEPS / 2;
+const INTERVAL_STEPS: usize = (RAGDOLL_HZ * RAGDOLL_SECONDS) as usize;
+pub(super) const FRAME_STEPS: usize = INTERVAL_STEPS + IMPACT_STEPS / 2;
+pub(super) const MAX_FRAME_STEPS: usize = FRAME_STEPS + INTERVAL_STEPS;
 
 pub(super) fn step_time(step: usize) -> f32 {
     (step as f32 - step.min(IMPACT_STEPS) as f32 * 0.5) / RAGDOLL_HZ
@@ -54,7 +56,7 @@ pub struct RagdollTrajectory {
 
 impl RagdollTrajectory {
     fn frame_pair(&self, seconds: f32) -> (&[RagdollBodyPose], &[RagdollBodyPose], f32) {
-        let time = seconds.clamp(0.0, RAGDOLL_SECONDS) * RAGDOLL_HZ;
+        let time = seconds.max(0.0) * RAGDOLL_HZ;
         let index = time + time.min(IMPACT_STEPS as f32 * 0.5);
         let start = (index as usize).min(self.frames.len() - 1);
         let end = (start + 1).min(self.frames.len() - 1);

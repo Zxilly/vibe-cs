@@ -1,6 +1,6 @@
 //! Stage 3a: timeline sync, combat timer updates, and Animgraph2 per-player pose driver.
 
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
 use glam::Vec3;
 
@@ -8,13 +8,13 @@ use crate::{
     actor_cosmetics_gpu::{CharmFireSample, CharmMotionSample},
     animation_rig::{
         FOOT_IK_PROBE_RANGE, FlinchDirection, FlinchZone, PlayerAnimInput, WeaponActionKind,
-        is_grenade_weapon, plant_feet_on_ground, third_person_fire_action,
+        airborne_root_offset, is_grenade_weapon, plant_feet_on_ground, third_person_fire_action,
     },
     camera::{CameraMode, source_to_world},
     fx_gpu::MagDropEvent,
-    ragdoll::death_grip_release_tick,
+    replay_store::RemoteTime,
     scene::{RenderCombatEvent, SceneFrameSnapshot, active_pov_player, weapon_name_to_item_def},
-    shadows_gpu::ShadowCasterBounds,
+    viewmodel_gpu::{cs2_duck_eye_height, solve_pov_eye_height},
 };
 
 use super::{
@@ -25,15 +25,6 @@ use super::{
     types::{BvhRagdollSurface, QueuedCosmetic, hash_u32},
 };
 
-pub(super) struct ActorStageOutput {
-    pub(super) queued_draws: Vec<QueuedCosmetic>,
-    /// Dedicated first-person legs draw queue for the live local POV player (`csgo_legs_prepass:8ec206f3`).
-    pub(super) local_pov_legs: Vec<QueuedCosmetic>,
-    pub(super) dynamic_casters: Vec<ShadowCasterBounds>,
-    pub(super) player_muzzle_transforms: HashMap<String, crate::fx_gpu::WeaponAttachmentTransforms>,
-    pub(super) emitted_mag_drops: Vec<MagDropEvent>,
-}
-
 impl NativeSceneEngine {
     /// Runs Stage 3: timeline sync, Animgraph2 evaluation, ragdolls, cosmetics, weapons, and bone upload.
     pub(super) fn prepare_actors_stage(
@@ -41,20 +32,15 @@ impl NativeSceneEngine {
         viewport_id: &str,
         snapshot: &SceneFrameSnapshot,
         camera_mode: CameraMode,
-    ) -> ActorStageOutput {
+    ) -> ActorPrepScratch {
         let tick = snapshot.tick;
         let tick_rate = snapshot.tick_rate.max(1.0);
+        let remote = RemoteTime::new(tick, tick_rate, snapshot.shot);
         let round_num = snapshot.round_number;
         let pov_player_id = active_pov_player(camera_mode, snapshot).map(|p| p.id.as_str());
 
         // Reuse persistent scratch buffers (capacity retained, recycled at frame end).
-        let ActorPrepScratch {
-            mut queued_draws,
-            mut dynamic_casters,
-            mut player_muzzle_transforms,
-            mut emitted_mag_drops,
-        } = self.actor_prep.begin_frame();
-        let mut local_pov_legs = Vec::new();
+        let mut actors = self.actor_prep.begin_frame();
         self.actor_bones_scratch.clear();
         self.ao_proxies.clear();
 
@@ -155,10 +141,21 @@ impl NativeSceneEngine {
                     && !bvh.is_empty()
                 {
                     let hull_floor_y = source_to_world(player.position).y;
-                    plant_feet_on_ground(&rig_clone, &mut pose, hull_floor_y, |column| {
+                    let view_step = solve_pov_eye_height(player.duck, player.eye_offset_z)
+                        - cs2_duck_eye_height(player.duck);
+                    plant_feet_on_ground(&rig_clone, &mut pose, hull_floor_y, view_step, |column| {
                         bvh.ground_below(column, FOOT_IK_PROBE_RANGE, FOOT_IK_PROBE_RANGE)
                             .map(|hit| hit.point.y)
                     })
+                } else if !player.on_ground
+                    && player.alive
+                    && !player.on_ladder
+                    && let Some(packet) = &player.pose
+                    && let Some(eye_z) = player.eye_offset_z
+                {
+                    let offset = airborne_root_offset(packet, player.duck, eye_z);
+                    pose.player_world.w_axis.y += offset;
+                    offset
                 } else {
                     0.0
                 };
@@ -179,7 +176,7 @@ impl NativeSceneEngine {
                             .map_or(source_to_world(player.position) + Vec3::Y * 44.0, |m| {
                                 (pose.player_world * *m).w_axis.truncate()
                             });
-                        emitted_mag_drops.push(MagDropEvent {
+                        actors.emitted_mag_drops.push(MagDropEvent {
                             position_world: hand_pos,
                             velocity_world: Vec3::new(0.0, -25.0, 0.0),
                             weapon: player.weapon.clone().unwrap_or_default(),
@@ -188,37 +185,28 @@ impl NativeSceneEngine {
                     }
                 }
 
-                if is_local_pov {
-                    // CS2 #12 First-Person Legs (`csgo_legs_prepass:8ec206f3`):
-                    // Queue the local POV player's lower body into a dedicated 1P legs draw list
-                    // so head/upper-torso clipping and legs prepass run at the official CS2 slot.
-                    let mut legs_casters = Vec::new();
-                    self.queue_player_agent_draw(
-                        &rig_clone,
-                        &pose,
-                        player,
-                        agent_ref,
-                        &mut local_pov_legs,
-                        &mut legs_casters,
-                    );
-                    continue;
-                }
-
+                // The POV rig casts its full body shadow, even when the legs
+                // prepass clips the upper body from the camera.
                 let agent = self.queue_player_agent_draw(
                     &rig_clone,
                     &pose,
                     player,
                     agent_ref,
-                    &mut queued_draws,
-                    &mut dynamic_casters,
+                    if is_local_pov {
+                        &mut actors.local_pov_legs
+                    } else {
+                        &mut actors.queued_draws
+                    },
+                    &mut actors.dynamic_casters,
                 );
+                let weapons = if is_local_pov {
+                    &mut actors.local_pov_weapons
+                } else {
+                    &mut actors.queued_draws
+                };
 
-                // 40 ms death-grip retention (P1-5): keep dead player's active weapon mounted in hand
-                // while `tick < death_grip_release_tick(death_tick, tick_rate)` before handing off to dropped weapon.
-                let retain_death_grip = !player.alive
-                    && death_tick_opt
-                        .is_some_and(|dt| tick < death_grip_release_tick(dt, tick_rate));
-                if !player.alive && !retain_death_grip {
+                // Hand off to the detached entity on the same packet as Drops::at.
+                if !player.alive && death_tick_opt.is_none_or(|dt| remote.received_tick >= dt) {
                     continue;
                 }
 
@@ -227,8 +215,8 @@ impl NativeSceneEngine {
                     &rig_clone,
                     &pose,
                     player,
-                    &mut queued_draws,
-                    &mut player_muzzle_transforms,
+                    weapons,
+                    &mut actors.player_muzzle_transforms,
                 );
 
                 if !player.alive {
@@ -240,22 +228,16 @@ impl NativeSceneEngine {
                     &pose,
                     player,
                     agent.as_ref(),
-                    &mut queued_draws,
+                    weapons,
                 );
             }
         }
 
-        self.queue_world_weapons(snapshot, &mut queued_draws);
-        self.build_prev_actor_bones(viewport_id, &queued_draws);
+        self.queue_world_weapons(snapshot, &mut actors.queued_draws);
+        self.build_prev_actor_bones(viewport_id, &actors.queued_draws);
         self.upload_actor_bones();
 
-        ActorStageOutput {
-            queued_draws,
-            local_pov_legs,
-            dynamic_casters,
-            player_muzzle_transforms,
-            emitted_mag_drops,
-        }
+        actors
     }
 
     fn build_prev_actor_bones(&mut self, viewport_id: &str, queued_draws: &[QueuedCosmetic]) {
@@ -309,6 +291,12 @@ fn sync_timeline_and_combat_timers(
         .is_some_and(|prev| tick < prev - 1e-3);
     if round_changed || seeked_back {
         session.reset_combat_render_state();
+    } else if let Some(previous) = session.last_processed_tick {
+        // A paused redraw must not close a bullet tunnel. The capture and
+        // viewport clocks can advance by different amounts per presentation.
+        session
+            .smoke_system
+            .step_holes(((tick - previous) / tick_rate) as f32);
     }
     session.last_round = round_num;
     session.last_processed_tick = Some(tick);
@@ -352,6 +340,17 @@ fn sync_timeline_and_combat_timers(
                     .and_then(|v| u16::try_from(v).ok())
                     .or_else(|| weapon.as_deref().and_then(weapon_name_to_item_def));
                 let shooter_opt = snapshot.players.iter().find(|p| p.id == *player_id);
+                if !is_grenade_weapon(ev_item)
+                    && shooter_opt.is_some_and(|p| {
+                        !super::combat_events::holds_fired_weapon(
+                            p,
+                            *ev_tick,
+                            ev_item.map(u32::from),
+                        )
+                    })
+                {
+                    continue;
+                }
                 // Events are replayed every frame: only a newer trigger may replace the
                 // current timer, otherwise an old shot would clobber a later deploy/reload.
                 let is_strictly_newer = session

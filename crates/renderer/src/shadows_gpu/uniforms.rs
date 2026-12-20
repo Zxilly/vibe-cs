@@ -4,8 +4,7 @@ use glam::{Mat4, Vec3};
 use super::omni_shadows::OmniShadowUniforms;
 use super::{
     LOCAL_ATLAS_TILES, LOCAL_SHADOW_ATLAS_SIZE, MAX_DYNAMIC_POINT_LIGHTS, MAX_LOCAL_SHADOW_SLOTS,
-    MAX_SMOKE_SHADOW_CASTERS, MAX_SUN_CASCADES, SUN_CASCADE_0_SIZE, SUN_CASCADE_SIZES,
-    types::SmokeVoxelShadowProjection,
+    MAX_SUN_CASCADES, SUN_CASCADE_0_SIZE, SUN_CASCADE_SIZES,
 };
 
 /// Creates the shared lighting and occlusion `@group(3)` bind group layout for [`SHADOW_SAMPLE_WGSL`] consumed by
@@ -48,16 +47,6 @@ pub fn create_shadow_sample_bgl(device: &wgpu::Device) -> wgpu::BindGroupLayout 
                 binding: 3,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 4,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2Array,
-                    multisampled: false,
-                },
                 count: None,
             },
             wgpu::BindGroupLayoutEntry {
@@ -134,7 +123,7 @@ pub fn create_shadow_sample_bgl(device: &wgpu::Device) -> wgpu::BindGroupLayout 
 pub(super) const CSM_RECEIVER_BIAS: f32 = f32::from_bits(0x3780_029a);
 
 /// Exact 16-byte-aligned uniform block matching `ShadowSystemUniforms` in `shadow_sample.wgsl`
-/// (2784 bytes total, zero implicit padding).
+/// (2000 bytes total, zero implicit padding).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct ShadowSystemUniforms {
@@ -150,7 +139,7 @@ pub struct ShadowSystemUniforms {
     pub sun_up_local_count: [f32; 4],
     /// Forward camera view-depth dot vector (`dot(vec4(world_pos, 1.0), sun_view_depth)`).
     pub sun_view_depth: [f32; 4],
-    /// `[cascade_crossfade_width, active_cascade_count, point_light_count, smoke_sphere_count]`.
+    /// `[cascade_crossfade_width, active_cascade_count, point_light_count, unused]`.
     pub sun_crossfade_counts: [f32; 4],
     /// View-depth end of each sun cascade (unused trailing cascades repeat the last split).
     pub sun_cascade_splits: [f32; 4],
@@ -167,22 +156,12 @@ pub struct ShadowSystemUniforms {
     /// 4 dynamic combat point lights: `rgb` = linear color, `w` = intensity.
     pub point_color_intensity: [[f32; 4]; MAX_DYNAMIC_POINT_LIGHTS],
     pub point_inverse_square: [u32; MAX_DYNAMIC_POINT_LIGHTS],
-    /// Up to 16 volumetric smoke spheres (analytic fallback): `xyz` = world center, `w` = radius.
-    pub smoke_pos_radius: [[f32; 4]; MAX_SMOKE_SHADOW_CASTERS],
-    /// Packed opacities for up to 16 smoke spheres: `[op0..3]`, `[op4..7]`, `[op8..11]`, `[op12..15]`.
-    pub smoke_opacities: [[f32; 4]; 4],
-    /// Voxel-projected smoke shadow U basis in Source Z-up space (`w` = active voxel caster count).
-    pub smoke_shadow_u: [f32; 4],
-    /// Voxel-projected smoke shadow V basis in Source Z-up space.
-    pub smoke_shadow_v: [f32; 4],
-    /// Voxel-projected smoke shadow unit sun direction in Source Z-up space.
-    pub smoke_shadow_sun: [f32; 4],
-    /// Up to 16 voxel-projected smoke shadow tile rects `[u_min, v_min, inv_u_span, inv_v_span]`.
-    pub smoke_shadow_rects: [[f32; 4]; MAX_SMOKE_SHADOW_CASTERS],
-    /// Up to 16 voxel-projected smoke shadow depth intervals `[depth_start, inv_depth_span, weight, layer]`.
-    pub smoke_shadow_depths: [[f32; 4]; MAX_SMOKE_SHADOW_CASTERS],
     /// Full-sphere 6-face planar omni casters (2 x 6 face matrices / tiles, positions, slots).
     pub omni: OmniShadowUniforms,
+    /// Eye space to normalized first-person shadow coordinates, before the tile transform.
+    pub viewmodel_sun_matrix: [[f32; 4]; 4],
+    /// [tile origin on both axes, tile scale (zero when disabled), depth per texel, layer].
+    pub viewmodel_sun_tile: [f32; 4],
 }
 
 impl Default for ShadowSystemUniforms {
@@ -215,14 +194,9 @@ impl Default for ShadowSystemUniforms {
             point_pos_radius: [[0.0; 4]; MAX_DYNAMIC_POINT_LIGHTS],
             point_color_intensity: [[0.0; 4]; MAX_DYNAMIC_POINT_LIGHTS],
             point_inverse_square: [0; MAX_DYNAMIC_POINT_LIGHTS],
-            smoke_pos_radius: [[0.0; 4]; MAX_SMOKE_SHADOW_CASTERS],
-            smoke_opacities: [[0.0; 4]; 4],
-            smoke_shadow_u: [1.0, 0.0, 0.0, 0.0],
-            smoke_shadow_v: [0.0, 1.0, 0.0, 0.0],
-            smoke_shadow_sun: [0.0, 0.0, 1.0, 0.0],
-            smoke_shadow_rects: [[0.0; 4]; MAX_SMOKE_SHADOW_CASTERS],
-            smoke_shadow_depths: [[0.0; 4]; MAX_SMOKE_SHADOW_CASTERS],
             omni: OmniShadowUniforms::default(),
+            viewmodel_sun_matrix: Mat4::IDENTITY.to_cols_array_2d(),
+            viewmodel_sun_tile: [0.0; 4],
         }
     }
 }
@@ -234,14 +208,6 @@ pub struct ShadowPassUniforms {
     pub light_view_proj: [[f32; 4]; 4],
     pub clip_plane: [f32; 4],
     pub light_dir_flags: [f32; 4],
-}
-
-#[derive(Debug, Clone, Copy)]
-pub(super) struct SmokeShadowTileSlot {
-    pub(super) id: u64,
-    pub(super) revision: u64,
-    pub(super) carved: bool,
-    pub(super) projection: SmokeVoxelShadowProjection,
 }
 
 #[derive(Debug, Clone)]

@@ -67,8 +67,8 @@ pub struct WorldFrameInputs<'a> {
     pub refractors: &'a [OpaqueRefractDraw<'a>],
     pub character_decals: &'a [CharacterDecalDraw<'a>],
     pub water_smoke: Option<WaterSmoke<'a>>,
-    /// A zero fade threshold disables the shader's optional distance distortion.
-    pub legs_fade: f32,
+    /// Override the POV leg fade distance in Source units. By default it follows eye pitch.
+    pub legs_fade: Option<f32>,
     pub disable_legs_distortion: bool,
 }
 
@@ -623,6 +623,7 @@ fn engine_world_publishes_ranked_clusters_and_resolved_targets() {
         })
         .collect();
     let scene = vibe_cs_source_assets::NativeMapScene {
+        shot_geometry: Default::default(),
         textures: vec![],
         foliage_volumes: vec![],
         materials: vec![],

@@ -84,9 +84,29 @@ fn environment_height_is_a_blend_weight_and_keeps_its_authored_uvs() {
 const ACTOR_PBR: &str = include_str!("../shaders/actor_pbr.wgsl");
 
 #[test]
-fn sss_roughness_follows_character_spirv() {
-    assert!(ACTOR_PBR.contains("let shader_roughness = is_hair || has_sss;"));
-    assert!(ACTOR_PBR.contains("mean_roughness, shader_roughness)"));
+fn pearlescent_weapon_paint_uses_masked_linear_colour_before_the_metal_split() {
+    let pearl = section(ACTOR_PBR, "fn pearlescent_albedo(", "struct CharacterHair");
+    assert!(pearl.contains("let angle = scale * (1.0 - ndotv) * mask;"));
+    assert!(pearl.contains("rgb * c + cross(k, rgb) * sin(angle)"));
+    assert!(pearl.contains("dot(rgb, LUMA_REC709)), rotated, pow(saturation, 0.125)"));
+    assert!(!pearl.contains("srgb"));
+    let fs = section(ACTOR_PBR, "fn fs_main(", "var base_diffuse:");
+    assert!(
+        fs.contains("if (is_weapon && mat.material_extras.x != 0.0 && pearlescence_mask > 0.0)")
+    );
+    assert!(fs.contains("pearlescent_albedo(albedo, dot(view_dir, shade_n), mat.material_extras.x, pearlescence_mask)"));
+}
+
+#[test]
+fn actor_roughness_uses_material_axes_and_applies_the_sun_floor_only_to_direct_light() {
+    let surface = section(ACTOR_PBR, "let has_aniso =", "var probe_pos =");
+    assert!(surface.contains("roughness_axes = textureSampleBias(tex_aniso,"));
+    assert!(surface.contains("roughness_axes = max(roughness_axes, vec2<f32>(geom_r));"));
+    assert!(surface.contains("roughness = dot(roughness_axes, vec2<f32>(0.5));"));
+    assert!(!surface.contains("frame.sun_dir.w"));
+    assert!(ACTOR_PBR.contains("let sun_axes = max(roughness_axes, vec2<f32>(frame.sun_dir.w));"));
+    assert!(ACTOR_PBR.contains("csgo_sun_ggx(sun_axes.x, sun_noh, ndotl, ndotv)"));
+    assert!(ACTOR_PBR.contains("csgo_character_aniso_ndf_vis(hdot, sun_axes, ndotl, ndotv)"));
 }
 const MAP_FULL: &str = include_str!("../shaders/map_full.wgsl");
 
@@ -118,9 +138,13 @@ fn authored_vertex_tangent_takes_priority_over_cotangent_frame() {
     // The vertex stage must not invent a tangent for vertices that have none.
     let vs = section(ACTOR_PBR, "fn vs_main(", "fn vs_depth_only(");
     assert!(vs.contains("let wt = (skin * vec4<f32>(in.tangent.xyz, 0.0)).xyz;"));
+    assert!(vs.contains("select(in.tangent.w, -in.tangent.w, frame.eye_pos.w < 0.0)"));
     assert!(!vs.contains("in.tangent.xyz, 0.0)).xyz + vec3"));
     // Normal mapping uses the shared frame only.
     let fs = section(ACTOR_PBR, "fn fs_main(", "let world_pos =");
+    assert!(fs.contains("let is_viewmodel = abs(frame.eye_pos.w) > 0.5;"));
+    assert!(fs.contains("frame.eye_pos.w < 0.0 && (flags & FLAG_TWO_SIDED) != 0u;"));
+    assert!(fs.contains("let front_facing = raster_front != mirrored_double;"));
     assert!(
         fs.contains(
             "shade_n = normalize(frame_t * ts_n.x + frame_b * shade_ty + geom_n * ts_n.z);"
@@ -185,9 +209,16 @@ fn degenerate_uvs_yield_no_authored_tangent() {
 #[test]
 fn sun_visibility_and_cloth_lobe_match_official_csgo_character_ps() {
     // Wave 9C-1: csgo_character/csgo_weapon PS (VRF-decompiled) use Schlick-Smith k = (r+1)^2/8.
-    let vis = section(ACTOR_PBR, "fn ggx_visibility(", "fn direct_cloth_lobe(");
-    assert!(vis.contains("(roughness + 1.0) * (roughness + 1.0) * 0.125"));
-    assert!(vis.contains("mix(ndotl, 1.0, k) * mix(ndotv, 1.0, k)"));
+    let vis = section(
+        crate::shadows_gpu::SHADOW_SAMPLE_WGSL,
+        "fn csgo_sun_ggx(",
+        "fn csgo_sun_fresnel(",
+    );
+    assert!(vis.contains("let k1 = roughness + 1.0;"));
+    assert!(vis.contains("let k = (k1 * k1) * 0.125;"));
+    assert!(vis.contains("(4.0 * (nol * ik + k)) * (nov * ik + k)"));
+    assert!(ACTOR_PBR.contains("let sun_noh = dot(shade_n, half_vec);"));
+    assert!(ACTOR_PBR.contains("csgo_sun_fresnel(f0, dot(sun_dir, half_vec))"));
     // g_bClothShading lobe: no V_Neubelt clamp, official 0.124999918 scale and NdotV + 0.001 bias.
     let cloth = section(ACTOR_PBR, "fn direct_cloth_lobe(", "fn sticker_fit(");
     assert!(cloth.contains("0.124999918 * ndotl"));
@@ -218,9 +249,7 @@ fn skin_sss_matches_official_csgo_character_sss_combo() {
     assert!(ACTOR_PBR.contains("dot(raw_actor_pos, forward) + 1.0 - 16.0"));
     assert!(ACTOR_PBR.contains("world_pos - forward * max(plane_distance, 0.0)"));
     assert!(ACTOR_PBR.contains("sample_actor_local_ibl(probe_pos,"));
-    assert!(ACTOR_PBR.contains("min(world_csm, smoke_occ)"));
-    assert!(ACTOR_PBR.contains("visibility * sun_shadow, has_sss)"));
-    assert!(ACTOR_PBR.contains("let native_character_ibl = (is_hair || has_sss) || (!is_weapon && ibl_params.ibl_flags.x > 0.5);"));
+    assert!(ACTOR_PBR.contains("let visibility = probe.a * world_csm;"));
     assert!(ACTOR_PBR.contains("(q - center) * 0.8500000238418579 + center, is_viewmodel"));
     assert!(ACTOR_PBR.contains("falloff * 0.5 - vec3<f32>(0.25)"));
 }
@@ -268,7 +297,13 @@ fn csgo_character_wave_10b2_horizon_wet_and_decode_are_verbatim() {
         "fn csgo_character_horizon_term(",
         "fn csgo_character_wet_skin_diffuse(",
     );
-    assert!(ACTOR_PBR.contains("r_csgo_microshadowing at client.dll RVA 0x12030a3"));
+    assert!(ACTOR_PBR.contains(
+        "select(1.0, csgo_character_horizon_term(normal, light_dir, surface_ao), is_character)"
+    ));
+    assert!(
+        ACTOR_PBR
+            .contains("select(1.0, csgo_character_horizon_term(shade_n, sun_dir, ao), !is_weapon)")
+    );
     assert!(horizon.contains(
         "smoothstep(0.0, 1.0, clamp(dot(n, l) / sqrt(max(1.0 - ao, 9.9999997473787516355514526367188e-06)), 0.0, 1.0))"
     ));
@@ -345,7 +380,7 @@ fn wave_10b4_sun_gate_tail_and_cloth_point_lights_are_verbatim() {
     let pt = section(
         shadow,
         "fn evaluate_dynamic_point_lights_pbr(",
-        "fn evaluate_smoke_sun_occlusion(",
+        "return light;",
     );
     assert!(pt.contains(
         "    cloth: f32,
@@ -364,11 +399,22 @@ fn wave_10b3_env_normalization_matches_official_composite() {
     // min(lum(ambientSH) / dot(vec4(N,1), normSH/acc), max(r*_m4.x + _m4.y, 1.0)).
     let norm = section(
         ACTOR_PBR,
-        "fn env_map_normalization(",
-        "fn ggx_distribution(",
+        "fn sample_actor_local_ibl(",
+        "fn select_channel(",
     );
-    assert!(norm.contains("return min(dot(irradiance, LUMA_REC709) / baked_luma, cap);"));
-    assert!(norm.contains("let cap = csgo_env_normalization_cap(roughness);"));
+    assert!(norm.contains("let initial_weight = 0.00999999977648258209228515625;"));
+    assert!(norm.contains("mix(projected, ray, roughness)"));
+    assert!(norm.contains("result = result + tile_col * w;"));
+    assert!(norm.contains("normalization_sh = normalization_sh + pr.normalization * w;"));
+    assert!(norm.contains("if (native_weight > 0.9900000095367431640625)"));
+    assert!(norm.contains(
+        "dot(vec4<f32>(world_to_source(env_normal), 1.0), normalization_sh / native_weight)"
+    ));
+    assert!(norm.contains("return radiance * min(ambient_luma / captured_luma, norm_cap);"));
+    let composite = section(ACTOR_PBR, "var env_spec =", "// Third-person probe rim");
+    assert!(!composite.contains("is_weapon"));
+    assert_eq!(composite.matches("sample_actor_local_ibl(").count(), 1);
+    assert!(composite.contains("sample_actor_sky_env(ray, roughness)"));
     assert!(ACTOR_PBR.contains("w9c1_csgo_character_vrf.vfx:2347"));
     for banned in [
         "ENV_NORMALIZATION_ROUGHNESS_BEGIN",
@@ -428,7 +474,7 @@ fn third_person_probe_rim_lobe_matches_official_character_ps() {
     let rim = section(
         ACTOR_PBR,
         "fn csgo_character_probe_rim(",
-        "// Source 2 `HemiOctAnisoRoughness`",
+        "fn pearlescent_albedo(",
     );
     assert!(rim.contains("let nv = clamp(max(0.0, dot(v, n)) + 0.001, 0.0, 1.0);"));
     assert!(rim.contains(

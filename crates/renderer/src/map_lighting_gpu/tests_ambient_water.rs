@@ -321,6 +321,7 @@ fn ambient_particles_and_flow_water_compile_and_draw_on_vulkan() {
         wetness: None,
     };
     let empty_scene = NativeMapScene {
+        shot_geometry: Default::default(),
         textures: Vec::new(),
         foliage_volumes: Vec::new(),
         materials: Vec::new(),

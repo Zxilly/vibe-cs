@@ -182,6 +182,7 @@ impl<'a> Grip<'a> {
         rig: &'a AnimRig,
         world: &[Mat4],
         enabled: [bool; 2],
+        snap_to_palms: bool,
     ) -> [Option<Self>; 2] {
         std::array::from_fn(|side| {
             if !enabled[side] {
@@ -192,15 +193,21 @@ impl<'a> Grip<'a> {
             Some(Self {
                 arm,
                 anchor,
-                relative: world[anchor].inverse() * world[arm.end],
+                relative: if snap_to_palms {
+                    Mat4::IDENTITY
+                } else {
+                    world[anchor].inverse() * world[arm.end]
+                },
             })
         })
     }
 
-    pub(super) fn solve(self, world: &mut [Mat4]) {
+    /// Return the joints whose local rotations changed in the model-space solve.
+    pub(super) fn solve(self, world: &mut [Mat4]) -> [usize; 3] {
         let target = world[self.anchor] * self.relative;
         let (_, rotation, translation) = target.to_scale_rotation_translation();
         apply_two_bone_ik(world, self.arm, translation, Some(rotation));
+        [self.arm.upper, self.arm.lower, self.arm.end]
     }
 }
 
@@ -208,8 +215,8 @@ impl<'a> Grip<'a> {
 ///
 /// `ground_height(column)` returns the renderer-world floor height under a world-space column
 /// position (or `None` on a miss). `hull_floor_y` is the renderer-world Y of `m_vecOrigin` (hull
-/// bottom). The pelvis drops to the lower supporting foot and the higher foot is lifted through its
-/// leg chain; foot orientation is preserved.
+/// bottom). `view_step` is the recorded eye height relative to the normal height for this stance.
+/// The pelvis follows the lower supporting foot, lifting the other foot through its leg chain.
 ///
 /// Returns the pelvis offset applied to `pose.player_world` (renderer-world Y == Source Z) so the
 /// ragdoll handoff can launch from the height the last live frame was actually rendered at.
@@ -217,6 +224,7 @@ pub fn plant_feet_on_ground(
     rig: &AnimRig,
     pose: &mut EvaluatedPlayerPose,
     hull_floor_y: f32,
+    view_step: f32,
     ground_height: impl Fn(Vec3) -> Option<f32>,
 ) -> f32 {
     plant_feet(
@@ -224,6 +232,7 @@ pub fn plant_feet_on_ground(
         &mut pose.world_bones,
         &mut pose.player_world,
         hull_floor_y,
+        view_step,
         ground_height,
     )
 }
@@ -234,6 +243,7 @@ pub(super) fn plant_feet(
     world_bones: &mut [Mat4],
     player_world: &mut Mat4,
     hull_floor_y: f32,
+    view_step: f32,
     ground_height: impl Fn(Vec3) -> Option<f32>,
 ) -> f32 {
     let mut offsets = [None::<f32>; 2];
@@ -255,10 +265,14 @@ pub(super) fn plant_feet(
     };
     // The recorded origin is on the physics hull. A flat visual floor can
     // sit below or above it (e.g. the tiles outside Tabaccheria on Inferno).
-    // Only the height difference between the feet should move the skeleton.
     let highest = offsets.iter().flatten().copied().fold(lowest, f32::max);
-    let common = 0.0_f32.clamp(lowest, highest);
-    let pelvis = (lowest - common).max(-FOOT_IK_MAX_PELVIS_DROP);
+    let slope_drop = lowest - 0.0_f32.clamp(lowest, highest);
+    // When the hull steps up before either boot, m_vecViewOffset.z records
+    // the remaining vertical lag. Count the slope drop only once and never
+    // lower the player past the supporting floor, even during a fast duck.
+    let pelvis = slope_drop
+        .min(view_step.max(lowest))
+        .max(-FOOT_IK_MAX_PELVIS_DROP);
     player_world.w_axis.y += pelvis;
 
     let to_model = player_world.inverse();
@@ -266,7 +280,7 @@ pub(super) fn plant_feet(
         let (Some(leg), Some(offset)) = (leg, offsets[slot]) else {
             continue;
         };
-        let lift = (offset - common - pelvis).clamp(0.0, FOOT_IK_MAX_FOOT_LIFT);
+        let lift = (offset - lowest).min(FOOT_IK_MAX_FOOT_LIFT);
         if lift < 0.05 {
             continue;
         }

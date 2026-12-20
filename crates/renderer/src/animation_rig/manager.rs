@@ -11,7 +11,7 @@ use super::math::{
     PoseBlendState, angle_delta_deg, compose_skeleton, gait_stride, smoothstep,
     update_action_and_blend, wrap_deg,
 };
-use super::pose_eval::{evaluate_animgraph_pose, recorded_aim};
+use super::pose_eval::{evaluate_animgraph_pose, recorded_body_yaw};
 use super::{
     ActiveWeaponTracks, AnimRig, BODY_YAW_MAX_LEAD_DEG, BODY_YAW_MOVING_FOLLOW_DEG_PER_SEC,
     BODY_YAW_STANDING_DEADZONE_DEG, BODY_YAW_STANDING_FOLLOW_DEG_PER_SEC,
@@ -250,14 +250,8 @@ impl PlayerAnimManager {
         let yaw_diff = angle_delta_deg(state.body_yaw_deg, input.yaw);
         let mut turn_action: Option<PlayerActionKind> = None;
 
-        if input.recorded_pose.is_some() {
-            // AimCS records the eye-to-body yaw difference. Reconstruct the
-            // planted body's facing directly, independently of seek history.
-            let yaw = input
-                .recorded_pose
-                .and_then(recorded_aim)
-                .map_or(0.0, |aim| aim.yaw);
-            state.body_yaw_deg = wrap_deg(input.yaw - yaw);
+        if let Some(pose) = input.recorded_pose {
+            state.body_yaw_deg = recorded_body_yaw(pose, input.yaw);
         } else if horiz_speed >= MOVE_START_SPEED {
             let max_step = BODY_YAW_MOVING_FOLLOW_DEG_PER_SEC * dt_clamped;
             let step = yaw_diff.clamp(-max_step, max_step);
@@ -397,20 +391,19 @@ impl PlayerAnimManager {
         // Emit clip events when weapon action phase advances across event timestamps,
         // including CS2 fallback magazine-drop (0.16 pistol / 0.24 rifle) and bolt-cycle (0.375)
         // phases when the reload/fire clip lacks explicit authored clip markers.
-        if let Some(clip_name) = &weapon_tracks.first_clip
+        if let Some((clip_name, cur_phase)) = weapon_tracks.event_phase()
             && let Some(track) = rig.kit.action_clips.get(clip_name)
         {
-            let prev_phase = if state.last_weapon_clip.as_deref() == Some(clip_name.as_str()) {
+            let prev_phase = if state.last_weapon_clip.as_deref() == Some(clip_name) {
                 state.last_weapon_phase
             } else {
                 -1e-4
             };
-            let cur_phase = weapon_tracks.first_phase;
             if cur_phase >= prev_phase {
                 for ev in &track.events {
                     if ev.start > prev_phase && ev.start <= cur_phase {
                         emitted_events.push(EmittedClipEvent {
-                            clip_name: clip_name.clone(),
+                            clip_name: clip_name.to_owned(),
                             event: ev.clone(),
                             normalized_phase: cur_phase,
                         });
@@ -429,7 +422,7 @@ impl PlayerAnimManager {
                             reload_mag_drop_phase(track, pose_class == NativePoseClass::Pistol);
                         if fallback_phase > prev_phase && fallback_phase <= cur_phase {
                             emitted_events.push(EmittedClipEvent {
-                                clip_name: clip_name.clone(),
+                                clip_name: clip_name.to_owned(),
                                 event: NativeClipEvent {
                                     class: "FallbackReloadMagDrop".to_owned(),
                                     name: "WPN_DROP_MAG".to_owned(),
@@ -453,7 +446,7 @@ impl PlayerAnimManager {
                         let mut strings = BTreeMap::new();
                         strings.insert("m_attachmentPoint0".to_owned(), "shell_eject".to_owned());
                         emitted_events.push(EmittedClipEvent {
-                            clip_name: clip_name.clone(),
+                            clip_name: clip_name.to_owned(),
                             event: NativeClipEvent {
                                 class: "FallbackBoltCycle".to_owned(),
                                 name: "WPN_BOLT_CYCLE".to_owned(),
@@ -466,7 +459,7 @@ impl PlayerAnimManager {
                     }
                 }
             }
-            state.last_weapon_clip = Some(clip_name.clone());
+            state.last_weapon_clip = Some(clip_name.to_owned());
             state.last_weapon_phase = cur_phase;
         } else {
             state.last_weapon_clip = None;

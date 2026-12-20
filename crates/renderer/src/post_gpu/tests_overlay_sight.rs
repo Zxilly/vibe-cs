@@ -97,18 +97,10 @@ fn near(got: [f32; 4], expected: [f32; 4], tolerance: f32) {
 fn smoke_corners_world_and_viewmodel_share_one_tick() {
     let gpu = GpuContext::new(None).unwrap();
     let mut pass = OverlaySmokePass::new(&gpu);
-    let depth = hdr(&gpu, 2, 2, &[[0., -1., 0., 0.]; 4]);
-    let color = hdr(
-        &gpu,
-        2,
-        2,
-        &[
-            [0., 0., 0., 1.],
-            [1., 0., 0., 1.],
-            [0., 1., 0., 1.],
-            [1., 1., 0., 1.],
-        ],
-    );
+    let depth = hdr(&gpu, 4, 4, &[[100., 20., 4., 1.]; 16]);
+    let colors: [_; 16] =
+        std::array::from_fn(|i| [f32::from(i % 4 >= 2), f32::from(i >= 8), 0., 1.]);
+    let color = hdr(&gpu, 4, 4, &colors);
     let world = hdr(&gpu, 2, 2, &[[0., 0., 2., 1.]; 4]);
     let vm = hdr(&gpu, 2, 2, &[[0., 0., 2., 1.]; 4]);
     let mut enc = gpu
@@ -130,13 +122,61 @@ fn smoke_corners_world_and_viewmodel_share_one_tick() {
 }
 
 #[test]
+fn smoke_overlay_tests_opaque_view_depth_instead_of_first_wisp() {
+    let gpu = GpuContext::new(None).unwrap();
+    let mut pass = OverlaySmokePass::new(&gpu);
+    let depth = hdr(
+        &gpu,
+        4,
+        4,
+        &std::array::from_fn::<_, 16, _>(|i| {
+            // All rays enter the same wisp. Only the upper left reaches
+            // opacity within the cutoff, even at the wide-FOV corner.
+            let depth = if i % 4 < 2 { 26.0 } else { 80.0 };
+            [200., depth, 4., f32::from(i < 8)]
+        }),
+    );
+    let color = hdr(&gpu, 4, 4, &[[1., 0., 0., 1.]; 16]);
+    let world = hdr(&gpu, 2, 2, &[[0.; 4]; 4]);
+    let mut enc = gpu.device.create_command_encoder(&Default::default());
+    pass.update(&gpu, &mut enc, &depth, &color, 0.51, false);
+    assert!(!pass.update(&gpu, &mut enc, &depth, &color, 0., false));
+    pass.draw_world(&gpu, &mut enc, &world, 1.);
+    gpu.queue.submit([enc.finish()]);
+    let pixels = read(&gpu, &world);
+    assert!(pixels[0][0] > 0.3);
+    assert!(pixels[1][0] < 0.03 && pixels[2][0] < 0.03);
+    assert!(pixels[3][0] < 0.001);
+}
+
+#[test]
+fn smoke_history_keeps_dim_light_from_a_single_short_tick() {
+    let gpu = GpuContext::new(None).unwrap();
+    let mut pass = OverlaySmokePass::new(&gpu);
+    let depth = hdr(&gpu, 1, 1, &[[100., 20., 4., 1.]]);
+    let color = hdr(&gpu, 1, 1, &[[0.04, 0., 0., 1.]]);
+    let world = hdr(&gpu, 1, 1, &[[0.; 4]]);
+    let mut enc = gpu.device.create_command_encoder(&Default::default());
+    assert!(pass.update(&gpu, &mut enc, &depth, &color, 0.02, false));
+    pass.draw_world(&gpu, &mut enc, &world, 1.);
+    gpu.queue.submit([enc.finish()]);
+    // One 4/255 tick integrates 0.04 * 8/255, below half an 8-bit
+    // linear step but four sRGB steps. Coverage remains linear UNORM.
+    let t: f32 = (24. / 255.) / 0.95;
+    let alpha = t * t * (3. - 2. * t);
+    let red = 4. / (255. * 12.92) * alpha;
+    let pixel = read(&gpu, &world)[0];
+    assert!((pixel[0] - red).abs() < 2e-6, "{pixel:?}");
+    assert!((pixel[3] - alpha * alpha).abs() < 1e-5, "{pixel:?}");
+}
+
+#[test]
 fn smoke_swaps_only_on_whole_ticks_and_decays_outside() {
     let gpu = GpuContext::new(None).unwrap();
     let mut pass = OverlaySmokePass::new(&gpu);
-    let inside = hdr(&gpu, 1, 1, &[[0., -1., 0., 0.]]);
-    let outside = hdr(&gpu, 1, 1, &[[-1., -0.5, 0., 0.]]);
-    // An even UNORM8 code avoids a rounding tie when HE halves the history.
-    let red = 254. / 255.;
+    let inside = hdr(&gpu, 1, 1, &[[100., 20., 4., 0.8]]);
+    let outside = hdr(&gpu, 1, 1, &[[100., 60., 40., 0.8]]);
+    let red = 1.;
     let color = hdr(&gpu, 1, 1, &[[red, 0., 0., 0.8]]);
     let scene = || hdr(&gpu, 1, 1, &[[0.; 4]]);
     let [first, second, cleared, ramp] = std::array::from_fn(|_| scene());
@@ -161,16 +201,18 @@ fn smoke_swaps_only_on_whole_ticks_and_decays_outside() {
         [red * s, 0., 0., s * s].map(|v| f16_to_f32(f32_to_f16(v)))
     };
     near(read(&gpu, &first)[0], expected(red, 0.8), 0.001);
-    // One 4/255 tick: (204 - 1.9 * 4) / 2 -> 98 in the UNORM8 history.
+    // One 4/255 tick: (204 - 1.9 * 4) / 2 -> 98 in the linear alpha
+    // channel. Half intensity rounds to 188 in the sRGB channel.
     near(
         read(&gpu, &second)[0],
-        expected(127. / 255., 98. / 255.),
+        expected(0.502_886, 98. / 255.),
         0.001,
     );
     near(read(&gpu, &cleared)[0], [0.; 4], 0.0);
     near(
         read(&gpu, &ramp)[0],
-        expected(16. / 255., 48. / 255.),
+        // Two 4/255 ticks integrate red at 2/s and alpha at 6/s.
+        expected(0.063_01, 48. / 255.),
         0.0001,
     );
 }

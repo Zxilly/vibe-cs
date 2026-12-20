@@ -2,7 +2,7 @@ use std::{ops::ControlFlow, sync::Arc};
 
 use glam::{BVec3, Vec3};
 use rayon::prelude::*;
-use vibe_cs_source_assets::{NativeAlphaMode, NativeMapScene};
+use vibe_cs_source_assets::{NativeAlphaMode, NativeMapScene, NativeShotGeometry};
 
 use super::types::{BVH_LEAF_TRIS, CollisionTriangle, SurfaceHit, SurfaceMaterialKind};
 use crate::camera::source_to_world;
@@ -25,13 +25,45 @@ pub struct WorldCollisionBvh(Arc<BvhStorage>);
 struct BvhStorage {
     triangles: Vec<CollisionTriangle>,
     nodes: Vec<BvhNode>,
+    shots: Option<ShotIndex>,
+}
+
+/// PHYS faces stay indexed and share their vertices with the native scene.
+/// The draw-surface tree remains available for exact decal projection.
+#[derive(Debug)]
+struct ShotIndex {
+    geometry: Arc<NativeShotGeometry>,
+    faces: Vec<u32>,
+    nodes: Vec<BvhNode>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ShotHit {
+    pub point: Vec3,
+    pub sky: bool,
+}
+
+fn shot_vertices(geometry: &NativeShotGeometry, face: u32) -> [Vec3; 3] {
+    geometry.triangles[face as usize].map(|i| source_to_world(geometry.vertices[i as usize]))
+}
+
+impl ShotIndex {
+    fn new(geometry: &Arc<NativeShotGeometry>) -> Self {
+        let mut faces: Vec<_> = (0..geometry.triangles.len() as u32).collect();
+        let nodes = build_bvh_parallel(&mut faces, 0, 0, &|face| shot_vertices(geometry, *face));
+        Self {
+            geometry: Arc::clone(geometry),
+            faces,
+            nodes,
+        }
+    }
 }
 
 impl WorldCollisionBvh {
     /// Builds a collision BVH directly from [`NativeMapScene`] static solid triangles.
     #[must_use]
     pub fn from_map_scene(scene: &NativeMapScene) -> Self {
-        let tris: Vec<CollisionTriangle> = scene
+        let mut tris: Vec<CollisionTriangle> = scene
             .batches
             .par_iter()
             .flat_map(|batch| {
@@ -79,7 +111,15 @@ impl WorldCollisionBvh {
                 local
             })
             .collect();
-        Self::from_triangles(tris)
+        let (nodes, shots) = rayon::join(
+            || build_bvh_parallel(&mut tris, 0, 0, &|t| [t.a, t.b, t.c]),
+            || ShotIndex::new(&scene.shot_geometry),
+        );
+        Self(Arc::new(BvhStorage {
+            triangles: tris,
+            nodes,
+            shots: Some(shots),
+        }))
     }
 
     /// Builds a BVH from an arbitrary list of world-space collision triangles.
@@ -88,8 +128,12 @@ impl WorldCollisionBvh {
         if triangles.is_empty() {
             return Self::default();
         }
-        let nodes = build_bvh_parallel(&mut triangles, 0, 0);
-        Self(Arc::new(BvhStorage { triangles, nodes }))
+        let nodes = build_bvh_parallel(&mut triangles, 0, 0, &|t| [t.a, t.b, t.c]);
+        Self(Arc::new(BvhStorage {
+            triangles,
+            nodes,
+            shots: None,
+        }))
     }
 
     /// Number of indexed collision triangles.
@@ -107,19 +151,59 @@ impl WorldCollisionBvh {
     /// Casts a world-space ray from `origin` along unit `dir` up to `max_dist`.
     #[must_use]
     pub fn raycast(&self, origin: Vec3, dir: Vec3, max_dist: f32) -> Option<SurfaceHit> {
-        let BvhStorage { nodes, triangles } = self.0.as_ref();
+        let dir = dir.try_normalize()?;
+        let (index, t) = Self::trace(&self.0.nodes, origin, dir, max_dist, |index| {
+            let tri = &self.0.triangles[index];
+            [tri.a, tri.b, tri.c]
+        })?;
+        let tri = &self.0.triangles[index];
+        let normal = if tri.normal.dot(dir) > 0. {
+            -tri.normal
+        } else {
+            tri.normal
+        };
+        Some(SurfaceHit {
+            point: origin + dir * t,
+            normal,
+            t,
+            material: tri.material,
+        })
+    }
+
+    /// Shots use the static map PHYS, including invisible bullet blockers
+    /// and the sky boundary. Explicit triangle worlds have one surface set.
+    pub(crate) fn cast_shot(&self, origin: Vec3, dir: Vec3, max_dist: f32) -> Option<ShotHit> {
+        let Some(shots) = self.0.shots.as_ref() else {
+            return self.raycast(origin, dir, max_dist).map(|hit| ShotHit {
+                point: hit.point,
+                sky: false,
+            });
+        };
+        let dir = dir.try_normalize()?;
+        let (index, t) = Self::trace(&shots.nodes, origin, dir, max_dist, |i| {
+            shot_vertices(&shots.geometry, shots.faces[i])
+        })?;
+        Some(ShotHit {
+            point: origin + dir * t,
+            sky: shots.faces[index] as usize >= shots.geometry.first_sky_triangle,
+        })
+    }
+
+    fn trace(
+        nodes: &[BvhNode],
+        origin: Vec3,
+        dir: Vec3,
+        max_dist: f32,
+        vertices: impl Fn(usize) -> [Vec3; 3],
+    ) -> Option<(usize, f32)> {
         if nodes.is_empty() || max_dist <= 0.0 {
-            return None;
-        }
-        let dir = dir.normalize_or_zero();
-        if dir.length_squared() < 0.5 {
             return None;
         }
         let parallel = dir.cmpeq(Vec3::ZERO);
         let inv_dir = Vec3::select(parallel, Vec3::ONE, dir).recip();
 
         let mut best_t = max_dist;
-        let mut best_hit: Option<SurfaceHit> = None;
+        let mut best_hit = None;
 
         let mut stack = [0usize; 64];
         let mut sp = 0usize;
@@ -136,15 +220,10 @@ impl WorldCollisionBvh {
             if node.count > 0 {
                 let start = node.start as usize;
                 let end = start + node.count as usize;
-                for tri in &triangles[start..end] {
-                    if let Some((t, normal)) = intersect_triangle(origin, dir, tri, best_t) {
+                for index in start..end {
+                    if let Some(t) = intersect_triangle(origin, dir, vertices(index), best_t) {
                         best_t = t;
-                        best_hit = Some(SurfaceHit {
-                            point: origin + dir * t,
-                            normal,
-                            t,
-                            material: tri.material,
-                        });
+                        best_hit = Some((index, t));
                     }
                 }
             } else {
@@ -158,6 +237,14 @@ impl WorldCollisionBvh {
             }
         }
         best_hit
+    }
+
+    /// Locate visible material only near the physical receiver. A decoration
+    /// earlier on the ray must not move an impact away from its wall.
+    pub(crate) fn bullet_surface(&self, start: Vec3, end: Vec3) -> Option<SurfaceHit> {
+        let delta = end - start;
+        let dir = delta.try_normalize()?;
+        self.segment_cast(end - dir * delta.length().min(4.), end + dir * 2.)
     }
 
     /// Traces a finite world-space segment from `from` to `to`.
@@ -227,7 +314,9 @@ impl WorldCollisionBvh {
         max: Vec3,
         mut f: impl FnMut(&CollisionTriangle) -> ControlFlow<()>,
     ) -> ControlFlow<()> {
-        let BvhStorage { nodes, triangles } = self.0.as_ref();
+        let BvhStorage {
+            nodes, triangles, ..
+        } = self.0.as_ref();
         if nodes.is_empty() {
             return ControlFlow::Continue(());
         }
@@ -278,11 +367,15 @@ fn aabb_intersects(a_min: Vec3, a_max: Vec3, b_min: Vec3, b_max: Vec3) -> bool {
 const BVH_PARALLEL_DEPTH: u32 = 4;
 const BVH_PARALLEL_MIN_TRIS: usize = 4096;
 
-fn build_bvh_parallel(
-    tris: &mut [CollisionTriangle],
+fn build_bvh_parallel<T: Send>(
+    tris: &mut [T],
     tri_offset: usize,
     depth: u32,
+    vertices: &(impl Fn(&T) -> [Vec3; 3] + Sync),
 ) -> Vec<BvhNode> {
+    if tris.is_empty() {
+        return Vec::new();
+    }
     if depth >= BVH_PARALLEL_DEPTH || tris.len() < BVH_PARALLEL_MIN_TRIS {
         let mut nodes = Vec::with_capacity(tris.len() / 2 + 1);
         nodes.push(BvhNode {
@@ -291,10 +384,10 @@ fn build_bvh_parallel(
             start: 0,
             count: 0,
         });
-        build_bvh_into(tris, &mut nodes, 0, 0, tris.len(), tri_offset);
+        build_bvh_into(tris, &mut nodes, 0, 0, tris.len(), tri_offset, vertices);
         return nodes;
     }
-    let (bmin, bmax, cmin, cmax) = bounds_and_centroids(tris);
+    let (bmin, bmax, cmin, cmax) = bounds_and_centroids(tris, vertices);
     let extent = cmax - cmin;
     let axis = longest_axis(extent);
     if tris.len() <= BVH_LEAF_TRIS || extent[axis] <= 1e-4 {
@@ -305,11 +398,11 @@ fn build_bvh_parallel(
             count: tris.len() as u32,
         }];
     }
-    let split = partition_tris(tris, axis, f32::midpoint(cmin[axis], cmax[axis]));
+    let split = partition_tris(tris, axis, f32::midpoint(cmin[axis], cmax[axis]), vertices);
     let (left_tris, right_tris) = tris.split_at_mut(split);
     let (mut left_nodes, mut right_nodes) = rayon::join(
-        || build_bvh_parallel(left_tris, tri_offset, depth + 1),
-        || build_bvh_parallel(right_tris, tri_offset + split, depth + 1),
+        || build_bvh_parallel(left_tris, tri_offset, depth + 1, vertices),
+        || build_bvh_parallel(right_tris, tri_offset + split, depth + 1, vertices),
     );
     let left_delta = 2u32;
     let right_delta = (2 + left_nodes.len() - 1) as u32;
@@ -337,14 +430,17 @@ fn build_bvh_parallel(
     nodes
 }
 
-fn bounds_and_centroids(tris: &[CollisionTriangle]) -> (Vec3, Vec3, Vec3, Vec3) {
+fn bounds_and_centroids<T>(
+    tris: &[T],
+    vertices: &impl Fn(&T) -> [Vec3; 3],
+) -> (Vec3, Vec3, Vec3, Vec3) {
     let (mut bmin, mut bmax) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
     let (mut cmin, mut cmax) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
     for tri in tris {
-        let (tmin, tmax) = tri.bounds();
-        bmin = bmin.min(tmin);
-        bmax = bmax.max(tmax);
-        let c = tri.centroid();
+        let [a, b, c] = vertices(tri);
+        bmin = bmin.min(a.min(b).min(c));
+        bmax = bmax.max(a.max(b).max(c));
+        let c = (a + b + c) * (1.0 / 3.0);
         cmin = cmin.min(c);
         cmax = cmax.max(c);
     }
@@ -362,10 +458,16 @@ fn longest_axis(extent: Vec3) -> usize {
     }
 }
 
-fn partition_tris(tris: &mut [CollisionTriangle], axis: usize, mid_val: f32) -> usize {
+fn partition_tris<T>(
+    tris: &mut [T],
+    axis: usize,
+    mid_val: f32,
+    vertices: &impl Fn(&T) -> [Vec3; 3],
+) -> usize {
     let mut split = 0;
     for i in 0..tris.len() {
-        if tris[i].centroid()[axis] < mid_val {
+        let [a, b, c] = vertices(&tris[i]);
+        if (a[axis] + b[axis] + c[axis]) * (1. / 3.) < mid_val {
             tris.swap(i, split);
             split += 1;
         }
@@ -377,15 +479,16 @@ fn partition_tris(tris: &mut [CollisionTriangle], axis: usize, mid_val: f32) -> 
     }
 }
 
-fn build_bvh_into(
-    tris: &mut [CollisionTriangle],
+fn build_bvh_into<T>(
+    tris: &mut [T],
     nodes: &mut Vec<BvhNode>,
     node_idx: usize,
     start: usize,
     end: usize,
     tri_offset: usize,
+    vertices: &impl Fn(&T) -> [Vec3; 3],
 ) {
-    let (bmin, bmax, cmin, cmax) = bounds_and_centroids(&tris[start..end]);
+    let (bmin, bmax, cmin, cmax) = bounds_and_centroids(&tris[start..end], vertices);
     let count = end - start;
     nodes[node_idx] = BvhNode {
         bmin,
@@ -406,6 +509,7 @@ fn build_bvh_into(
             &mut tris[start..end],
             axis,
             f32::midpoint(cmin[axis], cmax[axis]),
+            vertices,
         );
     let left_idx = nodes.len();
     nodes.push(BvhNode {
@@ -423,8 +527,8 @@ fn build_bvh_into(
     });
     nodes[node_idx].start = left_idx as u32;
     nodes[node_idx].count = 0;
-    build_bvh_into(tris, nodes, left_idx, start, split, tri_offset);
-    build_bvh_into(tris, nodes, right_idx, split, end, tri_offset);
+    build_bvh_into(tris, nodes, left_idx, start, split, tri_offset, vertices);
+    build_bvh_into(tris, nodes, right_idx, split, end, tri_offset, vertices);
 }
 
 fn ray_aabb_hit(
@@ -447,27 +551,17 @@ fn ray_aabb_hit(
     exit >= enter
 }
 
-fn intersect_triangle(
-    origin: Vec3,
-    dir: Vec3,
-    tri: &CollisionTriangle,
-    max_t: f32,
-) -> Option<(f32, Vec3)> {
-    let e1 = tri.b - tri.a;
-    let e2 = tri.c - tri.a;
+fn intersect_triangle(origin: Vec3, dir: Vec3, [a, b, c]: [Vec3; 3], max_t: f32) -> Option<f32> {
+    let e1 = b - a;
+    let e2 = c - a;
     let pvec = dir.cross(e2);
     let det = e1.dot(pvec);
-    if !tri.two_sided && det < 1e-6 {
-        // Check if normal faces ray (accept front faces regardless of winding if dot < 0).
-        if det.abs() < 1e-6 {
-            return None;
-        }
-    } else if det.abs() < 1e-6 {
+    if det.abs() < 1e-6 {
         return None;
     }
 
     let inv_det = 1.0 / det;
-    let tvec = origin - tri.a;
+    let tvec = origin - a;
     let u = tvec.dot(pvec) * inv_det;
     if !(0.0..=1.0).contains(&u) {
         return None;
@@ -482,17 +576,78 @@ fn intersect_triangle(
         return None;
     }
 
-    // Flip normal so it always faces toward the incoming ray.
-    let mut n = tri.normal;
-    if n.dot(dir) > 0.0 {
-        n = -n;
-    }
-    Some((t, n))
+    Some(t)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires VIBE_CS2_INSTALL and Mirage"]
+    fn installed_mirage_bullet_crosses_leaves_and_hits_the_solid_wall() {
+        use crate::camera::source_angles_to_forward;
+        use vibe_cs_source_assets::{Cs2AssetStore, load_native_map_scene};
+
+        let store = Cs2AssetStore::open(std::env::var_os("VIBE_CS2_INSTALL").unwrap()).unwrap();
+        let sources = store.map_scene_sources("de_mirage").unwrap();
+        let scene = load_native_map_scene(&sources).unwrap();
+        let world = WorldCollisionBvh::from_map_scene(&scene);
+
+        // MP7 eye rays across the sky, two foliage faces at 426 and
+        // 433 units, and a decorative railing. The reference distances
+        // are from the mesh and hulls of de_mirage/world_physics.vmdl_c.
+        for (origin, yaw, pitch, distance, sky) in [
+            (
+                [-2231.3516, 791.85724, -64.95759],
+                -44.802418,
+                -23.902845,
+                1897.78,
+                true,
+            ),
+            (
+                [-2234.786, 791.459, -71.959175],
+                -49.38737,
+                -17.010319,
+                2652.45,
+                true,
+            ),
+            (
+                [-2237.525, 791.34106, -79.05728],
+                -50.72178,
+                -13.289862,
+                1267.9564,
+                false,
+            ),
+            (
+                [-2239.48, 791.3839, -81.05952],
+                -53.0318,
+                -2.8951077,
+                1178.3356,
+                false,
+            ),
+            (
+                [-2251.2136, 795.10333, -62.25803],
+                -1.8735621,
+                -17.09054,
+                592.9513,
+                false,
+            ),
+        ] {
+            let hit = world
+                .cast_shot(
+                    source_to_world(origin),
+                    source_angles_to_forward(yaw, pitch),
+                    3600.,
+                )
+                .unwrap();
+            assert_eq!(hit.sky, sky);
+            assert!(
+                (hit.point.distance(source_to_world(origin)) - distance).abs() < 0.01,
+                "{hit:?}"
+            );
+        }
+    }
 
     #[test]
     fn segment_cast_hits_wall_endpoint_on_parallel_slab_boundary() {

@@ -73,7 +73,7 @@ pub struct ViewportSession {
     /// screen-aligned muzzle flash sprites and tracers.
     pub(super) pov_muzzle_fx_world: Option<crate::fx_gpu::ProjectedMuzzle>,
     /// Current first-person `weapon_eject` / `shell_eject` attachment in FOV-matched world space.
-    pub(super) pov_eject_world: Option<glam::Mat4>,
+    pub(super) pov_eject_world: Option<crate::fx_gpu::EjectionPort>,
     /// Current held Molotov wick position in world space (light) and FOV-matched FX space (flame).
     pub(super) pov_molotov_wick_world: Option<glam::Vec3>,
     pub(super) pov_molotov_wick_fx_world: Option<glam::Vec3>,
@@ -251,6 +251,13 @@ impl ViewportSession {
             };
             self.post
                 .set_resolve_noise(gpu, self.smoke_system.blue_noise_view());
+            if let Some(legs) = self
+                .targets
+                .as_mut()
+                .and_then(|t| t.world_passes.legs.get_mut())
+            {
+                legs.set_blue_noise(gpu, self.smoke_system.blue_noise_view());
+            }
             if let Some(s) = sprites {
                 self.pov_overlay.set_scope_sprites(gpu, s);
             }

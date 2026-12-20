@@ -179,7 +179,10 @@ fn viewmodel_gpu_preserves_hardware_coverage_and_resolves_cutout_depth() {
     };
     let aperture = compute_aperture_rect(CameraMode::Pov, edge, edge, Some(1.0));
 
-    for samples in supported_samples(&engine.gpu) {
+    for (samples, left_handed) in supported_samples(&engine.gpu)
+        .into_iter()
+        .flat_map(|n| [(n, false), (n, true)])
+    {
         let scope = engine
             .gpu
             .device
@@ -200,20 +203,24 @@ fn viewmodel_gpu_preserves_hardware_coverage_and_resolves_cutout_depth() {
                 weapon_item: None,
                 action_branch: "idle",
                 action_age_sec: 0.0,
+                inspection_draw: None,
+                muzzle_pose_age: None,
+                casing: None,
+                eject_pose_age: None,
                 idle_age_sec: 0.0,
                 camera_to_world: Mat4::IDENTITY,
                 player_source_pos: [0.0; 3],
                 weapon_kick: glam::Quat::IDENTITY,
                 bob_sway: crate::viewmodel_gpu::ViewmodelBobAndSway::default(),
                 profile,
-                left_handed: false,
+                left_handed,
                 ironsight: 0.0,
                 hide_viewmodel: false,
                 sun_dir_world: Vec3::Y,
                 sun_color: Vec3::ZERO,
                 sun_min_roughness: 0.04,
-                sky_color: Vec3::ZERO,
-                ground_color: Vec3::ZERO,
+                sky_color: Vec3::X,
+                ground_color: Vec3::Z,
                 mip_bias: 0.0,
                 has_sky_cube: false,
                 backdrop_intensity: [1.0; 3],
@@ -275,7 +282,16 @@ fn viewmodel_gpu_preserves_hardware_coverage_and_resolves_cutout_depth() {
             "{samples}x viewmodel validation: {validation:?}"
         );
 
-        let pixel = |x, y| pixels[(y * edge + x) as usize];
+        let pixel = |x, y| {
+            let column = if left_handed { edge - 1 - x } else { x };
+            pixels[(y * edge + column) as usize]
+        };
+        // Opposite windings on the same two-sided fabric must keep facing
+        // sky (red) and ground (blue) after the viewmodel is mirrored.
+        let front = pixel(80, 80).color;
+        let back = pixel(90, 90).color;
+        assert!(front[0] > front[2], "left={left_handed} front={front:?}");
+        assert!(back[2] > back[0], "left={left_handed} back={back:?}");
         let background = pixel(0, 0);
         assert_eq!(background.color, [0.25, 0.25, 0.5, scene_alpha]);
         assert_eq!(background.depth, 1.0);
@@ -340,23 +356,33 @@ fn viewmodel_fixture(h_fov: f32, size: u32) -> NativeSkinnedModel {
         VIEWMODEL_FAR,
     );
     let mut positions = Vec::new();
+    let mut vertex = |x: f32, y: f32| {
+        let ndc_x = 2.0 * x / size as f32 - 1.0;
+        let ndc_y = 1.0 - 2.0 * y / size as f32;
+        let eye = Vec3::new(
+            6.0 * ndc_x / project.x_axis.x,
+            6.0 * ndc_y / project.y_axis.y,
+            -6.0,
+        );
+        positions.push(SOURCE_TO_EYE_MAT.inverse().transform_point3(eye).to_array());
+    };
     for (x, y) in [(0.0, 0.0), (48.0, 0.0), (0.0, 48.0), (48.0, 48.0)] {
         // Diagonal edges cross multiple subpixel sample positions.
         for (dx, dy) in [(5.13, 5.73), (42.31, 9.57), (9.61, 42.22)] {
-            let ndc_x = 2.0 * (x + dx) / size as f32 - 1.0;
-            let ndc_y = 1.0 - 2.0 * (y + dy) / size as f32;
-            let eye = Vec3::new(
-                6.0 * ndc_x / project.x_axis.x,
-                6.0 * ndc_y / project.y_axis.y,
-                -6.0,
-            );
-            positions.push(SOURCE_TO_EYE_MAT.inverse().transform_point3(eye).to_array());
+            vertex(x + dx, y + dy);
         }
+    }
+    // A front and a back face in the unused corner of the additive quadrant.
+    for (x, y) in [(76., 76.), (94., 94.)] {
+        vertex(x, y);
+        vertex(76., 94.);
+        vertex(94., 76.);
     }
     NativeSkinnedModel {
         role: NativeModelRole::FirstPerson,
         model_path: "fixture.vmdl".into(),
         ao_capsules: Vec::new(),
+        twist_constraints: Vec::new(),
         rig: None,
         attachments: Vec::new(),
         bones: vec![NativeActorBone {
@@ -366,32 +392,34 @@ fn viewmodel_fixture(h_fov: f32, size: u32) -> NativeSkinnedModel {
         }],
         inverse_binds: vec![identity],
         attach_inv_bind: identity,
+        thrown_bones: Vec::new(),
         positions,
-        normals: vec![[0.0, 0.0, 1.0]; 12],
+        normals: vec![[0.0, 0.0, 1.0]; 18],
         tangents: Vec::new(),
-        uvs: [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]].repeat(4),
-        uvs2: vec![[0.0; 2]; 12],
-        sss_curvatures: vec![None; 12],
-        joints: vec![[0; 4]; 12],
-        weights: vec![[255, 0, 0, 0]; 12],
-        indices: (0..12).collect(),
-        draws: (0..4)
+        uvs: [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]].repeat(6),
+        uvs2: vec![[0.0; 2]; 18],
+        sss_curvatures: vec![None; 18],
+        joints: vec![[0; 4]; 18],
+        weights: vec![[255, 0, 0, 0]; 18],
+        indices: (0..18).collect(),
+        draws: (0..5)
             .map(|i| NativeActorDraw {
                 first_index: i * 3,
-                index_count: 3,
+                index_count: if i == 4 { 6 } else { 3 },
                 material: i as usize,
             })
             .collect(),
         textures: Vec::new(),
         materials: [
-            (NativeAlphaMode::Opaque, [1.0, 0.0, 0.0], 1.0, false),
-            (NativeAlphaMode::Cutout, [1.0, 0.0, 0.0], 0.625, false),
-            (NativeAlphaMode::Blend, [0.0, 1.0, 0.0], 0.5, false),
-            (NativeAlphaMode::Blend, [0.0, 1.0, 0.0], 0.5, true),
+            (NativeAlphaMode::Opaque, [1.0, 0.0, 0.0], 1.0, false, true),
+            (NativeAlphaMode::Cutout, [1.0, 0.0, 0.0], 0.625, false, true),
+            (NativeAlphaMode::Blend, [0.0, 1.0, 0.0], 0.5, false, true),
+            (NativeAlphaMode::Blend, [0.0, 1.0, 0.0], 0.5, true, true),
+            (NativeAlphaMode::Opaque, [1.0; 3], 1.0, false, false),
         ]
         .into_iter()
         .map(
-            |(alpha_mode, linear_tint, alpha, additive)| NativeActorMaterial {
+            |(alpha_mode, linear_tint, alpha, additive, unlit)| NativeActorMaterial {
                 albedo: None,
                 normal: None,
                 normal_roughness_in_blue: false,
@@ -417,7 +445,7 @@ fn viewmodel_fixture(h_fov: f32, size: u32) -> NativeSkinnedModel {
                 alpha_cutout: alpha_mode == NativeAlphaMode::Cutout,
                 alpha_cutoff: 0.5,
                 additive,
-                unlit: true,
+                unlit,
                 two_sided: true,
                 metalness: 0.0,
                 reflectance: 0.04,

@@ -1,18 +1,88 @@
 use glam::{Mat4, Vec3};
+use vibe_cs_source_assets::MuzzleLayer;
 
 use super::{
     CombatFxSystem,
-    geometry::{c4_led_blink_pulse, smoothstep},
+    geometry::{c4_led_blink_pulse, particle_bias, particle_curve, smoothstep},
+    muzzle_bloom,
     pipeline::{FxFrameUniforms, FxMeshInstance},
     sprite_sheet::{
         append_barrel_aligned_quad, append_billboard_quad, append_oriented_quad,
-        append_tapered_ribbon_quad,
+        append_tapered_ribbon_quad, fit_sprite_quad, sample_blended_card,
     },
     types::{
-        DrawBatch, FxRenderParams, MAX_MESH_INSTANCES, MAX_SPRITE_QUADS, SHEET_COUNT, SheetId,
-        StaticMeshGpu,
+        ActiveParticle, DrawBatch, FlashExposure, FxRenderParams, HE_LENS_MODE, HE_LENS_OFFSET,
+        MAX_MESH_INSTANCES, MAX_SPRITE_QUADS, SHEET_COUNT, SheetId, StaticMeshGpu, TrailTime,
     },
 };
+
+impl ActiveParticle {
+    // Sample the visible part of a flash's exposure. The absolute lifetime
+    // still clips that exposure on the original shot clock.
+    pub(super) fn animation_age(&self) -> f32 {
+        let FlashExposure::Locked { step, hold } = self.exposure else {
+            return self.age;
+        };
+        let start = (self.age - step).max(0.);
+        f32::midpoint(start, self.age.min(self.life)) - hold.min(start)
+    }
+
+    pub(super) fn radius_at(&self, fraction: f32) -> f32 {
+        let weight = particle_bias(fraction, self.growth_bias);
+        self.size_start + (self.size_end - self.size_start) * weight
+    }
+
+    pub(super) fn fade_at(&self, fraction: f32) -> f32 {
+        let Some(duration) = self.fade_out_sec else {
+            return 1. - smoothstep(0.65, 1., fraction);
+        };
+        let remaining = self.life - self.age;
+        match self.exposure {
+            // Detached bursts already advanced to presentation time. Sample
+            // C_OP_FadeOut at that same age as size and animation. Integrating
+            // a further output frame erases short fades at low frame rates.
+            FlashExposure::Detached { .. } => smoothstep(0., duration, remaining),
+            FlashExposure::Locked { step, .. } => {
+                absolute_fade(remaining, duration, step.min(self.age))
+            }
+            FlashExposure::Instant => absolute_fade(remaining, duration, 0.),
+        }
+    }
+
+    pub(super) fn streak_at(&self, age: f32) -> f32 {
+        self.muzzle_trail
+            .as_ref()
+            .map_or(self.velocity_streak, |trail| {
+                let [min, max] = trail.time_limits;
+                let duration = match &trail.time {
+                    TrailTime::Ramp(rate) => self.velocity_streak + age * rate,
+                    TrailTime::Curve { knots, scale } => {
+                        particle_curve(knots, age / self.life) * scale
+                    }
+                };
+                let weight = if trail.length_fade_in > 0. {
+                    (age / trail.length_fade_in).min(1.)
+                } else {
+                    1.
+                };
+                (duration * weight).clamp(min, max)
+            })
+    }
+}
+
+// A short VPCF fade can begin and end between two captured frames.
+// Average its linear opacity over the first simulation step of this frame.
+fn absolute_fade(remaining: f32, duration: f32, exposure: f32) -> f32 {
+    let duration = duration.max(1e-5);
+    if exposure <= 0. {
+        return (remaining / duration).clamp(0., 1.);
+    }
+    let area = |time: f32| {
+        let ramp = time.clamp(0., duration);
+        (time - duration).max(0.) + ramp * ramp / (2. * duration)
+    };
+    ((area(remaining + exposure) - area(remaining)) / exposure).clamp(0., 1.)
+}
 
 /// Seconds over which a dropped magazine shrinks away at the end of its life.
 pub(super) const MAG_FADE_WINDOW_SEC: f32 = 0.35;
@@ -35,10 +105,11 @@ pub(super) fn mesh_fade_scale(life: f32, age: f32, window: f32) -> f32 {
 
 /// Clamped `(first_instance, count)` ranges for the casing -> mag -> debris instance groups, in
 /// the same order and `MAX_MESH_INSTANCES` clamp that `render_opaque_meshes` draws them.
-#[must_use]
-pub(super) fn mesh_instance_ranges(counts: [usize; 3]) -> [(usize, usize); 3] {
+pub(super) fn mesh_instance_ranges(
+    counts: impl IntoIterator<Item = usize>,
+) -> impl Iterator<Item = (usize, usize)> {
     let mut cursor = 0usize;
-    counts.map(|c| {
+    counts.into_iter().map(move |c| {
         let n = c.min(MAX_MESH_INSTANCES - cursor);
         let range = (cursor, n);
         cursor += n;
@@ -53,6 +124,18 @@ pub(super) fn sprite_quad_budget_left(index_len: usize) -> bool {
 }
 
 impl CombatFxSystem {
+    /// Keep upload and draw ranges identical when more than one weapon ejects brass.
+    fn mesh_batches(&self) -> impl Iterator<Item = (&StaticMeshGpu, usize, usize)> {
+        let meshes = self
+            .casing_meshes
+            .iter()
+            .chain([&self.mag_mesh, &self.debris_mesh]);
+        let ranges = mesh_instance_ranges(meshes.clone().map(|mesh| mesh.instances.len()));
+        meshes
+            .zip(ranges)
+            .filter_map(|(mesh, (first, count))| (count != 0).then_some((mesh, first, count)))
+    }
+
     /// Prepares GPU vertex/index/instance buffers and uniforms for this frame.
     pub fn prepare(
         &mut self,
@@ -134,20 +217,24 @@ impl CombatFxSystem {
 
         // World pass batches (`pov_overlay = false`), then POV muzzle overlay batches (`pov_overlay = true`).
         for &pov_overlay in &[false, true] {
+            let mut beams = Vec::new();
+            let camera = usize::from(pov_overlay);
+            self.muzzle_bloom[camera].clear();
             for &additive in &[false, true] {
                 if pov_overlay && !additive {
                     continue;
                 }
                 for sheet_idx in 0..SHEET_COUNT {
-                    let idx_start = self.cpu_sprite_indices.len() as u32;
-                    let mut muzzle_indices = 0;
-                    for (i, p) in self
+                    let mut normal_ranges = Vec::new();
+                    let mut normal_start = None;
+                    for p in self
                         .muzzle_flashes
                         .iter()
                         .chain(&self.particles)
-                        .enumerate()
+                        .chain(&self.sampled_particles)
                     {
-                        if p.age >= p.life
+                        if p.age < 0.
+                            || !p.visible()
                             || p.pov_overlay != pov_overlay
                             || p.additive != additive
                             || (p.sheet as usize) != sheet_idx
@@ -157,27 +244,84 @@ impl CombatFxSystem {
                         if !sprite_quad_budget_left(self.cpu_sprite_indices.len()) {
                             break;
                         }
-                        let t = (p.age / p.life.max(1e-4)).clamp(0.0, 1.0);
-                        let size = p.size_start + (p.size_end - p.size_start) * t;
-                        let mut fade = p.fade_out_sec.map_or_else(
-                            || 1.0 - smoothstep(0.65, 1.0, t),
-                            |duration| ((p.life - p.age) / duration.max(1e-5)).clamp(0., 1.),
-                        );
-                        if matches!(p.sheet, SheetId::MuzzleSmoke)
-                            && let Some([start, end]) =
-                                self.profiles.get("muzzleSmoke").and_then(|p| p.fade_size)
+                        let age = p.animation_age();
+                        let t = (age / p.life.max(1e-4)).clamp(0.0, 1.0);
+                        let mut size = p.radius_at(t);
+                        if let Some(max_size) =
+                            p.muzzle_trail.as_ref().and_then(|trail| trail.max_size)
                         {
+                            let clip = params.view_proj * p.pos.extend(1.);
+                            let scale = (params.view_proj * params.camera_up.extend(0.)).y.abs();
+                            size = size.min(max_size * clip.w.max(0.) / scale);
+                        }
+                        let mut fade = p.fade_at(t);
+                        let mut lens_centre = None;
+                        if p.mode == HE_LENS_MODE {
+                            // Visibility is sampled at CP0, not at each pixel of the streak.
+                            let cp = p.pos - HE_LENS_OFFSET;
+                            let clip = params.view_proj * cp.extend(1.);
+                            if clip.w <= 0. {
+                                continue;
+                            }
+                            lens_centre = Some([clip.x / clip.w, clip.y / clip.w]);
+                            if let Some(curve) = self
+                                .profiles
+                                .get("heLens")
+                                .and_then(|profile| profile.distance_alpha.as_ref())
+                            {
+                                let [near, far] = curve.input;
+                                let [start, end] = curve.output;
+                                let distance = params.eye_pos.distance(cp);
+                                let fraction = ((distance - near) / (far - near)).clamp(0., 1.);
+                                fade *=
+                                    particle_curve(&curve.curve, start + (end - start) * fraction);
+                            }
+                        }
+                        if let Some([start, end]) = p.fade_size {
                             // Large near-eye smoke sprites fade by projected size.
                             let clip = params.view_proj * p.pos.extend(1.0);
                             let scale = (params.view_proj * params.camera_up.extend(0.0)).y.abs();
                             fade *= 1.0 - smoothstep(start, end, size * scale / clip.w.max(1e-4));
                         }
                         let color = [p.color[0], p.color[1], p.color[2], p.color[3] * fade];
-                        let uv = self.sheets[sheet_idx]
-                            .uv_at_seq(p.seq_seed, p.manual_frame.unwrap_or(t));
-                        let vp = [p.soft_depth, p.mode, p.lit_factor, p.bloom_ratio];
-                        if p.velocity_streak > 0.0 && p.vel.length_squared() > 1.0 {
-                            let tail = p.pos - p.vel * p.velocity_streak;
+                        let frame = p.manual_frame.map_or_else(
+                            || particle_bias(t, p.frame_bias),
+                            |[start, rate]| (start + age * rate).clamp(0., 1.),
+                        );
+                        let fit_card = p.muzzle_layer.is_some()
+                            || p.ribbon_tail.is_some()
+                            || matches!(p.sheet, SheetId::BloodTop | SheetId::BloodCore)
+                            || p.sheet == SheetId::MuzzleAlternate
+                                && p.mode == super::blood::BLOOD_MIST_MODE
+                            || p.sheet == SheetId::MuzzleBeam
+                            || p.sheet == SheetId::MuzzleFire && p.manual_frame.is_some();
+                        let card = self.sheets[sheet_idx].sample_card(p.seq_seed, frame, fit_card);
+                        let uv = card.frame.cropped;
+                        // SHEET point crops are timed, fully transparent frames.
+                        if fit_card && uv[0] >= uv[2] {
+                            continue;
+                        }
+                        let first_vertex = self.cpu_sprite_verts.len();
+                        let first_index = self.cpu_sprite_indices.len() as u32;
+                        let extra = if p.sheet == SheetId::BloodTop || p.ribbon_tail.is_some() {
+                            p.source_alpha_zero
+                        } else {
+                            p.bloom_ratio
+                        };
+                        // Negative depth marks a first-person sprite. Its full-size
+                        // colour is drawn before the gun, its bloom after the gun.
+                        let depth = if pov_overlay { -1. } else { p.soft_depth };
+                        let vp = match p.muzzle_layer {
+                            Some(MuzzleLayer::Ring(blend)) => [depth, 6., blend, extra],
+                            Some(MuzzleLayer::BloomSteam(blend)) => [depth, 7., blend, extra],
+                            None => [depth, p.mode, p.lit_factor, extra],
+                        };
+                        let streak = p.streak_at(age);
+                        if p.muzzle_trail.is_some() && streak <= 0. {
+                            continue;
+                        }
+                        let mut trail_taper = None;
+                        if let Some(tail) = p.ribbon_tail {
                             append_tapered_ribbon_quad(
                                 &mut self.cpu_sprite_verts,
                                 &mut self.cpu_sprite_indices,
@@ -185,9 +329,51 @@ impl CombatFxSystem {
                                 p.pos,
                                 params.eye_pos,
                                 size,
-                                0.22,
+                                1.,
                                 uv,
-                                color,
+                                [color, color],
+                                vp,
+                            );
+                        } else if streak > 0.0 && p.vel.length_squared() > 1.0 {
+                            let tail = p.pos - p.vel * streak;
+                            let (taper, tail_color, uv) = match &p.muzzle_trail {
+                                // Both wispy_steam_set and spark.vtex reverse V for trails.
+                                Some(trail) => {
+                                    if matches!(p.sheet, SheetId::MuzzleBeam | SheetId::Tracer) {
+                                        trail_taper = Some(trail.radius_taper);
+                                    }
+                                    if let Some(layers) = &trail.bloom_layers {
+                                        beams.push(muzzle_bloom::Beam {
+                                            tail,
+                                            head: p.pos,
+                                            width: size,
+                                            alpha: color[3],
+                                            soft_depth: depth,
+                                            card: card.clone(),
+                                            seq_seed: p.seq_seed,
+                                            frame,
+                                            layers: layers.clone(),
+                                        });
+                                    }
+                                    let [r, g, b] = trail.tail_color;
+                                    (
+                                        trail.radius_taper,
+                                        [r, g, b, color[3]],
+                                        [uv[0], uv[3], uv[2], uv[1]],
+                                    )
+                                }
+                                None => (0.22, color, uv),
+                            };
+                            append_tapered_ribbon_quad(
+                                &mut self.cpu_sprite_verts,
+                                &mut self.cpu_sprite_indices,
+                                tail,
+                                p.pos,
+                                params.eye_pos,
+                                size,
+                                taper,
+                                uv,
+                                [tail_color, color],
                                 vp,
                             );
                         } else if let Some(barrel_dir) = p.barrel_axis {
@@ -218,7 +404,7 @@ impl CombatFxSystem {
                             append_billboard_quad(
                                 &mut self.cpu_sprite_verts,
                                 &mut self.cpu_sprite_indices,
-                                p.pos,
+                                p.pos - p.vel * (p.age - age),
                                 params.camera_right,
                                 params.camera_up,
                                 size,
@@ -229,15 +415,48 @@ impl CombatFxSystem {
                                 vp,
                             );
                         }
-                        if !pov_overlay && i < self.muzzle_flashes.len() && p.bloom_ratio > 0.0 {
-                            muzzle_indices = self.cpu_sprite_indices.len() as u32 - idx_start;
+                        if let Some(centre) = lens_centre {
+                            for v in &mut self.cpu_sprite_verts[first_vertex..] {
+                                v.card_uv = centre;
+                            }
+                        }
+                        if (fit_card || trail_taper.is_some())
+                            && let Some(quad) =
+                                self.cpu_sprite_verts[first_vertex..].first_chunk_mut()
+                        {
+                            fit_sprite_quad(quad, &card, trail_taper);
+                            if card.weight > 0.
+                                && let Some(scale) = p.motion_scale
+                            {
+                                self.sheets[sheet_idx].apply_motion(quad, p.seq_seed, frame, scale);
+                            }
+                            if let Some(MuzzleLayer::BloomSteam(_)) = p.muzzle_layer
+                                && let Some(steam) = &self.pipelines.steam_sequence
+                            {
+                                muzzle_bloom::place_steam(quad, &sample_blended_card(steam, frame));
+                            }
+                        }
+                        if p.bloom_ratio > 0. {
+                            muzzle_bloom::record(
+                                &mut self.muzzle_bloom[camera],
+                                p.sheet,
+                                first_index..self.cpu_sprite_indices.len() as u32,
+                                p.bloom_lighten,
+                            );
+                        }
+                        if p.bloom_only {
+                            if let Some(start) = normal_start.take() {
+                                normal_ranges.push(start..first_index);
+                            }
+                        } else if normal_start.is_none() {
+                            normal_start = Some(first_index);
                         }
                     }
 
-                    // Append bullet tracers & C4 LED/cookie in their world additive sheets.
-                    if !pov_overlay && additive && sheet_idx == SheetId::Tracer as usize {
-                        self.append_tracer_quads(params.eye_pos);
+                    if let Some(start) = normal_start {
+                        normal_ranges.push(start..self.cpu_sprite_indices.len() as u32);
                     }
+
                     if !pov_overlay && additive && sheet_idx == SheetId::C4Led as usize {
                         self.append_c4_led_quad(params.camera_right, params.camera_up);
                     }
@@ -245,22 +464,36 @@ impl CombatFxSystem {
                         self.append_c4_cookie_quad();
                     }
 
-                    let idx_count = self.cpu_sprite_indices.len() as u32 - idx_start;
-                    if idx_count > 0 {
+                    for range in normal_ranges {
+                        if range.is_empty() {
+                            continue;
+                        }
                         self.draw_batches.push(DrawBatch {
                             sheet_idx,
                             additive,
                             pov_overlay,
-                            index_start: idx_start,
-                            index_count: idx_count,
-                            muzzle_indices,
+                            index_start: range.start,
+                            index_count: range.end - range.start,
                         });
                     }
                 }
             }
+            muzzle_bloom::append_beams(
+                &mut self.muzzle_bloom[camera],
+                &beams,
+                &self.sheets[SheetId::MuzzleFlame as usize],
+                params.eye_pos,
+                &mut self.cpu_sprite_verts,
+                &mut self.cpu_sprite_indices,
+            );
         }
 
-        self.append_screen_damage(params.viewport_width, params.viewport_height);
+        // Shared sheets also carry impact and muzzle sparks. Keep the actual
+        // bullets together so smoke can defer only the flying trails and ropes.
+        let tracer_start = self.draw_batches.len();
+        self.append_tracer_quads(params.eye_pos);
+        self.tracer_batches = tracer_start..self.draw_batches.len();
+        self.append_screen_damage();
         if !self.cpu_sprite_verts.is_empty() {
             queue.write_buffer(
                 &self.sprite_vb,
@@ -275,26 +508,35 @@ impl CombatFxSystem {
         }
 
         // 2) Pack instanced 3D mesh transforms (casings, mags, debris; flying grenades use VPK world models).
-        self.casing_instances.clear();
-        self.mag_instances.clear();
-        self.debris_instances.clear();
+        for mesh in self
+            .casing_meshes
+            .iter_mut()
+            .chain([&mut self.mag_mesh, &mut self.debris_mesh])
+        {
+            mesh.instances.clear();
+        }
 
         for b in &self.casings_and_mags {
             let fade = mesh_fade_scale(b.life, b.age, MAG_FADE_WINDOW_SEC);
             if fade <= 1e-3 {
                 continue;
             }
-            let mat = Mat4::from_scale_rotation_translation(b.scale * fade, b.rot, b.pos);
-            let inst = FxMeshInstance {
+            let mat =
+                Mat4::from_scale_rotation_translation(b.scale * fade, b.model_rotation(), b.pos);
+            let mesh = match b.casing {
+                Some(casing) => &mut self.casing_meshes[casing.model],
+                None => &mut self.mag_mesh,
+            };
+            mesh.instances.push(FxMeshInstance {
                 model: mat.to_cols_array_2d(),
                 color: [b.color[0], b.color[1], b.color[2], b.color[3] * fade],
-                material: [b.metalness, b.roughness, 0.0, 0.0],
-            };
-            if b.is_mag {
-                self.mag_instances.push(inst);
-            } else {
-                self.casing_instances.push(inst);
-            }
+                material: [
+                    b.metalness,
+                    b.roughness,
+                    0.0,
+                    if mesh.material.is_some() { 1. } else { 0. },
+                ],
+            });
         }
 
         for d in &self.debris_shards {
@@ -303,7 +545,7 @@ impl CombatFxSystem {
                 continue;
             }
             let mat = Mat4::from_scale_rotation_translation(d.scale * fade, d.rot, d.pos);
-            self.debris_instances.push(FxMeshInstance {
+            self.debris_mesh.instances.push(FxMeshInstance {
                 model: mat.to_cols_array_2d(),
                 color: [d.color[0], d.color[1], d.color[2], d.color[3] * fade],
                 material: [d.metalness, d.roughness, 0.0, 0.0],
@@ -313,20 +555,12 @@ impl CombatFxSystem {
         // Upload casing -> mag -> debris slices at running offsets (same order & clamp as
         // `render_opaque_meshes`) without a per-frame concatenation allocation.
         let stride = std::mem::size_of::<FxMeshInstance>();
-        let groups = [
-            &self.casing_instances,
-            &self.mag_instances,
-            &self.debris_instances,
-        ];
-        let ranges = mesh_instance_ranges(groups.map(Vec::len));
-        for (group, (first, n)) in groups.into_iter().zip(ranges) {
-            if n > 0 {
-                queue.write_buffer(
-                    &self.instance_buf,
-                    (first * stride) as u64,
-                    bytemuck::cast_slice(&group[..n]),
-                );
-            }
+        for (mesh, first, count) in self.mesh_batches() {
+            queue.write_buffer(
+                &self.instance_buf,
+                (first * stride) as u64,
+                bytemuck::cast_slice(&mesh.instances[..count]),
+            );
         }
     }
 
@@ -384,41 +618,47 @@ impl CombatFxSystem {
 
     /// Depth-writing instanced rigid-body props (casings, mags, flying grenades, debris); drawn
     /// inside the opaque world pass.
-    pub fn render_opaque_meshes<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
+    pub fn render_opaque_meshes<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'a>,
+        map_lighting: &'a wgpu::BindGroup,
+        shadows: &'a wgpu::BindGroup,
+    ) {
         let Some(frame_bg) = &self.prepared_mesh_frame_bg else {
             return;
         };
-        let mut inst_cursor = 0u32;
-        let mesh_groups: [(&StaticMeshGpu, usize); 3] = [
-            (&self.casing_mesh, self.casing_instances.len()),
-            (&self.mag_mesh, self.mag_instances.len()),
-            (&self.debris_mesh, self.debris_instances.len()),
-        ];
-        let any_mesh = mesh_groups.iter().any(|(_, c)| *c > 0);
-        if any_mesh {
+        let mut batches = self.mesh_batches().peekable();
+        if batches.peek().is_some() {
             pass.set_pipeline(&self.pipelines.mesh_opaque);
             pass.set_bind_group(0, frame_bg, &[]);
+            pass.set_bind_group(1, map_lighting, &[]);
+            pass.set_bind_group(3, shadows, &[]);
             pass.set_vertex_buffer(1, self.instance_buf.slice(..));
-            for (mesh, count) in mesh_groups {
-                if count == 0 || inst_cursor as usize >= MAX_MESH_INSTANCES {
-                    continue;
-                }
-                let draw_n = (count as u32).min(MAX_MESH_INSTANCES as u32 - inst_cursor);
+            for (mesh, first, count) in batches {
+                let material = mesh
+                    .material
+                    .as_ref()
+                    .map_or(&self.pipelines.untextured_mesh, |(bg, _)| bg);
+                pass.set_bind_group(2, material, &[]);
                 pass.set_vertex_buffer(0, mesh.vb.slice(..));
                 pass.set_index_buffer(mesh.ib.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..mesh.index_count, 0, inst_cursor..(inst_cursor + draw_n));
-                inst_cursor += draw_n;
+                pass.draw_indexed(0..mesh.index_count, 0, first as u32..(first + count) as u32);
             }
         }
     }
 
     /// Soft-depth sprite billboards, ribbons & C4 glow; drawn in the read-only-depth Pass 3.
-    pub fn render_translucent<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
+    pub fn render_translucent<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, defer_tracers: bool) {
         let Some(frame_bg) = &self.prepared_frame_bg else {
             return;
         };
         let mut bound = false;
-        for batch in self.draw_batches.iter().filter(|b| !b.pov_overlay) {
+        let batches = if defer_tracers {
+            &self.draw_batches[..self.tracer_batches.start]
+        } else {
+            &self.draw_batches
+        };
+        for (index, batch) in batches.iter().enumerate().filter(|(_, b)| !b.pov_overlay) {
             if !bound {
                 pass.set_vertex_buffer(0, self.sprite_vb.slice(..));
                 pass.set_index_buffer(self.sprite_ib.slice(..), wgpu::IndexFormat::Uint32);
@@ -426,13 +666,64 @@ impl CombatFxSystem {
             }
             pass.set_pipeline(if batch.additive {
                 &self.pipelines.sprite_additive
+            } else if self.tracer_batches.contains(&index) {
+                &self.pipelines.tracer_blend_add
             } else {
                 &self.pipelines.sprite_alpha
             });
             pass.set_bind_group(0, frame_bg, &[]);
             pass.set_bind_group(1, &self.sheets[batch.sheet_idx].bind_group, &[]);
             pass.draw_indexed(
-                batch.index_start..(batch.index_start + batch.index_count),
+                batch.index_start..batch.index_start + batch.index_count,
+                0,
+                0..1,
+            );
+        }
+    }
+
+    pub(crate) fn has_tracers(&self) -> bool {
+        !self.tracer_batches.is_empty()
+    }
+
+    pub(crate) fn render_smoke_tracers(
+        &mut self,
+        device: &wgpu::Device,
+        pass: &mut wgpu::RenderPass<'_>,
+        moments: &wgpu::TextureView,
+    ) {
+        if self
+            .tracer_smoke_bg
+            .as_ref()
+            .is_none_or(|(view, _)| view != moments)
+        {
+            let bg = super::sprite_sheet::create_sheet_bind_group(
+                device,
+                &self.pipelines.tracer_smoke_bgl,
+                [moments],
+                "fx-tracer-smoke-bg",
+            );
+            self.tracer_smoke_bg = Some((moments.clone(), bg));
+        }
+        let (_, smoke) = self
+            .tracer_smoke_bg
+            .as_ref()
+            .expect("prepared smoke moments");
+        // As in the world pass, rope fragments soften against the resolved
+        // read-only depth. The mesh binding has a zero-depth placeholder.
+        let frame = self.prepared_frame_bg.as_ref().expect("prepared frame");
+        pass.set_vertex_buffer(0, self.sprite_vb.slice(..));
+        pass.set_index_buffer(self.sprite_ib.slice(..), wgpu::IndexFormat::Uint32);
+        for batch in &self.draw_batches[self.tracer_batches.clone()] {
+            pass.set_pipeline(if batch.additive {
+                &self.pipelines.tracer_smoke
+            } else {
+                &self.pipelines.tracer_smoke_alpha
+            });
+            pass.set_bind_group(0, frame, &[]);
+            pass.set_bind_group(1, &self.sheets[batch.sheet_idx].bind_group, &[]);
+            pass.set_bind_group(2, smoke, &[]);
+            pass.draw_indexed(
+                batch.index_start..batch.index_start + batch.index_count,
                 0,
                 0..1,
             );
@@ -441,26 +732,50 @@ impl CombatFxSystem {
 
     #[must_use]
     pub fn has_world_bloom(&self) -> bool {
-        self.draw_batches.iter().any(|b| b.muzzle_indices != 0)
+        !self.muzzle_bloom[0].is_empty()
     }
 
-    /// The quarter-resolution target has no depth attachment. Sample the
-    /// resolved full-resolution world depth so a wall still hides the flash.
-    pub fn render_world_bloom<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
+    /// In the quarter-resolution pass, world and POV particles sample the
+    /// resolved depth of their own camera before the bloom pyramid blurs them.
+    pub(crate) fn render_muzzle_bloom(
+        &mut self,
+        device: &wgpu::Device,
+        pass: &mut wgpu::RenderPass<'_>,
+        pov_depth: Option<&wgpu::TextureView>,
+    ) {
         let Some(frame_bg) = &self.prepared_frame_bg else {
             return;
         };
-        pass.set_pipeline(&self.pipelines.sprite_world_bloom);
-        pass.set_bind_group(0, frame_bg, &[]);
+        if let Some(depth) = pov_depth
+            && self
+                .pov_bloom_bg
+                .as_ref()
+                .is_none_or(|(view, _)| view != depth)
+        {
+            let bg = self
+                .pipelines
+                .create_frame_bind_group(device, &self.frame_buf, Some(depth));
+            self.pov_bloom_bg = Some((depth.clone(), bg));
+        }
+        let pov = pov_depth.and(self.pov_bloom_bg.as_ref()).map(|(_, bg)| bg);
+        let frames = std::iter::once(frame_bg).chain(pov).enumerate();
         pass.set_vertex_buffer(0, self.sprite_vb.slice(..));
         pass.set_index_buffer(self.sprite_ib.slice(..), wgpu::IndexFormat::Uint32);
-        for batch in self.draw_batches.iter().filter(|b| b.muzzle_indices != 0) {
-            pass.set_bind_group(1, &self.sheets[batch.sheet_idx].bind_group, &[]);
-            pass.draw_indexed(
-                batch.index_start..batch.index_start + batch.muzzle_indices,
-                0,
-                0..1,
-            );
+        for (lighten, pipeline) in [
+            (false, &self.pipelines.sprite_world_bloom),
+            (true, &self.pipelines.sprite_lighten_bloom),
+        ] {
+            pass.set_pipeline(pipeline);
+            for (camera, bg) in frames.clone() {
+                pass.set_bind_group(0, bg, &[]);
+                for batch in self.muzzle_bloom[camera]
+                    .iter()
+                    .filter(|b| b.lighten == lighten)
+                {
+                    pass.set_bind_group(1, &self.sheets[batch.sheet as usize].bind_group, &[]);
+                    pass.draw_indexed(batch.indices.clone(), 0, 0..1);
+                }
+            }
         }
     }
 
@@ -470,7 +785,7 @@ impl CombatFxSystem {
     }
 
     /// Renders POV muzzle flash sprites after smoke on 1x `resolve_hdr_view`.
-    pub fn render_pov_overlay<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
+    pub fn render_pov_overlay(&self, pass: &mut wgpu::RenderPass<'_>) {
         let Some(frame_bg) = &self.prepared_mesh_frame_bg else {
             return;
         };
@@ -491,4 +806,12 @@ impl CombatFxSystem {
             );
         }
     }
+}
+
+#[test]
+fn capture_integrates_the_locked_muzzle_fade_and_preserves_instant_samples() {
+    assert!((absolute_fade(0.005, 0.01, 0.) - 0.5).abs() < 1e-6);
+    // The frame contains 10 ms at full strength, a 10 ms linear fade, and 10 ms of darkness.
+    assert!((absolute_fade(-0.01, 0.01, 0.03) - 0.5).abs() < 1e-6);
+    assert_eq!(absolute_fade(-0.04, 0.01, 0.03), 0.);
 }

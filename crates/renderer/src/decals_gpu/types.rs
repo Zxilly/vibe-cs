@@ -93,10 +93,6 @@ impl CollisionTriangle {
         let max = self.a.max(self.b).max(self.c);
         (min, max)
     }
-
-    pub(super) fn centroid(&self) -> Vec3 {
-        (self.a + self.b + self.c) * (1.0 / 3.0)
-    }
 }
 
 /// Result of a world surface raycast or ground probe against [`WorldCollisionBvh`].

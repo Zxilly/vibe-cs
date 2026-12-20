@@ -8,7 +8,7 @@ use crate::{
 use super::{
     NativeReplayStore, ReplayDecalCursor, ReplayViewControl, camera, event_tick,
     frames::{Player, Projectile, ReplayFrames},
-    interpolation::{Bracket, Remote},
+    interpolation::{Bracket, Flight, Remote},
     lerp_vec,
     supplements::{ReplayBombPhase, ReplayBombTransition, Rounds},
     tick_window,
@@ -42,6 +42,11 @@ impl NativeReplayStore {
         let mut snapshot = SceneFrameSnapshot {
             tick,
             tick_rate,
+            server_time_sec: self
+                .data
+                .replay
+                .server_tick_offset
+                .map(|offset| ((tick + offset) / tick_rate) as f32),
             mode: control.mode,
             selected_player_id: control.selected_player_id.clone(),
             show_players: control.show_players,
@@ -64,7 +69,11 @@ impl NativeReplayStore {
             },
             flash_mode: Some(RenderFlashMode::Observer),
             round_number: round.and_then(|index| self.rounds.number(index)),
-            dropped_weapons: self.drops.at(round, tick),
+            dropped_weapons: self.data.combat.drops.at(
+                round_start,
+                tick,
+                super::RemoteTime::new(tick, tick_rate, control.shot),
+            ),
             dynamic_props: self
                 .data
                 .props
@@ -76,13 +85,21 @@ impl NativeReplayStore {
 
         let fires = &self.data.combat.fires[tick_window(
             &self.data.combat.fires,
-            event_start,
+            window_start(1.0),
             tick,
             |fire| f64::from(fire.tick),
         )];
         let mut firing_players = 0u64;
         for fire in fires {
-            firing_players |= 1u64 << fire.actor;
+            if f64::from(fire.tick) >= event_start {
+                firing_players |= 1u64 << fire.actor;
+            } else if !crate::animation_rig::is_bolt_action_weapon(Some(fire.weapon))
+                && !matches!(fire.weapon, 27 | 29 | 35)
+            {
+                continue;
+            }
+            // Pump and bolt actions eject up to 0.8 s after the shot. Keep
+            // the trigger for their animation without extending firing state.
             snapshot.events.push(fire.event(&self.data.replay));
         }
         if let Some(bracket) = Bracket::new(&self.data.replay, &self.rounds, tick) {
@@ -140,7 +157,7 @@ impl NativeReplayStore {
                 .map(ReplayBombTransition::render_event),
         );
         self.decals
-            .apply(&self.data.combat, bombs, decal_cursor, &mut snapshot, round);
+            .apply(&self.data, bombs, decal_cursor, &mut snapshot, round);
         snapshot
     }
 
@@ -165,9 +182,8 @@ impl NativeReplayStore {
         };
         look.apply(&mut state);
         equipment.motion.apply_weapon(&mut state);
-        player
-            .motion
-            .apply(&mut state, bracket.a.tick, tick, self.tick_rate());
+        state.weapon_inspect = bracket.weapon_inspect(equipment, tick);
+        player.motion.apply(&mut state);
         bracket.player(player, remote, tick, self.tick_rate(), &mut state);
         (state, look.side)
     }
@@ -195,7 +211,8 @@ impl NativeReplayStore {
             .iter()
             .find(|p| p.alive && replay.player_id(p.actor) == selected)?;
         let remote = Bracket::remote(replay, &self.rounds, tick, Some(shot));
-        let (state, _) = self.player_state(&bracket, player, remote.as_ref(), tick);
+        let (mut state, _) = self.player_state(&bracket, player, remote.as_ref(), tick);
+        self.apply_pov_landing(player, tick, Some(shot), &mut state);
         Some(crate::scene::ReplayCameraPose::observer(
             &state,
             tick,
@@ -230,26 +247,46 @@ impl NativeReplayStore {
             state.firing = firing_players & (1u64 << player.actor) != 0;
             snapshot.players.push(state);
         }
+        let pov_index = snapshot
+            .mode
+            .and_then(|mode| crate::scene::active_pov_player(mode, snapshot))
+            .and_then(|pov| {
+                bracket
+                    .a
+                    .players
+                    .iter()
+                    .position(|p| replay.player_id(p.actor) == pov.id)
+            });
+        if let Some(index) = pov_index {
+            self.apply_pov_landing(
+                &bracket.a.players[index],
+                tick,
+                clock,
+                &mut snapshot.players[index],
+            );
+        }
 
-        let following: HashMap<_, _> = bracket
-            .b
-            .projectiles
-            .iter()
-            .map(|projectile| (projectile.id, projectile))
-            .collect();
-        for projectile in bracket.a.projectiles.iter().filter(|effect| effect.active) {
-            let team = projectile
+        // The live list owns lifetime and phase transitions. Delay only a
+        // still-active flight, so a detonation never leaves a second canister.
+        for live in bracket.a.projectiles.iter().filter(|effect| effect.active) {
+            let motion = if live.flying {
+                let flight = if pov_index.is_some() {
+                    remote.as_ref().and_then(|r| r.flight(&self.rounds, live))
+                } else {
+                    bracket.flight(live.id)
+                };
+                let Some(flight) = flight else { continue };
+                Some(flight)
+            } else {
+                None
+            };
+            let team = live
                 .owner
                 .and_then(|owner| teams.get(replay.text(owner)).copied())
                 .map(str::to_owned);
-            snapshot.utilities.push(sample_utility(
-                replay,
-                projectile,
-                following.get(&projectile.id).copied(),
-                bracket,
-                team,
-                tick,
-            ));
+            snapshot
+                .utilities
+                .push(sample_utility(replay, live, motion, tick, team));
         }
 
         if let Some(bomb) = &bracket.a.bomb {
@@ -278,14 +315,36 @@ impl NativeReplayStore {
     }
 }
 
+/// The flying canister disappears before the inferno entity is created.
+/// Match its final packet by owner, type and plausible travel distance.
+fn impact_velocity(replay: &ReplayFrames, effect: &Projectile) -> Option<[f32; 3]> {
+    let owner = effect.owner?;
+    let before = replay.frames.partition_point(|f| f.tick < effect.start);
+    for frame in replay.frames[..before].iter().rev() {
+        let dt = (f64::from(effect.start - frame.tick) / replay.fidelity.tick_rate) as f32;
+        if dt > 0.125 {
+            break;
+        }
+        if let Some(flight) = frame
+            .projectiles
+            .iter()
+            .find(|p| p.flying && p.owner == Some(owner) && p.kind == effect.kind)
+        {
+            let delta = glam::Vec3::from(effect.position) - glam::Vec3::from(flight.position);
+            return (delta.length() <= 1050.0 * dt + 8.0).then(|| (delta / dt).to_array());
+        }
+    }
+    None
+}
+
 fn sample_utility(
     replay: &ReplayFrames,
     projectile: &Projectile,
-    following: Option<&Projectile>,
-    bracket: &Bracket<'_>,
+    motion: Option<Flight>,
+    live_tick: f64,
     team: Option<String>,
-    tick: f64,
 ) -> RenderUtilityState {
+    let tick = motion.as_ref().map_or(live_tick, |flight| flight.tick);
     let tick_rate = replay.fidelity.tick_rate;
     let remaining = (f64::from(projectile.end) - tick).max(0.0) / tick_rate;
     let age = (tick - f64::from(projectile.start)).max(0.0) / tick_rate;
@@ -295,6 +354,7 @@ fn sample_utility(
         team,
         kind: replay.text(projectile.kind).to_lowercase(),
         position: projectile.position,
+        angles: projectile.angles,
         age_sec: age as f32,
         duration_sec: (duration > 0.0).then_some(duration as f32),
         flying: projectile.flying,
@@ -316,17 +376,18 @@ fn sample_utility(
         state.flying = false;
         state.radius = projectile.radius.unwrap_or(120.0);
         state.fire_cells = projectile.flames.to_vec();
+        if kind == "incendiary" && age < 1.5 {
+            state.velocity = impact_velocity(replay, projectile);
+        }
         return state;
     }
     state.radius = projectile
         .radius
         .unwrap_or(if state.kind == "smoke" { 144.0 } else { 72.0 });
-    if projectile.flying
-        && let Some(next) = following
-    {
-        let (pos, vel) = bracket.projectile_ballistic(projectile, next);
-        state.position = pos;
-        state.velocity = vel;
+    if let Some(flight) = motion {
+        state.position = flight.position;
+        state.velocity = flight.velocity;
+        state.angles = flight.angles;
     }
     if let Some(field) = projectile
         .smoke

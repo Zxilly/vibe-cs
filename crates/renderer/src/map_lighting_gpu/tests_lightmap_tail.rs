@@ -122,7 +122,7 @@ fn generic_combos_use_authored_specular_and_directional_irradiance() {
         "((irradiance - ambient) / direction.z) * max(0.0, dot(direction, tangent_n))",
         "irr = generic_directional_irradiance(lm_irr, lm_dir, tangent_n, curvature);",
         "if (!is_generic && has_vlight)",
-        "sun_vis = select(in.vlight.a, 1.0, is_generic);",
+        "sun_vis = in.vlight.a;",
         "sun_vis = select(min(sun_vis, csm), sun_vis * csm, is_generic);",
         "ao = min(mix(1.0, 2.0 * ao, mat.generic_ao_scale.x), 1.0);",
         "(flags1 & (1u << 27u)) != 0u",

@@ -88,22 +88,6 @@ impl RagdollRig {
     }
 }
 
-/// Converts a CS2 death force vector into a clamped impact velocity (Source units/s).
-#[must_use]
-pub fn ragdoll_impact(force: [f32; 3], direction_only: bool, strength: f32) -> [f32; 3] {
-    let force = Vec3::from_array(force).as_dvec3();
-    let magnitude = force.length();
-    if !magnitude.is_finite() || magnitude < 1e-8 {
-        return [0.0; 3];
-    }
-    let scale = if direction_only {
-        f64::from(strength)
-    } else {
-        0.0048
-    };
-    (force * scale.min(145.0 / magnitude)).as_vec3().to_array()
-}
-
 fn bone_scale(bone: NativeBoneTransform) -> f32 {
     if bone.scale.is_finite() && bone.scale > 0.001 {
         bone.scale

@@ -51,7 +51,7 @@ fn weapon_sun_specular_has_no_cloth_lobe() {
         "if ((flags & FLAG_PACKED_SURFACE) != 0u) {",
         "if ((flags & FLAG_HAS_NORMAL) != 0u)",
     );
-    assert!(packed.contains("if (is_weapon) {\n                sticker_cov = rm.a;\n            } else {\n                cloth = rm.a;"));
+    assert!(packed.contains("if (is_weapon) {\n                pearlescence_mask = rm.a;\n            } else {\n                cloth = rm.a;"));
     assert!(
         ACTOR_PBR.contains(
             "select(cloth, 0.0, is_weapon), dot(roughness_axes, vec2<f32>(0.5)), shade_n);"

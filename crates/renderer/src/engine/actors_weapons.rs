@@ -13,7 +13,7 @@ use crate::{
 
 use super::{
     NativeSceneEngine,
-    cosmetics::evaluate_cosmetic_weapon_skin,
+    cosmetics::{evaluate_cosmetic_weapon_skin, resolve_model_ref_parts},
     mount_select::{DEFUSER_ITEM_NAME, MountedItem, select_secondary_mounts},
     types::{ModelRef, QueuedCosmetic, hash_u64},
 };
@@ -30,16 +30,12 @@ impl NativeSceneEngine {
     ) -> Option<(ModelRef, Vec<Mat4>)> {
         let a_ref = agent_ref?;
         let agent = self.resolve_model_ref(&a_ref).expect("agent model exists");
-        let skel_map: Vec<_> = agent
-            .bone_names
-            .iter()
-            .map(|n| rig.bone_index.get(&n.to_ascii_lowercase()).copied())
-            .collect();
         let (mw, palette) = rig.build_agent_skin_palette(
             pose,
             &agent.bone_parents,
             &agent.bone_bind,
-            &skel_map,
+            &agent.bone_names,
+            &agent.twist_constraints,
             &agent.inverse_binds,
         );
         let capsules = agent.ao_capsules.clone();
@@ -112,10 +108,13 @@ impl NativeSceneEngine {
             player.weapon_nametag.as_deref(),
             player.weapon_charm.as_ref(),
             false,
+            Some(&player.team),
         ) && let Some(wpn) = self.resolve_model_ref(&w_ref)
         {
             let weapon_world =
                 rig.held_weapon_world_matrix(pose, wpn.rig.as_deref(), wpn.attach_inv_bind);
+            let casing = pose.weapon_tracks.casing_event(&rig.kit);
+            let left = casing.is_some_and(|event| event.attachment == "shell_eject2");
 
             let (wpn_world_bones, wpn_palette, muzzle_base) = if let Some(split) = &wpn.dual_grip {
                 let (local_world, local_pal) = evaluate_cosmetic_weapon_skin(
@@ -136,7 +135,7 @@ impl NativeSceneEngine {
                         (prefix * Mat4::from_cols_array_2d(&cols)).to_cols_array_2d()
                     })
                     .collect();
-                (local_world, pal, sides[2])
+                (local_world, pal, sides[if left { 0 } else { 2 }])
             } else {
                 let (w_bones, pal) = evaluate_cosmetic_weapon_skin(
                     rig,
@@ -148,13 +147,21 @@ impl NativeSceneEngine {
                 (w_bones, pal, weapon_world)
             };
 
-            let eject = wpn
-                .world_attachment_matrix("weapon_eject", &wpn_world_bones, muzzle_base)
-                .or_else(|| {
-                    wpn.world_attachment_matrix("shell_eject", &wpn_world_bones, muzzle_base)
-                });
+            let eject = casing.and_then(|event| {
+                let transform = wpn
+                    .world_attachment_matrix(event.attachment, &wpn_world_bones, muzzle_base)
+                    .or_else(|| {
+                        wpn.world_attachment_matrix("weapon_eject", &wpn_world_bones, muzzle_base)
+                    })?;
+                Some(crate::fx_gpu::EjectionPort { event, transform })
+            });
+            let muzzle = if left {
+                "muzzle_flash2"
+            } else {
+                "muzzle_flash"
+            };
             if let Some(muzzle_m) =
-                wpn.world_attachment_matrix("muzzle_flash", &wpn_world_bones, muzzle_base)
+                wpn.world_attachment_matrix(muzzle, &wpn_world_bones, muzzle_base)
             {
                 player_muzzle_transforms.insert(
                     player.id.clone(),
@@ -229,6 +236,7 @@ impl NativeSceneEngine {
                         inv.nametag.as_deref(),
                         inv.charm.as_ref(),
                         false,
+                        Some(&player.team),
                     )
                 }
                 MountedItem::Bomb => self.resolve_weapon_model(
@@ -240,6 +248,7 @@ impl NativeSceneEngine {
                     None,
                     None,
                     false,
+                    None,
                 ),
                 MountedItem::Defuser => self.resolve_weapon_model(
                     Some(DEFUSER_ITEM_NAME),
@@ -250,6 +259,7 @@ impl NativeSceneEngine {
                     None,
                     None,
                     false,
+                    None,
                 ),
             };
             let Some(model_ref) = model_ref else { continue };
@@ -297,22 +307,22 @@ impl NativeSceneEngine {
         queued_draws: &mut Vec<QueuedCosmetic>,
     ) {
         for (drop_idx, dropped) in snapshot.dropped_weapons.iter().enumerate() {
+            if !snapshot.show_utilities && matches!(dropped.item_def, Some(43..=48)) {
+                continue;
+            }
             if let Some(w_ref) = self.resolve_weapon_model(
                 dropped.weapon.as_deref(),
                 dropped.item_def,
                 dropped.paint.as_ref(),
-                &[],
-                None,
-                None,
-                None,
+                &dropped.stickers,
+                dropped.stattrak,
+                dropped.nametag.as_deref(),
+                dropped.charm.as_ref(),
                 false,
+                None,
             ) && let Some(wpn) = self.resolve_model_ref(&w_ref)
             {
-                let mat = dropped_weapon_world_matrix(
-                    dropped.position,
-                    dropped.angles,
-                    wpn.attach_inv_bind,
-                );
+                let mat = dropped_weapon_world_matrix(dropped.position, dropped.angles);
                 let bone_count = wpn.bone_names.len().max(1);
                 let base_slot = self.actor_bones_scratch.len() as u32;
                 for _ in 0..bone_count {
@@ -323,7 +333,10 @@ impl NativeSceneEngine {
                     model: w_ref,
                     base_slot,
                     bone_count: bone_count as u32,
-                    entity_key: hash_u64(&("drop", drop_idx, dropped.item_def, &dropped.weapon)),
+                    entity_key: dropped.id.as_ref().map_or_else(
+                        || hash_u64(&("drop", drop_idx, dropped.item_def, &dropped.weapon)),
+                        |id| hash_u64(&("drop", id)),
+                    ),
                 });
             }
         }
@@ -340,13 +353,13 @@ impl NativeSceneEngine {
                 None,
                 None,
                 false,
+                None,
             )
             && let Some(c4_model) = self.resolve_model_ref(&c4_ref)
         {
             let mat = dropped_weapon_world_matrix(
                 [bomb.position[0], bomb.position[1], bomb.position[2] + 2.0],
                 [0.0, 0.0, 0.0],
-                c4_model.attach_inv_bind,
             );
             let bone_count = c4_model.bone_names.len().max(1);
             let base_slot = self.actor_bones_scratch.len() as u32;
@@ -373,52 +386,69 @@ impl NativeSceneEngine {
                 if !util.flying && (!(is_smoke || is_decoy) || util.alpha <= 0.02) {
                     continue;
                 }
-                let (w_name, item_def) = if is_smoke {
-                    ("weapon_smokegrenade", 45u32)
+                let w_name = if is_smoke {
+                    "weapon_smokegrenade"
                 } else if kind_lower.contains("flash") {
-                    ("weapon_flashbang", 43u32)
+                    "weapon_flashbang"
                 } else if is_molotov {
-                    ("weapon_molotov", 46u32)
+                    "weapon_molotov"
                 } else if kind_lower.contains("inc") {
-                    ("weapon_incgrenade", 48u32)
+                    "weapon_incgrenade"
                 } else if is_decoy {
-                    ("weapon_decoy", 47u32)
+                    "weapon_decoy"
                 } else {
-                    ("weapon_hegrenade", 44u32)
+                    "weapon_hegrenade"
                 };
-                if let Some(g_ref) = self.resolve_weapon_model(
+                let Some(model) = self.resolve_weapon_model(
                     Some(w_name),
-                    Some(item_def),
+                    None,
                     None,
                     &[],
                     None,
                     None,
                     None,
                     false,
-                ) && let Some(g_model) = self.resolve_model_ref(&g_ref)
-                {
+                    util.team.as_deref(),
+                ) else {
+                    continue;
+                };
+                if let Some(g_model) = resolve_model_ref_parts(
+                    self.default_ct_agent.as_ref(),
+                    self.default_t_agent.as_ref(),
+                    &self.default_weapons,
+                    &self.cosmetics_cache,
+                    &model,
+                ) {
                     let uid = util.id.as_deref().map_or(u_idx as u64 + 1, hash_u64);
-                    let angles = grenade_tumble_angles_deg(
-                        util.velocity,
-                        util.age_sec,
-                        uid,
-                        util.flying,
-                        is_molotov,
-                    );
+                    let angles = util.angles.unwrap_or_else(|| {
+                        grenade_tumble_angles_deg(
+                            util.velocity,
+                            util.age_sec,
+                            uid,
+                            util.flying,
+                            is_molotov,
+                        )
+                    });
                     let pos = if util.flying {
                         util.position
                     } else {
                         [util.position[0], util.position[1], util.position[2] + 1.6]
                     };
-                    let mat = dropped_weapon_world_matrix(pos, angles, g_model.attach_inv_bind);
+                    let mat = dropped_weapon_world_matrix(pos, angles);
                     let bone_count = g_model.bone_names.len().max(1);
                     let base_slot = self.actor_bones_scratch.len() as u32;
-                    for _ in 0..bone_count {
-                        self.actor_bones_scratch.push(mat.to_cols_array_2d());
+                    // The entity scale stays at one. The authored thrown pose
+                    // enlarges the body and folds away the pin and spoon.
+                    for index in 0..bone_count {
+                        let bone = g_model
+                            .thrown_palette
+                            .get(index)
+                            .map_or(mat, |pose| mat * *pose);
+                        self.actor_bones_scratch.push(bone.to_cols_array_2d());
                     }
                     queued_draws.push(QueuedCosmetic {
                         live_player_origin: None,
-                        model: g_ref,
+                        model,
                         base_slot,
                         bone_count: bone_count as u32,
                         entity_key: hash_u64(&("world-grenade", uid)),

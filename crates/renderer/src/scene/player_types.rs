@@ -198,14 +198,19 @@ pub struct RenderAim {
     pub yaw: u16,
     pub pitch: u16,
     pub weapon_drop: u8,
+    pub crouch: u8,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct RenderPoseFrame {
     pub samples: Vec<RenderPoseSample>,
     pub velocity: Option<[f32; 3]>,
+    pub body_yaw: Option<f32>,
     pub aim: Option<RenderAim>,
+    pub upper_body: Vec<RenderPoseSample>,
     pub fire: Option<RenderPoseSample>,
+    pub jump: Vec<RenderPoseSample>,
+    pub flinch: Vec<RenderPoseSample>,
 }
 
 /// Play the source and destination pose at their own phases before blending.
@@ -262,8 +267,6 @@ pub struct RenderPlayerState {
     #[serde(default)]
     pub flash_onset_tick: Option<f64>,
     #[serde(default)]
-    pub flash_capture_onset_tick: Option<f64>,
-    #[serde(default)]
     pub left_handed: bool,
     #[serde(default)]
     pub viewmodel_fov: Option<f32>,
@@ -271,6 +274,10 @@ pub struct RenderPlayerState {
     pub viewmodel_offset: Option<[f32; 3]>,
     #[serde(default)]
     pub weapon_switch_tick: Option<f64>,
+    #[serde(default)]
+    pub weapon_draw_alt: bool,
+    #[serde(default)]
+    pub weapon_inspect: Option<(f64, u16)>,
     #[serde(default)]
     pub stride_phase: Option<f32>,
     #[serde(default)]
@@ -298,6 +305,9 @@ pub struct RenderPlayerState {
     /// Grenade pin pulled (`m_bPinPulled`): drives the viewmodel `pullpin` -> `throw` sequence.
     #[serde(default)]
     pub pin_pulled: bool,
+    /// Last recorded pin pull or release on this grenade.
+    #[serde(skip)]
+    pub pin_transition_tick: Option<f64>,
     #[serde(default)]
     pub planting: bool,
     #[serde(default)]
@@ -350,11 +360,12 @@ impl Default for RenderPlayerState {
             flash_duration: 0.0,
             flash_remaining: 0.0,
             flash_onset_tick: None,
-            flash_capture_onset_tick: None,
             left_handed: false,
             viewmodel_fov: None,
             viewmodel_offset: None,
             weapon_switch_tick: None,
+            weapon_draw_alt: false,
+            weapon_inspect: None,
             stride_phase: None,
             reloading: false,
             active_weapon_ammo: None,
@@ -364,6 +375,7 @@ impl Default for RenderPlayerState {
             needs_bolt_action: false,
             secondary_fire: false,
             pin_pulled: false,
+            pin_transition_tick: None,
             firing: false,
             planting: false,
             defusing: false,

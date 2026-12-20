@@ -112,7 +112,7 @@ pub(super) fn draw_map_shadow_batches<'a>(
     let mut bound_vb: Option<&wgpu::Buffer> = None;
     let mut bound_ib: Option<&wgpu::Buffer> = None;
     for batch in batches {
-        if batch.overlay || batch.index_count == 0 {
+        if batch.overlay || batch.material.no_shadow_cast || batch.index_count == 0 {
             continue;
         }
         let is_cutout = match batch.material.bucket {

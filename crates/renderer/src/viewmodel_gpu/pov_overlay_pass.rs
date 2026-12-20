@@ -60,7 +60,7 @@ impl PovOverlayRenderer {
         };
 
         let (flash_alpha, screenshot_alpha) = pov_flash_alphas(state);
-        let screen_fx = pov_screen_fx_params(&state.screen);
+        let screen_fx = pov_screen_fx_params(state);
         if screen_fx.is_none()
             && scope_opacity <= 0.0
             && sight_opacity <= 0.0
@@ -75,7 +75,7 @@ impl PovOverlayRenderer {
         let blur = state.scope_inaccuracy.clamp(0.0, 1.0).max(move_blur);
         let dot_rgb = state.rifle_dot_color.unwrap_or([0.32, 1.0, 0.09]);
 
-        // 0. First-person screen states (low HP, damage, underwater, inside smoke) under the optics.
+        // 0. First-person screen states (in-eye low HP, underwater) under the optics.
         if let Some(params) = screen_fx {
             let size = (width, height);
             self.render_screen_fx(

@@ -107,13 +107,7 @@ impl MapFullPipelines {
             label: Some("sky-effects-ropes-shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/sky.wgsl").into()),
         });
-        // Official `cables` port: rope.wgsl + shadow_sample.wgsl (@group(3) CSM), same order as map_full.
-        let rope_src = format!(
-            "{}
-{}",
-            include_str!("../shaders/rope.wgsl"),
-            crate::shadows_gpu::SHADOW_SAMPLE_WGSL
-        );
+        let rope_src = super::prop_shader(include_str!("../shaders/rope.wgsl"));
         let rope_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("ambient-ropes-cables-shader"),
             source: wgpu::ShaderSource::Wgsl(rope_src.into()),

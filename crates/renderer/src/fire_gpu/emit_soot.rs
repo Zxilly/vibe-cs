@@ -12,7 +12,6 @@
 //! - Incendiary soot uses the lighter grey `incendiaryNapalm` color (169, 163, 147).
 
 use glam::Vec3;
-use vibe_cs_source_assets::NativeSpriteFrame;
 
 use super::{
     GroundFireSystem,
@@ -21,7 +20,6 @@ use super::{
     },
     types::{FireOrientation, FireParticle, FireShaderKind, FireSheetId, GOLDEN_STEP},
 };
-use crate::fx_gpu::sample_sequence_frame;
 
 pub(super) const SOOT_MAX_PARTICLES: usize = 65;
 const SOOT_RADIUS: [f32; 2] = [10.0, 20.0];
@@ -46,10 +44,10 @@ fn linear_rgb(srgb: [f32; 3]) -> [f32; 3] {
 
 impl GroundFireSystem {
     /// Emits up to [`SOOT_MAX_PARTICLES`] premultiplied dark soot billows per fire, spread across the
-    /// burning `sites` (`(position, strength)`), with a steady emission rate of `max / life_max`.
+    /// burning sites, with a steady emission rate of `max / life_max`.
     pub(super) fn emit_soot_plumes(
         &mut self,
-        sites: &[(Vec3, f32)],
+        sites: &[super::types::FireSite],
         is_ct: bool,
         age: f32,
         fire_id: u64,
@@ -86,8 +84,18 @@ impl GroundFireSystem {
             if t >= 1.0 {
                 continue;
             }
-            let (site, strength) =
-                sites[((rng.next() * sites.len() as f32) as usize).min(sites.len() - 1)];
+            let active = sites.iter().filter(|site| site.birth <= born).count();
+            if active == 0 {
+                continue;
+            }
+            let pick = (rng.next() * active as f32) as usize;
+            let source = sites
+                .iter()
+                .filter(|site| site.birth <= born)
+                .nth(pick.min(active - 1))
+                .expect("burning site");
+            let site = source.pos;
+            let strength = source.strength;
             let radius = lerp(SOOT_RADIUS[0], SOOT_RADIUS[1], rng.next());
             let angle = rng.next() * std::f32::consts::TAU;
             let reach = radius * rng.next().sqrt();
@@ -102,17 +110,9 @@ impl GroundFireSystem {
                 continue;
             }
             let fade = smoothstep(SOOT_COLOR_FADE_WINDOW[0], SOOT_COLOR_FADE_WINDOW[1], t);
-            let frame = if self.seq_pool.incendiary_gas.is_empty() {
-                NativeSpriteFrame {
-                    duration: 1.0,
-                    cropped: [0.0, 0.0, 1.0, 1.0],
-                    uncropped: [0.0, 0.0, 1.0, 1.0],
-                }
-            } else {
-                let idx = ((rng.next() * self.seq_pool.incendiary_gas.len() as f32) as usize)
-                    .min(self.seq_pool.incendiary_gas.len() - 1);
-                sample_sequence_frame(&self.seq_pool.incendiary_gas[idx], t)
-            };
+            let gas = &self.seq_pool.incendiary_gas;
+            let idx = ((rng.next() * gas.len() as f32) as usize).min(gas.len() - 1);
+            let frame = gas[idx].single(t);
             self.particles.push(FireParticle {
                 pos_world: Vec3::new(
                     site.x + reach * angle.cos(),

@@ -149,7 +149,6 @@ fn deserializes_ts_native_scene_frame_snapshot_with_charm_glove_drops_events_fla
                 "flashDuration": 4.2,
                 "flashRemaining": 2.8,
                 "flashOnsetTick": 1190.0,
-                "flashCaptureOnsetTick": 1296.0,
                 "glove": {
                     "itemDef": 5030,
                     "paint": { "kit": 10037, "seed": 42, "wear": 0.12 }
@@ -261,7 +260,6 @@ fn deserializes_ts_native_scene_frame_snapshot_with_charm_glove_drops_events_fla
     assert_eq!(p.flash_max_alpha, 255.0);
     assert_eq!(p.flash_remaining, 2.8);
     assert_eq!(p.flash_onset_tick, Some(1190.0));
-    assert_eq!(p.flash_capture_onset_tick, Some(1296.0));
 
     let charm = p
         .weapon_charm

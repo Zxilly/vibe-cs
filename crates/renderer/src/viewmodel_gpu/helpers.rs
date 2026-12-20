@@ -98,6 +98,60 @@ pub(super) fn sample_viewmodel_skeleton(
         .collect()
 }
 
+/// Target clip time and linear transition weight in the knife graphs.
+/// The karambit can enter its inspect spin directly from the draw. The
+/// event is tested on the last presented draw frame, before advancing
+/// either clip on the transition frame.
+pub(super) fn inspection_timing(
+    item: Option<u16>,
+    draw: Option<(&NativePoseTrack, f32)>,
+    elapsed: f32,
+) -> (f32, Option<f32>) {
+    if item == Some(507)
+        && let Some((source, start_age)) = draw
+    {
+        let at = start_age / source.duration;
+        if source.events.iter().any(|event| {
+            event.name == "WPN_INSPECT_USE_DRAW_VERSION"
+                && at >= event.start - f32::EPSILON
+                && at <= event.start + event.duration + f32::EPSILON
+        }) {
+            // viewmodel_knife_karambit Deploying -> Inspect, draw variant.
+            return (
+                start_age + elapsed + 0.18,
+                (elapsed < 0.2).then_some(elapsed / 0.2),
+            );
+        }
+    }
+    let seconds = match (item, draw.is_some()) {
+        (Some(515), _) => 0.2,                      // butterfly
+        (Some(523), _) | (Some(507), false) => 0.3, // talon, idle karambit
+        (_, true) => 0.65,
+        (_, false) => 0.4,
+    };
+    (elapsed, (elapsed < seconds).then_some(elapsed / seconds))
+}
+
+pub(super) fn blend_local(
+    local: &mut [NativeBoneTransform],
+    from: &[NativeBoneTransform],
+    weight: f32,
+) {
+    for (dst, src) in local.iter_mut().zip(from) {
+        let q0 = Quat::from_array(src.rotation).normalize();
+        let mut q1 = Quat::from_array(dst.rotation).normalize();
+        if q0.dot(q1) < 0.0 {
+            q1 = -q1;
+        }
+        dst.rotation = q0.slerp(q1, weight).to_array();
+        for axis in 0..3 {
+            dst.translation[axis] =
+                src.translation[axis] + (dst.translation[axis] - src.translation[axis]) * weight;
+        }
+        dst.scale = src.scale + (dst.scale - src.scale) * weight;
+    }
+}
+
 pub(super) fn sample_track_frame(
     frames: &[Vec<NativeBoneTransform>],
     phase: f32,
@@ -143,53 +197,6 @@ pub(super) fn find_secondary(track: &NativePoseTrack, rig_id: usize) -> Option<&
         }
     }
     None
-}
-
-pub(super) fn map_model_bones(
-    model_names: &[String],
-    model_parents: &[Option<usize>],
-    model_bind: &[NativeBoneTransform],
-    skel_names: &[String],
-    skel_world: &[Mat4],
-) -> Vec<Mat4> {
-    let mut out = vec![Mat4::IDENTITY; model_names.len()];
-    for i in 0..model_names.len() {
-        if let Some(s_idx) = skel_names
-            .iter()
-            .position(|n| n.eq_ignore_ascii_case(&model_names[i]))
-            && let Some(&sw) = skel_world.get(s_idx)
-        {
-            out[i] = sw;
-        } else {
-            let local = motion_to_mat4(model_bind[i]);
-            out[i] = model_parents[i]
-                .and_then(|p| out.get(p).copied())
-                .map_or(local, |pm| pm * local);
-        }
-    }
-    out
-}
-
-pub(super) fn compose_skeleton(
-    parents: &[Option<usize>],
-    local: &[NativeBoneTransform],
-) -> Vec<Mat4> {
-    let mut out = vec![Mat4::IDENTITY; local.len()];
-    for i in 0..local.len() {
-        let m = motion_to_mat4(local[i]);
-        out[i] = parents[i].map_or(m, |p| out[p] * m);
-    }
-    out
-}
-
-pub(super) fn motion_to_mat4(m: NativeBoneTransform) -> Mat4 {
-    let q = Quat::from_array(m.rotation).normalize();
-    let s = if m.scale.is_finite() && m.scale > 0.001 {
-        m.scale
-    } else {
-        1.0
-    };
-    Mat4::from_scale_rotation_translation(Vec3::splat(s), q, Vec3::from_array(m.translation))
 }
 
 pub(super) fn smoothstep01(t: f32) -> f32 {
@@ -254,20 +261,7 @@ impl ViewmodelPoseBlend {
             if raw_t >= 1.0 {
                 self.from_local = None;
             } else {
-                let w = raw_t.clamp(0.0, 1.0);
-                for (dst, src) in local.iter_mut().zip(from) {
-                    let q0 = Quat::from_array(src.rotation).normalize();
-                    let mut q1 = Quat::from_array(dst.rotation).normalize();
-                    if q0.dot(q1) < 0.0 {
-                        q1 = -q1;
-                    }
-                    dst.rotation = q0.slerp(q1, w).to_array();
-                    for axis in 0..3 {
-                        dst.translation[axis] = src.translation[axis]
-                            + (dst.translation[axis] - src.translation[axis]) * w;
-                    }
-                    dst.scale = src.scale + (dst.scale - src.scale) * w;
-                }
+                blend_local(local, from, raw_t.clamp(0.0, 1.0));
             }
         }
 

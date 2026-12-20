@@ -1,8 +1,6 @@
-//! First-person CS2 Viewmodel renderer (ViewmodelRenderer: 1024px FP arms/gloves + 2048px FP
-//! weapon, nmgraph clips, independent depth clear, left-hand mirror with flipped cull winding,
-//! view-punch kick, CS2 `cl_bob*` motion, and exponential look lag) and
-//! POV Optics & Flashbang Overlay pass (PovOverlayRenderer: sniper scope, AUG/SG553 red-dot
-//! \, and CS2 white flashbang blind + captured afterimage blend).
+//! First-person CS2 arms, gloves, and weapon rendering. The viewmodel samples
+//! VNMGraph clips and packet-driven movement, with independent depth, mirrored
+//! culling, and camera-local recoil. POV overlays cover scopes and flashbangs.
 
 mod depth_prepass;
 mod helpers;
@@ -41,6 +39,9 @@ pub const POV_UNZOOMED_FOV: f32 = 90.0;
 // client.dll RVAs 0x126dfa and 0x126d5a register the viewmodel clip distances.
 pub(crate) const VIEWMODEL_NEAR: f32 = 1.0;
 pub(crate) const VIEWMODEL_FAR: f32 = 100.0;
+/// viewmodel_grenade fires WPN_ACTION_COMPLETE with this much Pullpin
+/// remaining, then linearly crossfades to Ready over the same interval.
+pub(crate) const GRENADE_READY_BLEND_SEC: f32 = 0.2;
 
 // CS2 weapon item definition IDs with POV optics.
 pub const ITEM_AUG: u16 = 8;

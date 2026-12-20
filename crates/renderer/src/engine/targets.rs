@@ -39,7 +39,8 @@ pub(super) struct OffscreenTargets {
     pub(super) depth_view: wgpu::TextureView,
     /// Dedicated depth attachment for 3D skybox geometry so `#6` prepass depth is never clobbered.
     pub(super) sky_depth_view: wgpu::TextureView,
-    /// Half-resolution early inferno influence surface (`inferno:7acbf73d`, audit #8).
+    /// Half-resolution HDR. The early inferno field is composited before
+    /// translucent particles reuse the surface for mixed-resolution fire.
     pub(super) inferno_influence_width: u32,
     pub(super) inferno_influence_height: u32,
     pub(super) inferno_influence_view: wgpu::TextureView,

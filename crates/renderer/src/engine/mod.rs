@@ -442,7 +442,7 @@ impl NativeSceneEngine {
         // ── 4. Prepare POV First-Person Viewmodel (1024px FP arms + 2048px FP weapon) ──
         // Resolve this frame's attachments before sampling flashes and tracers.
         let lighting = self.extract_map_lighting();
-        let mut vm = self.prepare_viewmodel_stage(
+        let vm = self.prepare_viewmodel_stage(
             viewport_id,
             &snapshot,
             camera_mode,
@@ -456,22 +456,14 @@ impl NativeSceneEngine {
 
         stage_marks[4] = Instant::now();
         // ── 5. Step Volumetric Smoke, Ground Fire, Combat FX & World Decals ──
-        let vfx = self.prepare_vfx_stage(
+        let point_lights = self.prepare_vfx_stage(
             viewport_id,
             &snapshot,
             snapshot.tick,
             &actors.player_muzzle_transforms,
             &mut actors.emitted_mag_drops,
-            elapsed_sec,
-            dt_sec,
+            world_time_sec,
         );
-
-        if is_pov && let Some(session) = self.sessions.get(viewport_id) {
-            vm.pov_overlay_state.screen.smoke_density = session
-                .smoke_system
-                .density_at_world(cam.eye)
-                .clamp(0.0, 1.0);
-        }
 
         stage_marks[5] = Instant::now();
         // Stage 6: dynamic shadows (CSM + local atlas + smoke + point lights).
@@ -482,12 +474,17 @@ impl NativeSceneEngine {
             quality,
             clip_plane,
             &actors.dynamic_casters,
-            &vfx,
+            &point_lights,
         );
 
         stage_marks[6] = Instant::now();
 
         // ── 7. Upload Frame Uniforms (Map Full, Water, Skybox, Actors, Primitives, Ropes, Sky FX) ──
+        let legs = crate::viewmodel_gpu::FirstPersonLegsParams::new(
+            cam.forward.y,
+            world.legs_fade,
+            world.disable_legs_distortion,
+        );
         let draw_prep = self.prepare_frame_uniforms_and_vfx(
             viewport_id,
             &snapshot,
@@ -501,6 +498,7 @@ impl NativeSceneEngine {
             render_h,
             samples,
             world_time_sec,
+            legs,
         );
         self.prepare_fire_heat_haze(viewport_id);
         let run_depth_prepass = self.prepare_frame_sao(
@@ -521,37 +519,74 @@ impl NativeSceneEngine {
             });
 
         {
-            let resolve_draws = |draws: &[types::QueuedCosmetic]| {
-                draws
-                    .iter()
-                    .filter_map(|q| {
-                        resolve_model_ref_parts(
-                            self.default_ct_agent.as_ref(),
-                            self.default_t_agent.as_ref(),
-                            &self.default_weapons,
-                            &self.cosmetics_cache,
-                            &q.model,
-                        )
-                        .map(|model| ShadowCosmeticDraw {
-                            live_player_origin: q.live_player_origin,
-                            model,
-                            base_slot: q.base_slot,
-                        })
-                    })
-                    .collect::<Vec<_>>()
+            let resolve = |model: &types::ModelRef| {
+                resolve_model_ref_parts(
+                    self.default_ct_agent.as_ref(),
+                    self.default_t_agent.as_ref(),
+                    &self.default_weapons,
+                    &self.cosmetics_cache,
+                    model,
+                )
             };
-            let shadow_cosmetic_draws = resolve_draws(&actors.queued_draws);
-            let legs = resolve_draws(&actors.local_pov_legs);
+            let resolve_draw = |q: &types::QueuedCosmetic| {
+                resolve(&q.model).map(|model| ShadowCosmeticDraw {
+                    live_player_origin: q.live_player_origin,
+                    model,
+                    base_slot: q.base_slot,
+                })
+            };
+            // The three world ranges cast into the same maps. Only the first two
+            // ranges participate in world rendering and first-person legs.
+            let mut shadow_cosmetic_draws = Vec::with_capacity(
+                actors.queued_draws.len()
+                    + actors.local_pov_legs.len()
+                    + actors.local_pov_weapons.len()
+                    + 2,
+            );
+            shadow_cosmetic_draws.extend(actors.queued_draws.iter().filter_map(resolve_draw));
+            let world_end = shadow_cosmetic_draws.len();
+            shadow_cosmetic_draws.extend(actors.local_pov_legs.iter().filter_map(resolve_draw));
+            let legs_end = shadow_cosmetic_draws.len();
+            shadow_cosmetic_draws.extend(actors.local_pov_weapons.iter().filter_map(resolve_draw));
+            let actors_end = shadow_cosmetic_draws.len();
 
-            // Pass 0a: Dual-Cascade Sun CSM + 2x2 Local Shadow Atlas (borrows `self.shadows` mutably).
+            let session = self.sessions.get_mut(viewport_id).expect("session exists");
+            let viewmodel = &mut session.viewmodel;
+            if viewmodel.visible {
+                for (model_ref, base_slot) in [
+                    (vm.pov_arms_ref.as_ref(), viewmodel.arms_base_slot),
+                    (vm.pov_wpn_ref.as_ref(), viewmodel.weapon_base_slot),
+                ] {
+                    if let Some(model) = model_ref.and_then(resolve) {
+                        shadow_cosmetic_draws.push(ShadowCosmeticDraw {
+                            live_player_origin: None,
+                            model,
+                            base_slot,
+                        });
+                    }
+                }
+            }
+
+            // Keep eye-space draws out of the world cascades and the local atlas.
             self.pass_trace.mark("shadow-map");
-            let actor_shadow_list =
-                (!shadow_cosmetic_draws.is_empty()).then_some(ShadowActorRenderList {
-                    draws: &shadow_cosmetic_draws,
-                    skin_bg: &self.actor_shadow_skin_bg,
+            let (world_draws, viewmodel_draws) = shadow_cosmetic_draws.split_at(actors_end);
+            let actor_shadow_list = (!world_draws.is_empty()).then_some(ShadowActorRenderList {
+                draws: world_draws,
+                skin_bg: &self.actor_shadow_skin_bg,
+            });
+            let viewmodel_shadow_list =
+                (!viewmodel_draws.is_empty()).then(|| ShadowActorRenderList {
+                    draws: viewmodel_draws,
+                    skin_bg: viewmodel
+                        .shadow_skin_bind_group(&self.gpu.device, self.shadows.actor_skin_bgl()),
                 });
-            self.shadows
-                .render_map_shadows(&mut encoder, self.map.as_ref(), actor_shadow_list);
+            self.shadows.render_map_shadows(
+                &mut encoder,
+                self.map.as_ref(),
+                actor_shadow_list,
+                viewmodel_shadow_list,
+                &session.smoke_system,
+            );
 
             let world_vis_ranges: &[BatchVisibilityResult] = self
                 .map
@@ -563,10 +598,10 @@ impl NativeSceneEngine {
                 aperture,
                 &cam,
                 world,
-                &legs,
+                &shadow_cosmetic_draws[world_end..legs_end],
                 run_depth_prepass,
                 world_vis_ranges,
-                &shadow_cosmetic_draws,
+                &shadow_cosmetic_draws[..world_end],
                 &draw_prep,
             );
             self.pass_trace.mark("world");
@@ -577,7 +612,7 @@ impl NativeSceneEngine {
                 samples,
                 run_depth_prepass,
                 world_vis_ranges,
-                &shadow_cosmetic_draws,
+                &shadow_cosmetic_draws[..world_end],
                 &draw_prep,
             );
             self.pass_trace.mark("transparent-vfx");
@@ -607,7 +642,7 @@ impl NativeSceneEngine {
         );
         self.pass_trace.mark("frame.encoded");
         self.pass_trace.finish_frame();
-        self.actor_prep.recycle(actors);
+        self.actor_prep = actors;
         (
             encoder,
             output_w,

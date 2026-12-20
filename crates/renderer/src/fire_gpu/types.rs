@@ -1,22 +1,21 @@
+use super::animation::{FireFrame, FireSequence};
 use glam::Vec3;
-use vibe_cs_source_assets::{NativeSpriteFrame, NativeSpriteSequence};
-
-use crate::smoke_gpu::MAX_SMOKE_CLOUDS;
 
 pub(super) const MAX_FIRE_QUADS: usize = 4096;
 pub(super) const MAX_ACTIVE_FIRE_FIELDS: usize = 8;
 pub(super) const INFERNO_MAX_SITES: usize = 64;
-pub(super) const MAX_BLOOM_SMOKE_SLOTS: usize = MAX_SMOKE_CLOUDS;
 pub(super) const FALLBACK_FLAME_COUNT: usize = 11;
-pub(super) const OUTLINE_SECTORS: usize = 6;
-pub(super) const OUTLINE_RADIUS: f32 = 30.0;
+// fire_edge's sampled arcs have a median step of about 5 units. The
+// incendiary parent emitter retains half the samples at the base LOD.
+pub(super) const OUTLINE_SECTORS: usize = 32;
+pub(super) const OUTLINE_RADIUS: f32 = 60.0;
 pub(super) const CLIMB_PROBE_RAYS: usize = 24;
 pub(super) const CLIMB_REACH: f32 = 36.0;
 pub(super) const FIRE_MOTION_STEP: f32 = 1.0 / 64.0;
 pub(super) const DAMPING_REF_HZ: f32 = 30.0;
 pub(super) const GOLDEN_STEP: f32 = 0.618_034;
 
-pub(super) const FIRE_SHEET_COUNT: usize = 6;
+pub(super) const FIRE_SHEET_COUNT: usize = 9;
 
 pub(super) const FIRE_ANIMATION_CURVE: &[(f32, f32, f32)] =
     &[(0.0, 0.0, 1.239_467), (0.999_57, 1.0, 0.582_248)];
@@ -75,9 +74,10 @@ pub struct GroundFireInput {
     pub kind: FireKind,
     /// Detonation origin in Source Z-up coordinates.
     pub origin_source: [f32; 3],
-    /// Individual burning flame positions from demo replay (Source Z-up). If empty, a golden-angle
-    /// CS2 footprint is generated automatically around `origin_source`.
-    pub flames_source: Vec<[f32; 3]>,
+    /// Last incoming velocity in Source coordinates, when the flight was recorded.
+    pub impact_velocity: Option<[f32; 3]>,
+    /// Recorded sites in Source coordinates. Empty uses a generated footprint.
+    pub flames_source: Vec<crate::RenderFireCell>,
     /// Radius used for fallback flame layout (default ~140 CS2 units).
     pub radius: f32,
     /// Elapsed seconds since ignition.
@@ -96,6 +96,7 @@ impl GroundFireInput {
             id,
             kind,
             origin_source,
+            impact_velocity: None,
             flames_source: Vec::new(),
             radius: 140.0,
             age_sec,
@@ -105,7 +106,7 @@ impl GroundFireInput {
     }
 }
 
-/// Sheet index corresponding to CS2's 6 compiled inferno sprite sheets.
+/// Sheet index in the ground fire bind group array.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FireSheetId {
     MainFire = 0,
@@ -114,6 +115,9 @@ pub enum FireSheetId {
     MolotovCenter = 3,
     IncendiaryGas = 4,
     CtIgnitionBurst = 5,
+    IncendiarySparks = 6,
+    IncendiarySurface = 7,
+    ImpactFlecks = 8,
 }
 
 /// Exact CS2 fire shader mode code matching `shaders/fire.wgsl`.
@@ -132,6 +136,11 @@ pub enum FireShaderKind {
     CtIgnitionSpray = 10,
     /// Premultiplied dark soot smoke (`molotovEndSmoke` profile, see `emit_soot.rs`).
     Soot = 11,
+    IncendiarySparks = 12,
+    IncendiarySurface = 13,
+    CtIgnitionSparks = 14,
+    IncendiaryFlameSparks = 15,
+    ImpactDebris = 16,
 }
 
 impl FireShaderKind {
@@ -139,7 +148,13 @@ impl FireShaderKind {
     pub const fn is_outline_alpha_pass(self) -> bool {
         matches!(
             self,
-            Self::MolotovOutline | Self::IncendiaryOutline | Self::Soot
+            Self::MolotovOutline
+                | Self::IncendiaryOutline
+                | Self::IncendiaryFlame
+                | Self::IncendiaryFlameSparks
+                | Self::IncendiaryGas
+                | Self::Soot
+                | Self::ImpactDebris
         )
     }
 
@@ -147,20 +162,30 @@ impl FireShaderKind {
     pub const fn depth_fade_width(self) -> f32 {
         match self {
             Self::MolotovOutline | Self::IncendiaryOutline => 3.0,
-            Self::MolotovMain | Self::MolotovCenter | Self::IncendiaryCenter => 10.0,
-            Self::CtIgnitionSpray => 15.0,
+            Self::MolotovMain
+            | Self::MolotovCenter
+            | Self::IncendiaryCenter
+            | Self::IncendiarySparks
+            | Self::IncendiarySurface => 10.0,
+            Self::CtIgnitionSparks => 1.0,
+            Self::ImpactDebris => 0.0,
             Self::MolotovGas | Self::IncendiaryGas | Self::Soot => 20.0,
-            Self::CtIgnitionBurst => 22.0,
-            Self::MolotovWarm | Self::IncendiaryFlame => 30.0,
+            Self::CtIgnitionBurst => 35.0,
+            Self::MolotovWarm
+            | Self::IncendiaryFlame
+            | Self::IncendiaryFlameSparks
+            | Self::CtIgnitionSpray => 30.0,
         }
     }
 
     #[must_use]
     pub const fn cover(self) -> f32 {
         match self {
-            Self::MolotovOutline | Self::IncendiaryOutline => 0.45,
-            // Soot is plain premultiplied-over smoke: it occludes flames and background.
-            Self::Soot => 1.0,
+            Self::MolotovOutline => 0.45,
+            // RenderTrails uses 25% additive light in its color pass.
+            Self::IncendiaryOutline => 0.75,
+            Self::IncendiaryFlame | Self::IncendiaryFlameSparks => 0.5,
+            Self::IncendiaryGas | Self::ImpactDebris | Self::Soot => 1.0,
             _ => 0.0,
         }
     }
@@ -171,6 +196,8 @@ impl FireShaderKind {
 pub enum FireOrientation {
     /// Camera-facing billboard card rotated by `roll_rad` with `cropped`/`uncropped` framing.
     Billboard,
+    /// Incendiary surface fuel follows the collision normal at a flame site.
+    Surface { normal: Vec3 },
     /// Outward-tilted rising perimeter flame ribbon (CS2 `RenderTrails`).
     Trail {
         heading_rad: f32,
@@ -191,12 +218,19 @@ pub struct FireParticle {
     pub color: [f32; 4],
     pub sheet: FireSheetId,
     pub shader_kind: FireShaderKind,
-    pub frame: NativeSpriteFrame,
+    pub frame: FireFrame,
     pub orientation: FireOrientation,
     /// Optional shader extra (e.g. `gas_alpha_reference` for `IncendiaryGas`).
     pub extra: f32,
     /// Angular distance fade radius (0 disables angular fade).
     pub angular_radius: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct FireSite {
+    pub(super) pos: Vec3,
+    pub(super) birth: f32,
+    pub(super) strength: f32,
 }
 
 /// Active projected ground-fire field state collected per frame.
@@ -212,13 +246,16 @@ pub(super) struct ActiveFireField {
 
 /// Filtered CS2 animation sequence pools matching `968dc392:groundFireSprites.ts`.
 pub(super) struct FireSequencePool {
-    pub(super) main: Vec<NativeSpriteSequence>,
-    pub(super) molotov_warm: Vec<NativeSpriteSequence>,
-    pub(super) molotov_center: Vec<NativeSpriteSequence>,
-    pub(super) molotov_outline: Vec<NativeSpriteSequence>,
-    pub(super) incendiary_outline: Vec<NativeSpriteSequence>,
-    pub(super) incendiary_center: Vec<NativeSpriteSequence>,
-    pub(super) incendiary_fire: Vec<NativeSpriteSequence>,
-    pub(super) incendiary_gas: Vec<NativeSpriteSequence>,
-    pub(super) ct_ignition_burst: Vec<NativeSpriteSequence>,
+    pub(super) main: Vec<FireSequence>,
+    pub(super) molotov_warm: Vec<FireSequence>,
+    pub(super) molotov_center: Vec<FireSequence>,
+    pub(super) molotov_outline: Vec<FireSequence>,
+    pub(super) incendiary_outline: Vec<FireSequence>,
+    pub(super) incendiary_center: Vec<FireSequence>,
+    pub(super) incendiary_fire: Vec<FireSequence>,
+    pub(super) incendiary_gas: Vec<FireSequence>,
+    pub(super) ct_ignition_burst: Vec<FireSequence>,
+    pub(super) incendiary_sparks: Vec<FireSequence>,
+    pub(super) incendiary_surface: Vec<FireSequence>,
+    pub(super) impact_flecks: Vec<FireSequence>,
 }

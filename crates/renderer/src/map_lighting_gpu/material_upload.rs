@@ -65,6 +65,7 @@ pub enum ExtendedDrawBucket {
 /// Complete GPU material uniforms + `@group(1)` bind group supporting all Wave 1 Source 2 features.
 pub struct GpuMapMaterialExtended {
     pub bucket: ExtendedDrawBucket,
+    pub no_shadow_cast: bool,
     pub uniform_buf: wgpu::Buffer,
     pub bind_group: wgpu::BindGroup,
     pub uniforms: MapMaterialUniforms,
@@ -538,6 +539,7 @@ impl GpuMapMaterialExtended {
         let bucket = resolve_draw_bucket(mat);
         Self {
             bucket,
+            no_shadow_cast: mat.no_shadow_cast,
             uniform_buf,
             bind_group,
             uniforms: state.u,

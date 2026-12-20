@@ -35,6 +35,7 @@ use vibe_cs_source_assets::NativeActorProbes;
 
 use types::{ClippedDecalEntry, DecalVertex, DrawRange};
 
+pub(crate) use bvh::ShotHit;
 pub use bvh::WorldCollisionBvh;
 pub use character_decals::{CharacterDecalMesh, CharacterDecalParams, CharacterDecalProjector};
 pub use clip_and_probes::sample_actor_probes_directional;

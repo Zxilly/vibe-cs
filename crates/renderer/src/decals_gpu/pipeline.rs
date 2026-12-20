@@ -23,12 +23,13 @@ impl WorldDecalSystem {
     pub fn new(gpu: &GpuContext, sprites: &NativeUtilitySprites, sample_count: u32) -> Self {
         let device = &gpu.device;
         let queue = &gpu.queue;
-        // Concrete and wood `csgo_decalmodulate` textures author neutral gray at linear byte 128.
+        // The concrete chip has an sRGB albedo and a separate coverage mask.
+        // Wood uses csgo_decalmodulate with neutral grey at linear byte 128.
         let concrete = upload_decal_tex(
             device,
             queue,
             &sprites.concrete_decal,
-            false,
+            true,
             gpu.has_bc_compression,
         );
         let wood = upload_decal_tex(

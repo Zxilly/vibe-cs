@@ -17,8 +17,8 @@ pub struct ActorPbrPipelines {
     pub(super) eye_mirror_sampler: wgpu::Sampler,
     pub(super) sss_mask_sampler: wgpu::Sampler,
     active_ibl: ActorIblResources,
-    pub(super) shader: wgpu::ShaderModule,
-    pub(super) pipeline_layout: wgpu::PipelineLayout,
+    pub(crate) shader: wgpu::ShaderModule,
+    pub(crate) pipeline_layout: wgpu::PipelineLayout,
     pub(super) depth_pl: wgpu::PipelineLayout,
     variants: HashMap<u32, ActorPbrVariant>,
 }

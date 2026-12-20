@@ -3,15 +3,22 @@ use glam::Vec3;
 use super::{
     GroundFireSystem,
     math::{
-        FireRng, fire_movement, fire_step_damping, flame_seed, hash01, lerp, project_to_ground,
-        smoothstep,
+        FireRng, fire_curve, fire_movement, fire_step_damping, flame_seed, hash01, lerp, smoothstep,
     },
     types::{
         CLIMB_PROBE_RAYS, CLIMB_REACH, FIRE_MOTION_STEP, FireOrientation, FireParticle,
-        FireShaderKind, FireSheetId, GOLDEN_STEP, OUTLINE_RADIUS, OUTLINE_SECTORS,
+        FireShaderKind, FireSheetId, FireSite, GOLDEN_STEP, OUTLINE_RADIUS, OUTLINE_SECTORS,
     },
 };
-use crate::{decals_gpu::WorldCollisionBvh, fx_gpu::sample_sequence_frame};
+use crate::decals_gpu::WorldCollisionBvh;
+
+// incendiary_groundfire_outline drives the manual atlas frame (field 38)
+// separately from the lifetime used to move and taper each trail.
+const INCENDIARY_OUTLINE_FRAMES: &[(f32, f32, f32)] = &[
+    (0.0, 0.0, 2.432_308),
+    (0.102_98, 0.250_48, 1.76),
+    (1.0, 1.0, 0.168_235),
+];
 
 impl GroundFireSystem {
     /// Probes horizontal rays around a ground flame cell to detect adjacent walls or stair risers
@@ -52,10 +59,21 @@ impl GroundFireSystem {
             let s = seed.wrapping_add(ray_i as u32 * 41);
             let proximity = (1.0 - hit.t / CLIMB_REACH).clamp(0.2, 1.0);
             let climb_h = 28.0 + 24.0 * proximity;
+            // A stair riser can intersect the low probe but cannot support a
+            // full wall ribbon. Keep the upper part attached to the same wall.
+            let upper_probe = probe_origin + Vec3::Y * (climb_h * 0.5);
+            if !bvh
+                .raycast(upper_probe, dir, CLIMB_REACH)
+                .is_some_and(|upper| {
+                    (upper.t - hit.t).abs() < 4.0 && upper.normal.dot(hit.normal) > 0.9
+                })
+            {
+                continue;
+            }
             let climb_w = 14.0 + 8.0 * proximity;
             let t = ((time_sec + age * 0.5) * 1.45 + hash01(s)).fract();
             let seq_idx = ((hash01(s ^ 0x33) * seqs.len() as f32) as usize).min(seqs.len() - 1);
-            let frame = sample_sequence_frame(&seqs[seq_idx], t);
+            let frame = seqs[seq_idx].sample(t);
             let warming = smoothstep(0.65, 1.0, t);
             let col = if is_ct {
                 [1.0, 1.0, 1.0, strength * proximity * 0.72]
@@ -92,12 +110,11 @@ impl GroundFireSystem {
         }
     }
 
-    /// Reconstructs exposed 6-sector perimeter anchors and emits CS2 rising flame trail ribbons
-    /// (`molotovTrails` / `incendiaryTrails`) with iconic blackbody-red (Molotov) & cyan (Incendiary)
-    /// `outline_gradient` ramps!
+    /// Sample the exposed arcs of the live inferno cells. The SNAP edge
+    /// normals point outwards, but the trail head travels inwards.
     pub(super) fn emit_perimeter_outline_trails(
         &mut self,
-        sites: &[(Vec3, f32)],
+        sites: &[FireSite],
         is_ct: bool,
         age: f32,
         life: f32,
@@ -113,7 +130,14 @@ impl GroundFireSystem {
             return;
         }
         let trail_damping = fire_step_damping(0.99);
-        let diam_sq = (2.0 * OUTLINE_RADIUS) * (2.0 * OUTLINE_RADIUS);
+        let radius = self
+            .filler_template
+            .as_ref()
+            .and_then(|t| t.radii.first())
+            .copied()
+            .unwrap_or(OUTLINE_RADIUS);
+        let diam_sq = (2.0 * radius).powi(2);
+        let mut remaining = 400;
         let opacity = if is_ct {
             smoothstep(0.0, 0.7, life - age)
         } else {
@@ -123,54 +147,83 @@ impl GroundFireSystem {
             return;
         }
 
-        for (i, &(pos, strength)) in sites.iter().enumerate() {
-            let mut covered_mask = 0u8;
-            for (j, &(other, _)) in sites.iter().enumerate() {
-                if i == j || (other.y - pos.y).abs() > 1.0 {
+        for (
+            i,
+            &FireSite {
+                pos,
+                strength,
+                birth,
+            },
+        ) in sites.iter().enumerate()
+        {
+            let age = age - birth;
+            let mut covered_mask = 0u32;
+            for (j, &FireSite { pos: other, .. }) in sites.iter().enumerate() {
+                if i == j {
                     continue;
                 }
                 // Source horizontal plane: dx = other.x - pos.x, dy_src = -(other.z - pos.z)
                 let dx = other.x - pos.x;
                 let dy = -(other.z - pos.z);
-                let dist_sq = dx * dx + dy * dy;
+                // fire_edge is the perimeter of horizontal discs, projected
+                // onto terrain afterwards. Overlapping stair treads should
+                // not generate a second border inside the footprint.
+                let dist_sq = if is_ct && (pos.y - other.y).abs() < radius {
+                    dx * dx + dy * dy
+                } else {
+                    pos.distance_squared(other)
+                };
                 if dist_sq > diam_sq {
                     continue;
                 }
                 if dist_sq < 1e-4 {
-                    covered_mask = (1u8 << OUTLINE_SECTORS) - 1;
-                    break;
+                    if j < i {
+                        covered_mask = u32::MAX;
+                        break;
+                    }
+                    continue;
                 }
                 for s in 0..OUTLINE_SECTORS {
                     let heading = s as f32 * (std::f32::consts::TAU / OUTLINE_SECTORS as f32);
-                    let sx = OUTLINE_RADIUS * heading.cos();
-                    let sy = OUTLINE_RADIUS * heading.sin();
+                    let sx = radius * heading.cos();
+                    let sy = radius * heading.sin();
                     if 2.0 * (dx * sx + dy * sy) >= dist_sq {
-                        covered_mask |= 1u8 << s;
+                        covered_mask |= 1u32 << s;
                     }
                 }
             }
 
             for s in 0..OUTLINE_SECTORS {
-                if (covered_mask & (1u8 << s)) != 0 {
+                if (covered_mask & (1u32 << s)) != 0 {
                     continue;
                 }
                 let heading = s as f32 * (std::f32::consts::TAU / OUTLINE_SECTORS as f32);
                 // Source heading h -> world offset (+cos(h), 0, -sin(h))
-                let raw_rim = pos
-                    + Vec3::new(
-                        OUTLINE_RADIUS * heading.cos(),
-                        0.0,
-                        -OUTLINE_RADIUS * heading.sin(),
-                    );
-                let rim_pos = project_to_ground(raw_rim, bvh);
-                let seed = flame_seed(rim_pos, fire_id, (i * 16 + s) as u32);
-                let reach = 60.0;
-                let inward_probe =
-                    rim_pos + Vec3::new(-reach * heading.cos(), 0.0, reach * heading.sin());
-                let inward_floor_y = project_to_ground(inward_probe, bvh).y;
+                let normal = Vec3::new(heading.cos(), 0.0, -heading.sin());
+                let raw_rim = pos + normal * radius;
+                let rim_pos = if let Some(world) = bvh {
+                    // The perimeter trace starts at the edge snapshot, unlike
+                    // the filler trace which first offsets the particle by 40.
+                    // Searching above the rim creates a second row upstairs.
+                    let (lift, drop) = if is_ct { (0.0, 120.0) } else { (40.0, 80.0) };
+                    let Some(hit) = world.ground_below(raw_rim, lift, drop) else {
+                        continue;
+                    };
+                    let rim = hit.point + Vec3::Y * 2.0;
+                    // Reject points reaching another room through a wall.
+                    let lift = Vec3::Y * 12.0;
+                    if world.segment_cast(pos + lift, rim + lift).is_some() {
+                        continue;
+                    }
+                    rim
+                } else {
+                    raw_rim
+                };
+                let seed = flame_seed(rim_pos, fire_id, s as u32);
+                let reach = radius;
 
                 // Two overlapping rising trails per second per rim anchor (matching `molotovTrails`).
-                let latest = (age.min(life * 0.9) * 2.0 + seed).floor() as i32;
+                let latest = (age.min(life * 0.9 - birth) * 2.0 + seed).floor() as i32;
                 if latest < 1 {
                     continue;
                 }
@@ -181,7 +234,10 @@ impl GroundFireSystem {
                         continue;
                     }
                     let mut rng = FireRng::new((seed + cycle as f32 * GOLDEN_STEP).fract());
-                    let lifetime = lerp(0.5, 1.5, rng.next());
+                    let u = rng.next();
+                    // PF_BIAS_TYPE_EXPONENTIAL with bias -0.052632 is a
+                    // square. Only the parent uses CP6 to remap its lifetime.
+                    let lifetime = lerp(0.5, 1.5, if is_ct { u * u } else { u });
                     let t = elapsed / lifetime;
                     if t >= 1.0 {
                         continue;
@@ -189,30 +245,58 @@ impl GroundFireSystem {
                     let seq_idx = ((rng.next() * seqs.len() as f32) as usize).min(seqs.len() - 1);
                     let radius = lerp(20.0, 30.0, rng.next())
                         * lerp(0.5, 1.0, t / (1.0 + (1.0 / 0.85 - 2.0) * (1.0 - t)));
-                    let drift = fire_movement(elapsed, 50.0, 0.0, trail_damping).min(reach);
-                    let rise = fire_movement(elapsed, 0.0, 20.0, trail_damping)
-                        + (inward_floor_y - rim_pos.y) * (drift / reach);
+                    let drift = fire_movement(elapsed, 60.0, 0.0, trail_damping).min(reach);
+                    // The child inherits a horizontal snapshot normal. It does
+                    // not climb back to the parent's floor as it travels. A
+                    // stair riser can therefore hide the head of the trail.
+                    let mut rise = fire_movement(elapsed, 0.0, 20.0, trail_damping);
+                    if !is_ct {
+                        rise += (pos.y - rim_pos.y) * (drift / reach);
+                    }
                     let horizontal = 5.0 + drift + 0.1 * elapsed / FIRE_MOTION_STEP;
                     let distance = horizontal.hypot(rise).max(1.0);
-                    let length = (1.18 * distance * lerp(0.75, 1.2, rng.next())).clamp(18.0, 80.0);
-                    let width = (1.18 * radius).min(length * 0.5);
+                    let length = distance * lerp(0.75, 1.2, rng.next());
+                    // RenderTrails limits radius to half the actual length.
+                    // A minimum length opens a full card on the first frame.
+                    let (length, radius) = if is_ct {
+                        (length.min(80.0), radius)
+                    } else {
+                        ((1.18 * length).clamp(18.0, 80.0), 1.18 * radius)
+                    };
+                    let width = radius.min(length * 0.5);
                     let fade_in = smoothstep(0.0, lerp(0.05, 0.10, rng.next()), t);
-                    let fade_out = 1.0 - smoothstep(1.0 - lerp(0.80, 0.90, rng.next()), 1.0, t);
+                    let fade_duration = lerp(0.80, 0.90, rng.next());
+                    let fade_out = 1.0 - smoothstep(1.0 - fade_duration, 1.0, t);
                     let alpha = fade_in * fade_out * opacity * strength;
                     if alpha <= 0.005 {
                         continue;
                     }
                     let warming = smoothstep(0.6, 1.0, t);
                     let color = if is_ct {
-                        [1.0, 1.0, 1.0, alpha]
+                        let tint = smoothstep(0.0, 0.1, t);
+                        [tint, tint, tint, alpha]
                     } else {
                         [1.0, 1.0 - 0.74 * warming, 1.0 - warming, alpha]
                     };
-                    // Keep perimeter trails rising visibly off sloped cobblestones/stairs.
-                    let lift = (rise / distance).clamp(0.45, 0.88);
-                    let frame = sample_sequence_frame(&seqs[seq_idx], t);
+                    // The previous point stays on the rim. In the incendiary
+                    // trail renderer the origin is the moving head, so moving
+                    // only the length would send the ribbon below the stairs.
+                    let (anchor, lift) = if is_ct {
+                        (
+                            rim_pos - normal * drift + Vec3::Y * rise,
+                            (rise / distance).clamp(-0.9, 0.9),
+                        )
+                    } else {
+                        (rim_pos + Vec3::Y * 2.0, (rise / distance).clamp(0.45, 0.88))
+                    };
+                    let progress = if is_ct {
+                        fire_curve(INCENDIARY_OUTLINE_FRAMES, t)
+                    } else {
+                        t
+                    };
+                    let frame = seqs[seq_idx].sample(progress);
                     self.particles.push(FireParticle {
-                        pos_world: rim_pos + Vec3::Y * 3.5,
+                        pos_world: anchor,
                         width,
                         height: length,
                         roll_rad: heading,
@@ -236,6 +320,10 @@ impl GroundFireSystem {
                         extra: 0.0,
                         angular_radius: 0.0,
                     });
+                    remaining -= 1;
+                    if remaining == 0 {
+                        return;
+                    }
                 }
             }
         }

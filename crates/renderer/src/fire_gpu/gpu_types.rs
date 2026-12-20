@@ -1,6 +1,6 @@
 use bytemuck::{Pod, Zeroable};
 
-use super::types::{INFERNO_MAX_SITES, MAX_BLOOM_SMOKE_SLOTS};
+use super::types::INFERNO_MAX_SITES;
 use crate::pipelines::DEPTH_FORMAT;
 
 #[repr(C)]
@@ -23,25 +23,9 @@ pub(super) struct FireFrameUniforms {
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
-pub(super) struct BloomSmokeSlotGpu {
-    pub(super) origin_opacity: [f32; 4],
-    pub(super) aabb_min_slot: [f32; 4],
-    pub(super) aabb_max_mix: [f32; 4],
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Pod, Zeroable)]
-pub(super) struct FireBloomSmokeUniforms {
-    pub(super) counts: [u32; 4],
-    pub(super) slots: [BloomSmokeSlotGpu; MAX_BLOOM_SMOKE_SLOTS],
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub(super) struct InfernoFieldUniforms {
     pub(super) sites: [[f32; 4]; INFERNO_MAX_SITES],
     pub(super) params: [f32; 4],
-    pub(super) tint: [f32; 4],
     pub(super) box_min: [f32; 4],
     pub(super) box_max: [f32; 4],
 }
@@ -50,36 +34,20 @@ pub(super) struct InfernoFieldUniforms {
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub(super) struct FireSpriteVertex {
     pub(super) pos: [f32; 3],
-    pub(super) uv: [f32; 2],
+    pub(super) uv: [f32; 4],
     pub(super) color: [f32; 4],
     pub(super) params: [f32; 4],
+    pub(super) flow_uv: [f32; 4],
+    pub(super) animation: [f32; 3],
 }
 
 impl FireSpriteVertex {
     pub(super) const LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
         array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
         step_mode: wgpu::VertexStepMode::Vertex,
-        attributes: &[
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x3,
-                offset: 0,
-                shader_location: 0,
-            },
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x2,
-                offset: 12,
-                shader_location: 1,
-            },
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x4,
-                offset: 20,
-                shader_location: 2,
-            },
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x4,
-                offset: 36,
-                shader_location: 3,
-            },
+        attributes: &wgpu::vertex_attr_array![
+            0 => Float32x3, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4,
+            4 => Float32x4, 5 => Float32x3,
         ],
     };
 }
@@ -91,10 +59,7 @@ pub(super) struct FireBatch {
     pub(super) outline_pass: bool,
 }
 
-pub(super) fn create_fallback_views(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-) -> (wgpu::TextureView, wgpu::TextureView, wgpu::TextureView) {
+pub(super) fn fallback_depth(device: &wgpu::Device) -> wgpu::TextureView {
     let fallback_depth_tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("fire-fallback-depth"),
         size: wgpu::Extent3d {
@@ -110,81 +75,28 @@ pub(super) fn create_fallback_views(
         view_formats: &[],
         texture_binding_view_dimension: None,
     });
-    let fallback_depth_view =
-        fallback_depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
+    fallback_depth_tex.create_view(&wgpu::TextureViewDescriptor::default())
+}
 
-    // 1x1x1 RG8 fallback noise matching `968dc392:groundFireField.ts` `placeholderNoiseRg: [19, 38]`.
-    let fallback_noise_tex = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("fire-fallback-noise-3d"),
-        size: wgpu::Extent3d {
-            width: 1,
-            height: 1,
-            depth_or_array_layers: 1,
+/// Mid-gray is neutral for both fuel edges and scorch modulation without the native mask.
+pub(super) fn neutral_fire_noise(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
+    use wgpu::util::DeviceExt;
+
+    let tex = device.create_texture_with_data(
+        queue,
+        &wgpu::TextureDescriptor {
+            label: Some("fire-neutral-noise"),
+            size: wgpu::Extent3d::default(),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
         },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D3,
-        format: wgpu::TextureFormat::Rg8Unorm,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-        texture_binding_view_dimension: None,
-    });
-    queue.write_texture(
-        fallback_noise_tex.as_image_copy(),
-        &[19u8, 38u8],
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(2),
-            rows_per_image: Some(1),
-        },
-        wgpu::Extent3d {
-            width: 1,
-            height: 1,
-            depth_or_array_layers: 1,
-        },
+        wgpu::util::TextureDataOrder::default(),
+        &[128, 128, 128, 255],
     );
-    let fallback_noise_3d_view =
-        fallback_noise_tex.create_view(&wgpu::TextureViewDescriptor::default());
-
-    // 1x1x1 RGBA8 zero smoke volume fallback matching `968dc392:fireBloomSmoke.ts::createEmptyVolume`.
-    let fallback_smoke_atlas_tex = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("fire-fallback-smoke-atlas-3d"),
-        size: wgpu::Extent3d {
-            width: 1,
-            height: 1,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D3,
-        format: wgpu::TextureFormat::Rgba8Unorm,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-        texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D3),
-    });
-    queue.write_texture(
-        fallback_smoke_atlas_tex.as_image_copy(),
-        &[0u8, 0, 0, 0],
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(4),
-            rows_per_image: Some(1),
-        },
-        wgpu::Extent3d {
-            width: 1,
-            height: 1,
-            depth_or_array_layers: 1,
-        },
-    );
-    let fallback_smoke_atlas_3d_view =
-        fallback_smoke_atlas_tex.create_view(&wgpu::TextureViewDescriptor {
-            dimension: Some(wgpu::TextureViewDimension::D3),
-            ..Default::default()
-        });
-
-    (
-        fallback_depth_view,
-        fallback_noise_3d_view,
-        fallback_smoke_atlas_3d_view,
-    )
+    tex.create_view(&wgpu::TextureViewDescriptor::default())
 }

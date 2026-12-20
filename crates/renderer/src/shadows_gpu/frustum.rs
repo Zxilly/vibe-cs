@@ -2,7 +2,10 @@ use glam::{Mat4, Vec3, Vec4};
 
 use crate::camera::{CameraMatrices, look_at_rh};
 
-use super::{CLIP_TO_TEX_WGPU, MAX_SUN_CASCADES};
+use super::{
+    CLIP_TO_TEX_WGPU, MAX_SUN_CASCADES, SUN_CASCADE_0_SIZE, VIEWMODEL_SUN_LAYER,
+    VIEWMODEL_SUN_ORIGIN, VIEWMODEL_SUN_SIZE,
+};
 
 pub(super) const SUN_DEFAULT_NEAR_RECEIVER_DISTANCE: f32 = 144.0;
 pub(super) const SUN_DEFAULT_FAR_RECEIVER_DISTANCE: f32 = 700.0;
@@ -68,6 +71,40 @@ pub(super) fn build_light_basis(sun_dir: Vec3) -> (Vec3, Vec3) {
     let right = ref_up.cross(sun_dir).normalize_or_zero();
     let up = sun_dir.cross(right).normalize_or_zero();
     (right, up)
+}
+
+// The hands and weapon share an eye-space palette. Keep the light frustum
+// fixed around their grip, independent of the world FOV, crop and jitter.
+const VIEWMODEL_SUN_SPAN: f32 = 56.0;
+const VIEWMODEL_SUN_DEPTH: f32 = 112.0;
+
+pub(super) fn viewmodel_sun_projection(camera: &CameraMatrices, sun_dir: Vec3) -> Mat4 {
+    let sun_eye = camera.view.transform_vector3(sun_dir).normalize();
+    let (_, up) = build_light_basis(sun_eye);
+    let center = Vec3::new(0.0, 0.0, -20.0);
+    let eye = center + sun_eye * (VIEWMODEL_SUN_DEPTH * 0.5 + SUN_CAMERA_NEAR);
+    let r = VIEWMODEL_SUN_SPAN * 0.5;
+    let proj = orthographic_rh(
+        -r,
+        r,
+        -r,
+        r,
+        SUN_CAMERA_NEAR,
+        SUN_CAMERA_NEAR + VIEWMODEL_SUN_DEPTH,
+    );
+    proj * look_at_rh(eye, center, up)
+}
+
+pub(super) fn viewmodel_sun_tile(visible: bool, active_cascades: usize) -> [f32; 4] {
+    if !visible || active_cascades <= VIEWMODEL_SUN_LAYER {
+        return [0.0; 4];
+    }
+    [
+        VIEWMODEL_SUN_ORIGIN as f32 / SUN_CASCADE_0_SIZE as f32,
+        VIEWMODEL_SUN_SIZE as f32 / SUN_CASCADE_0_SIZE as f32,
+        VIEWMODEL_SUN_SPAN / VIEWMODEL_SUN_SIZE as f32 / VIEWMODEL_SUN_DEPTH,
+        VIEWMODEL_SUN_LAYER as f32,
+    ]
 }
 
 #[inline]
@@ -192,16 +229,4 @@ pub(super) fn fit_texel_snapped_cascade(
         cached_min,
         cached_max,
     }
-}
-
-pub(super) fn extract_shadow_frustum_planes(vp: Mat4) -> [Vec4; 6] {
-    let r0 = vp.row(0);
-    let r1 = vp.row(1);
-    let r2 = vp.row(2);
-    let r3 = vp.row(3);
-    let raw = [r3 + r0, r3 - r0, r3 + r1, r3 - r1, r2, r3 - r2];
-    raw.map(|p| {
-        let len = p.truncate().length().max(1e-6);
-        p / len
-    })
 }

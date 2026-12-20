@@ -12,6 +12,7 @@ use crate::{
     map_lighting_gpu::{FullFrameUniforms, sample_map_wind},
     pipelines::{PrimitiveFrameUniforms, SkyUniforms},
     scene::{SceneFrameSnapshot, build_dynamic_primitives},
+    viewmodel_gpu::FirstPersonLegsParams,
 };
 
 use super::{
@@ -47,6 +48,7 @@ impl NativeSceneEngine {
         render_h: u32,
         samples: u32,
         world_time_sec: f32,
+        legs: FirstPersonLegsParams,
     ) -> FrameDrawPrep {
         // Effects retain the viewport's render clock. World animation uses the deterministic
         // Demo clock supplied by the caller below.
@@ -226,12 +228,14 @@ impl NativeSceneEngine {
                     bytemuck::bytes_of(&sky_frame_u),
                 );
                 if !map.sky_effects.layers.is_empty() {
+                    // Scrolling sky materials use the server's map uptime. A
+                    // mid-map recording starts at an unrelated Demo tick.
                     map.sky_effects.update_camera(
                         &self.gpu.queue,
                         sky_vp,
                         cam.proj.inverse(),
                         sky_eye,
-                        world_time_sec,
+                        snapshot.server_time_sec.unwrap_or(world_time_sec),
                         aperture.vp_w as f32,
                         aperture.vp_h as f32,
                     );
@@ -291,7 +295,7 @@ impl NativeSceneEngine {
                 lighting.sun_color.x,
                 lighting.sun_color.y,
                 lighting.sun_color.z,
-                0.0,
+                legs.distortion,
             ],
             sky_color: [
                 lighting.sky_color.x,
@@ -311,7 +315,7 @@ impl NativeSceneEngine {
                 lighting.backdrop_intensity[2],
                 lighting.backdrop_yaw_rad,
             ],
-            viewmodel_anchor: [cam.eye.x, cam.eye.y, cam.eye.z, 0.0],
+            viewmodel_anchor: [cam.eye.x, cam.eye.y, cam.eye.z, legs.fade],
             clip_plane,
         };
         self.gpu.queue.write_buffer(
@@ -431,8 +435,10 @@ impl NativeSceneEngine {
                 .as_ref()
                 .expect("targets initialized")
                 .sampled_depth_view();
-            let smoke_noise_3d_view = session.smoke_system.noise_3d_view();
-            let smoke_atlas_3d_view = session.smoke_system.atlas_view();
+            let smoke_moments =
+                session
+                    .smoke_system
+                    .prepare_moments(&self.gpu.device, render_w, render_h);
             let inv_view_proj = cam.view_proj.inverse();
             let viewport_rect = [
                 aperture.vp_x as f32,
@@ -441,15 +447,14 @@ impl NativeSceneEngine {
                 aperture.vp_h as f32,
             ];
             session.decals.prepare(&self.gpu.queue, &decal_params);
-            session.fire_system.prepare_with_smoke(
+            session.fire_system.prepare(
                 &self.gpu.device,
                 &self.gpu.queue,
                 &fx_params,
                 inv_view_proj,
                 viewport_rect,
                 Some(resolved_depth_view),
-                Some(smoke_noise_3d_view),
-                Some(smoke_atlas_3d_view),
+                smoke_moments,
             );
             session.combat_fx.prepare(
                 &self.gpu.device,

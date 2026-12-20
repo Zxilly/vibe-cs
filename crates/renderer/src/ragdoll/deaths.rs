@@ -6,12 +6,17 @@ use std::{
     sync::Arc,
 };
 
+use glam::Vec3;
+
 use crate::{
+    animation_rig::MAX_STEP_TELEPORT,
     camera::CameraRig,
     scene::{RenderCombatEvent, RenderPlayerState, SceneFrameSnapshot},
 };
 
 use super::{RagdollHitZone, RagdollManager};
+
+const MAX_OBSERVATION_GAP_SEC: f64 = 0.25;
 
 /// Camera and watched-player state for one viewport's replay timeline.
 #[derive(Debug, Default)]
@@ -47,11 +52,60 @@ impl DerefMut for ViewportCamera {
 #[derive(Debug, Default)]
 pub(crate) struct RecordedDeaths {
     pub(crate) players: HashMap<String, RecordedPlayerDeath>,
-    last_live: HashMap<String, (f64, RenderPlayerState)>,
+    last_live: HashMap<String, LivePawn>,
     // The round event feed can replay a kill after its victim has respawned.
     respawns: HashMap<String, (f64, f64)>,
     timeline: Option<(Option<u32>, f64)>,
     previous_round_tick: Option<f64>,
+}
+
+#[derive(Debug)]
+struct LivePawn {
+    tick: f64,
+    player: RenderPlayerState,
+    eye: Option<Vec3>,
+    velocity: Option<Vec3>,
+}
+
+impl LivePawn {
+    fn eye_position(player: &RenderPlayerState) -> Option<Vec3> {
+        Some(Vec3::from_array(player.position) + Vec3::Z * player.eye_offset_z?)
+    }
+
+    fn new(tick: f64, player: &RenderPlayerState) -> Self {
+        Self {
+            tick,
+            player: player.clone(),
+            eye: Self::eye_position(player),
+            velocity: None,
+        }
+    }
+
+    fn observe(&mut self, player: &RenderPlayerState, tick: f64, rate: f64) {
+        // The client samples the eye once per distinct tick. This avoids
+        // counting a jump crouch's instantaneous hull resize as an impulse.
+        let ticks = tick.floor() - self.tick.floor();
+        if ticks > 0.0 {
+            let eye = Self::eye_position(player);
+            self.velocity = self.eye.zip(eye).and_then(|(previous, current)| {
+                let delta = current - previous;
+                if ticks > MAX_OBSERVATION_GAP_SEC * rate
+                    || delta.length_squared() > MAX_STEP_TELEPORT * MAX_STEP_TELEPORT
+                {
+                    return None;
+                }
+                let mut velocity = delta * (rate / ticks) as f32;
+                if player.on_ground {
+                    let limit = 0.5 * velocity.truncate().length();
+                    velocity.z = velocity.z.clamp(-limit, limit);
+                }
+                Some(self.velocity.unwrap_or_default().lerp(velocity, 0.2))
+            });
+            self.eye = eye;
+        }
+        self.tick = tick;
+        self.player.clone_from(player);
+    }
 }
 
 #[derive(Debug)]
@@ -119,6 +173,18 @@ impl RecordedPlayerDeath {
 }
 
 impl RecordedDeaths {
+    /// An airborne corpse inherits the motion seen by the observer. A seek
+    /// directly to the death has no history, so keep the packet velocity.
+    pub(crate) fn airborne_velocity(&self, id: &str, death: f64, rate: f64) -> Option<[f32; 3]> {
+        let live = self.last_live.get(id)?;
+        if live.player.on_ground
+            || !(0.0..=MAX_OBSERVATION_GAP_SEC * rate).contains(&(death - live.tick))
+        {
+            return None;
+        }
+        Some(live.velocity?.to_array())
+    }
+
     /// Freezes the victim's appearance and root when the kill first enters the viewport.
     /// The effective actor rows are shared by camera selection, animation, and draw submission.
     pub(crate) fn apply(
@@ -136,7 +202,7 @@ impl RecordedDeaths {
                 ragdolls.clear();
             } else if tick < prev_tick {
                 self.players.retain(|_, d| d.tick <= tick);
-                self.last_live.retain(|_, (at, _)| *at <= tick);
+                self.last_live.retain(|_, live| live.tick <= tick);
                 self.respawns.retain(|_, (_, at)| *at <= tick);
             }
         }
@@ -177,8 +243,8 @@ impl RecordedDeaths {
                     let id = attacker_id.as_deref()?;
                     self.last_live
                         .get(id)
-                        .filter(|(at, _)| *at <= *death_tick)
-                        .map(|(_, p)| p.position)
+                        .filter(|live| live.tick <= *death_tick)
+                        .map(|live| live.player.position)
                         .or_else(|| {
                             snapshot
                                 .players
@@ -193,8 +259,8 @@ impl RecordedDeaths {
             death.capture_player(
                 self.last_live
                     .get(victim_id)
-                    .filter(|(at, _)| *at <= *death_tick)
-                    .map(|(_, p)| p),
+                    .filter(|live| live.tick <= *death_tick)
+                    .map(|live| &live.player),
                 snapshot.players.iter().find(|p| p.id == *victim_id),
             );
             self.players.insert(victim_id.clone(), death);
@@ -208,6 +274,7 @@ impl RecordedDeaths {
             {
                 self.respawns.insert(player.id.clone(), (death.tick, tick));
                 self.players.remove(&player.id);
+                self.last_live.remove(&player.id);
                 ragdolls.remove_player(&player.id);
             }
             if !player.alive && !self.players.contains_key(&player.id) {
@@ -217,19 +284,21 @@ impl RecordedDeaths {
                     player: None,
                     event: None,
                 };
-                death.capture_player(self.last_live.get(&player.id).map(|(_, p)| p), Some(player));
+                death.capture_player(
+                    self.last_live.get(&player.id).map(|live| &live.player),
+                    Some(player),
+                );
                 self.players.insert(player.id.clone(), death);
             }
             if let Some(death) = self.players.get_mut(&player.id) {
                 if death.player.is_none() {
                     death.capture_player(None, Some(player));
                 }
-            } else if let Some((at, live)) = self.last_live.get_mut(&player.id) {
-                *at = tick;
-                live.clone_from(player);
+            } else if let Some(live) = self.last_live.get_mut(&player.id) {
+                live.observe(player, tick, rate);
             } else {
                 self.last_live
-                    .insert(player.id.clone(), (tick, player.clone()));
+                    .insert(player.id.clone(), LivePawn::new(tick, player));
             }
         }
 
@@ -240,5 +309,93 @@ impl RecordedDeaths {
             .collect();
         corpses.sort_unstable_by(|a, b| a.id.cmp(&b.id));
         corpses
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RATE: f64 = 64.0;
+
+    fn airborne() -> RenderPlayerState {
+        RenderPlayerState {
+            id: "victim".into(),
+            alive: true,
+            health: 100,
+            on_ground: false,
+            eye_offset_z: Some(64.0),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn jump_crouch_samples_eye_motion_once_per_tick() {
+        let mut player = airborne();
+        let mut live = LivePawn::new(0.0, &player);
+        player.position = [5.0, 0.0, 9.0];
+        player.eye_offset_z = Some(55.0);
+        live.observe(&player, 1.0, RATE);
+        assert_eq!(live.velocity, Some(Vec3::X * 64.0));
+        player.position[2] -= 2.0;
+        live.observe(&player, 1.5, RATE);
+        assert_eq!(live.velocity, Some(Vec3::X * 64.0));
+        assert_eq!(live.player.position, player.position);
+        player.position[2] -= 3.0;
+        live.observe(&player, 2.0, RATE);
+        assert!(
+            live.velocity
+                .unwrap()
+                .abs_diff_eq(Vec3::new(51.2, 0.0, -64.0), 1e-5)
+        );
+    }
+
+    #[test]
+    fn grounded_steps_are_limited_and_missing_history_reverts_to_the_packet() {
+        let mut player = airborne();
+        let mut live = LivePawn::new(0.0, &player);
+        player.on_ground = true;
+        player.position = [3.0, 4.0, -12.0];
+        live.observe(&player, 1.0, RATE);
+        assert_eq!(live.velocity.unwrap().z, -32.0);
+        player.on_ground = false;
+        player.position[0] += MAX_STEP_TELEPORT + 1.0;
+        live.observe(&player, 2.0, RATE);
+        assert!(live.velocity.is_none());
+        live.observe(&player, 3.0, RATE);
+        assert_eq!(live.velocity, Some(Vec3::ZERO));
+        live.observe(&player, 20.0, RATE);
+        assert!(live.velocity.is_none());
+        player.eye_offset_z = None;
+        live.observe(&player, 21.0, RATE);
+        assert!(live.velocity.is_none());
+    }
+
+    #[test]
+    fn airborne_estimate_expires_at_a_seek_and_does_not_cross_a_respawn() {
+        let mut deaths = RecordedDeaths::default();
+        let mut ragdolls = RagdollManager::default();
+        let mut frame = SceneFrameSnapshot {
+            tick_rate: RATE,
+            players: vec![airborne()],
+            ..Default::default()
+        };
+        deaths.apply(&frame, &mut ragdolls);
+        assert_eq!(deaths.airborne_velocity("victim", 0.0, RATE), None);
+        frame.tick = 1.0;
+        frame.players[0].position[2] -= 5.0;
+        deaths.apply(&frame, &mut ragdolls);
+        assert_eq!(
+            deaths.airborne_velocity("victim", 2.0, RATE),
+            Some([0.0, 0.0, -64.0])
+        );
+        assert_eq!(deaths.airborne_velocity("victim", 18.0, RATE), None);
+        frame.tick = 2.0;
+        frame.players[0].alive = false;
+        deaths.apply(&frame, &mut ragdolls);
+        frame.tick = 2.0 + 2.5 * RATE;
+        frame.players[0].alive = true;
+        deaths.apply(&frame, &mut ragdolls);
+        assert_eq!(deaths.airborne_velocity("victim", frame.tick, RATE), None);
     }
 }

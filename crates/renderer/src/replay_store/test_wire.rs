@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 pub(super) fn envelope(payload: &[u8]) -> Vec<u8> {
     let mut crc = Crc::new();
     crc.update(payload);
-    let mut header = b"ARPL\x11\0\x01\0".to_vec();
+    let mut header = b"ARPL\x12\0\x01\0".to_vec();
     header.extend_from_slice(&(payload.len() as u32).to_le_bytes());
     header.extend_from_slice(&crc.sum().to_le_bytes());
     let mut encoder = ZlibEncoder::new(header, Compression::fast());
@@ -119,7 +119,7 @@ impl Fixture {
             self.u8(0);
         }
         if actor == 0 && frame == 1 {
-            // Two samples plus velocity, AimCS and shooting clip.
+            // Two locomotion samples, velocity, AimCS, two upper-body actions and a shot.
             self.u8(2 | 0x20 | 0x40 | 0x80);
             for (clip, phase, weight) in [(POSE_CLIP, 0x4000, u16::MAX), (4, u16::MAX, 1)] {
                 self.u16(clip);
@@ -132,6 +132,14 @@ impl Fixture {
             self.u16(0x8100);
             self.u16(0x8000);
             self.u8(197);
+            self.u8(175);
+            self.u8(2 | 0x80);
+            self.u16(18);
+            self.u16(18_900);
+            self.u16(135 * 257);
+            self.u16(19);
+            self.u16(3072);
+            self.u16(120 * 257);
             self.u16(SHOOT_CLIP);
             self.u16(0x2000);
             self.u16(u16::MAX);
@@ -165,7 +173,7 @@ impl Fixture {
         for component in [320, -128, -448] {
             self.i16(component);
         }
-        self.u8(5 + frame as u8 * 8);
+        self.u16(5 + frame as u16 * 8);
         self.u16([61440, 4096, 12288][frame.min(2)]);
     }
 
@@ -206,9 +214,11 @@ impl Fixture {
         self.f32(f32::NAN);
         self.u32(100);
         self.u32(124);
-        self.u8(2);
+        self.u8(if frame == 0 { 1 } else { 2 });
         self.delta([16, 0, 0]);
-        self.delta([-32, 256, 0]);
+        if frame > 0 {
+            self.delta([-32, 256, 0]);
+        }
         self.u16(u16::MAX);
     }
 
@@ -216,8 +226,19 @@ impl Fixture {
         self.u16(10);
         self.u16(11);
         self.u16(0);
-        self.u8(1);
+        let angles = match frame {
+            0 => Some([-75 * 128 - 64, -148 * 128 - 32, 167 * 128 + 112]),
+            1 => Some([0, 179 * 128, 0]),
+            2 => Some([0, -179 * 128, 0]),
+            _ => None,
+        };
+        self.u8(if angles.is_some() { 17 } else { 1 });
         self.delta(if frame == 0 { [48, 48, 0] } else { [64, 0, 0] });
+        if let Some(angles) = angles {
+            for angle in angles {
+                self.i16(angle);
+            }
+        }
         self.f32(16.0);
         self.u32(100);
         self.u32(124);
@@ -258,8 +279,13 @@ impl Fixture {
             self.u32(tick);
             self.u8(0);
             self.u16(7);
-            self.u8(3);
+            self.u8(if tick == 112 { 7 } else { 3 });
             self.0.extend_from_slice(&[7, 65, 0]);
+            if tick == 112 {
+                self.vector([24.0, -4.0, 48.0]);
+                self.f32(-12.5);
+                self.f32(135.0);
+            }
         }
         self.u32(1);
         self.u32(110);
@@ -285,7 +311,7 @@ impl Fixture {
         self.u16(7);
         self.u8(1);
         self.u8(0);
-        self.u8(9);
+        self.u8(9 | 16);
         self.u16(0x3ff);
         for vec in [
             [10.0, 11.0, 12.0],
@@ -301,6 +327,18 @@ impl Fixture {
         self.f32(91.0);
         self.i16(3);
         self.i16(4);
+        self.u8(2);
+        for (item, entity, end) in [(4, 6635896, 126), (31, 4899169, 0)] {
+            self.u16(item);
+            self.u32(entity);
+            self.u32(end);
+            self.u16(2);
+            for (tick, z, yaw) in [(113, 54.0, 170.0), (117, 50.0, -170.0)] {
+                self.u32(tick);
+                self.vector([10.0, 12.0, z]);
+                self.vector([0.0, yaw, 0.0]);
+            }
+        }
         self.u32(1);
         self.u32(114);
         self.u8(0);
@@ -362,6 +400,8 @@ pub(super) fn payload() -> Vec<u8> {
         "glass",
         "planted_start_e_rifle",
         "shoot_rifle",
+        "throw_underhand_grenade",
+        "draw_karambit",
     ];
     assert_eq!(strings[usize::from(POSE_CLIP)], "planted_start_e_rifle");
     assert_eq!(strings[usize::from(SHOOT_CLIP)], "shoot_rifle");

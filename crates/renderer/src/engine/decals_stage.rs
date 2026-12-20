@@ -12,7 +12,10 @@ use crate::{
     viewmodel_gpu::solve_pov_eye_height,
 };
 
-use super::types::hash_u32;
+use super::{
+    combat_events::{fire_path, hits_body, receiver_behind_hit},
+    types::hash_u32,
+};
 
 /// Exact CS2 blood impact height in Source units matching `968dc392:worldDecals.ts::hitgroupHeight`.
 fn blood_hitgroup_height(hitgroup: Option<u32>, headshot: bool, duck: f32) -> f32 {
@@ -120,6 +123,8 @@ pub(super) fn resolve_blood_impact_and_dir(
                     .or_else(|| hurt.and_then(|p| p.attacker_position)),
                 attacker_duck: hurt.map_or(0.0, |p| p.attacker_duck),
                 attacker_eye_z: hurt.and_then(|p| p.attacker_eye_z),
+                blood_trace: hurt.and_then(|p| p.blood_trace),
+                screen_hit: None,
             };
             (*tick, pose, *hitgroup, *headshot, *impact_position)
         }
@@ -128,6 +133,14 @@ pub(super) fn resolve_blood_impact_and_dir(
     // Generic damage (e.g. burning) has no directional hit on a body part.
     if hitgroup == Some(0) && !headshot {
         return None;
+    }
+    // Replay already matched this trace to both the shooter's eye and
+    // the victim. Keep it when the short-lived Impact packet expires.
+    if let Some([from, to]) = pose.blood_trace {
+        return Some((
+            source_to_world(exact_impact.unwrap_or(to)),
+            (source_to_world(to) - source_to_world(from)).normalize_or_zero(),
+        ));
     }
     let impact_src = exact_impact.map_or_else(
         || {
@@ -257,13 +270,34 @@ pub(super) fn replay_decal_events(
 
     for (e_idx, ev) in events.iter().enumerate() {
         match ev {
+            // The replay index includes this ray only if it has no finite
+            // impact. Reconstruct the mark even after the live FX expired.
+            RenderCombatEvent::Fire {
+                tick,
+                weapon_item_def,
+                ray: Some(ray),
+                ..
+            } if *tick <= current_tick => {
+                let path = fire_path(Some(bvh), *weapon_item_def, ray);
+                if path.solid {
+                    let seed = hash_u32(&(tick.to_bits(), e_idx as u32));
+                    decals.add_bullet_impact(bvh, path.start, path.end, None, seed);
+                }
+            }
             RenderCombatEvent::Impact {
                 tick: ev_tick,
                 start,
                 end,
             } if *ev_tick <= current_tick => {
                 let s_w = source_to_world(*start);
-                let e_w = source_to_world(*end);
+                let mut e_w = source_to_world(*end);
+                if hits_body(events, *ev_tick, *start, *end) {
+                    let Some(wall) = receiver_behind_hit(bvh, s_w, e_w).filter(|hit| !hit.sky)
+                    else {
+                        continue;
+                    };
+                    e_w = wall.point;
+                }
                 let seed = hash_u32(&(ev_tick.to_bits(), e_idx as u32));
                 decals.add_bullet_impact(bvh, s_w, e_w, None, seed);
             }
@@ -390,5 +424,21 @@ mod tests {
         .unwrap();
         let (point, _) = resolve_blood_impact_and_dir(&kill, &[hurt(2)]).unwrap();
         assert_eq!(point, source_to_world([14., 23., 103.]));
+
+        let mut traced = hurt(2);
+        let RenderCombatEvent::Hurt {
+            hit_pose: Some(pose),
+            ..
+        } = &mut traced
+        else {
+            unreachable!()
+        };
+        pose.blood_trace = Some([[0., 25., 90.], [15., 25., 90.]]);
+        let (point, ray) = resolve_blood_impact_and_dir(&traced, &[]).unwrap();
+        assert_eq!(point, source_to_world([15., 25., 90.]));
+        assert_eq!(ray, Vec3::X);
+        let (point, ray) = resolve_blood_impact_and_dir(&kill, &[traced]).unwrap();
+        assert_eq!(point, source_to_world([14., 23., 103.]));
+        assert_eq!(ray, Vec3::X);
     }
 }

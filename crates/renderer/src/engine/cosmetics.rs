@@ -135,13 +135,20 @@ impl NativeSceneEngine {
         nametag: Option<&str>,
         charm: Option<&RenderCharmState>,
         first_person: bool,
+        side: Option<&str>,
     ) -> Option<ModelRef> {
         let resolved_item = item_def
             .and_then(|v| u16::try_from(v).ok())
             .filter(|&v| v > 0)
             .or_else(|| weapon_name.and_then(weapon_name_to_item_def));
 
+        let material_group = match (resolved_item, side) {
+            (Some(45), Some(team)) if team.eq_ignore_ascii_case("CT") => Some("smoke_ct"),
+            (Some(45), Some(team)) if team.eq_ignore_ascii_case("T") => Some("smoke_t"),
+            _ => None,
+        };
         let has_cosmetics = first_person
+            || material_group.is_some()
             || paint.is_some()
             || !stickers.is_empty()
             || stattrak.is_some()
@@ -172,6 +179,7 @@ impl NativeSceneEngine {
                 nametag,
                 charm_arg,
                 first_person,
+                material_group,
             );
             if let Some(model) = self.cosmetics_cache.get_weapon_mut(key) {
                 if let Some(kills) = stattrak {

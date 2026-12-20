@@ -11,6 +11,7 @@ use glam::{Mat4, Quat, Vec3};
 use super::AIM_CHAIN_SPEC;
 use super::ActiveWeaponTracks;
 use super::ik::LimbChain;
+use super::pistol::PistolBones;
 use super::pose_eval::evaluate_animgraph_pose;
 #[derive(Debug, Clone)]
 pub(super) struct AimJoint {
@@ -61,6 +62,7 @@ pub struct AnimRig {
     /// `leg_upper -> leg_lower -> ankle` chains, `[left, right]`, for slope/stair foot IK.
     pub legs: [Option<LimbChain>; 2],
     pub(super) aim_chain: Vec<AimJoint>,
+    pub(super) pistol: Option<PistolBones>,
     pub(super) classes: HashMap<NativePoseClass, ClassClipSet>,
     pub(super) class_by_name: HashMap<String, usize>,
     pub(super) deltas_by_name: HashMap<String, usize>,
@@ -116,6 +118,7 @@ impl AnimRig {
         let wpnhand_r = bone_index.get("wpnhand_r").copied();
         let wpn_bone = bone_index.get("wpn").copied().or(weapon_hand_r);
 
+        let pistol = PistolBones::resolve(&bone_index, &world.parents);
         let aim_chain: Vec<AimJoint> = AIM_CHAIN_SPEC
             .iter()
             .filter_map(|&(name, pitch, yaw)| {
@@ -325,6 +328,7 @@ impl AnimRig {
             grip_anchors,
             legs,
             aim_chain,
+            pistol,
             classes,
             deltas_by_name,
             weapons_by_item,

@@ -63,6 +63,7 @@ fn uploads_cosmetic_model_queries_mdat_attachments_and_lru_evicts() {
     ];
     let synthetic = NativeSkinnedModel {
         ao_capsules: Vec::new(),
+        twist_constraints: Vec::new(),
         role: NativeModelRole::FirstPerson,
         model_path: "weapons/models/ak47/weapon_rif_ak47.vmdl".to_owned(),
         rig: None,
@@ -130,6 +131,7 @@ fn uploads_cosmetic_model_queries_mdat_attachments_and_lru_evicts() {
         }],
         textures: Vec::new(),
         attach_inv_bind: identity_3x4,
+        thrown_bones: Vec::new(),
     };
 
     let uploaded = GpuCosmeticModel::upload(&gpu, &pipelines, &synthetic, true);
@@ -142,16 +144,16 @@ fn uploads_cosmetic_model_queries_mdat_attachments_and_lru_evicts() {
     // Verify LRU cache eviction at capacity boundary (minimum capacity 8).
     let mut cache = ActorCosmeticsCache::new(8);
     for i in 0..10u16 {
-        let key = WeaponCacheKey::new(i, None, [None; 5], false, None, None, true);
+        let key = WeaponCacheKey::new(i, None, [None; 5], false, None, None, true, None);
         cache.insert_weapon(
             key,
             GpuCosmeticModel::upload(&gpu, &pipelines, &synthetic, true),
         );
     }
     assert_eq!(cache.len(), 8);
-    let evicted = WeaponCacheKey::new(0, None, [None; 5], false, None, None, true);
+    let evicted = WeaponCacheKey::new(0, None, [None; 5], false, None, None, true, None);
     assert!(cache.get_weapon(evicted).is_none());
-    let retained = WeaponCacheKey::new(9, None, [None; 5], false, None, None, true);
+    let retained = WeaponCacheKey::new(9, None, [None; 5], false, None, None, true, None);
     assert!(cache.get_weapon(retained).is_some());
 
     // Charm seeds must distinguish cache keys even when anchor is absent.
@@ -168,6 +170,7 @@ fn uploads_cosmetic_model_queries_mdat_attachments_and_lru_evicts() {
             anchor: None,
         }),
         true,
+        None,
     );
     let charm_b = WeaponCacheKey::new(
         7,
@@ -182,6 +185,7 @@ fn uploads_cosmetic_model_queries_mdat_attachments_and_lru_evicts() {
             anchor: None,
         }),
         true,
+        None,
     );
     assert_ne!(charm_a, charm_b);
     let mut holder = charm_a;
@@ -478,15 +482,9 @@ fn actor_pbr_uses_unified_vrf_csgo_character_and_weapon_brdf() {
     assert!(src.contains(
         "dielectric = mix(vec3<f32>(select(0.04, hair_dielectric, is_hair)), sheen, cloth);"
     ));
-    // envmap.slang:83-99 normalisation replaces the 0.12..2.5 / viewmodel 3.0 luminance clamps.
-    assert!(src.contains(
-        "fn env_map_normalization(roughness: f32, baked_luma: f32, irradiance: vec3<f32>) -> f32"
-    ));
-    assert!(
-        src.contains(
-            "radiance = radiance * env_map_normalization(roughness, captured, probe.rgb);"
-        )
-    );
+    // csgo_weapon PS b7dec050 :1960-1964, :2022. The probe supplies the normalization SH.
+    assert!(src.contains("normalization_sh = normalization_sh + pr.normalization * w;"));
+    assert!(src.contains("let ambient_luma = dot(probe.rgb, LUMA_REC709);"));
     assert!(!src.contains("0.12, 2.5"));
     assert!(!src.contains("let max_gain = mix(1.0, 3.0"));
     // Env specular AO is plain `_13436` (w9c1_csgo_character_vrf.vfx:2347 / weapon :2256).
@@ -507,9 +505,8 @@ fn actor_pbr_uses_unified_vrf_csgo_character_and_weapon_brdf() {
     assert!(src.contains("return d / ((ndotl + v) - ndotl * v) * 0.124999918 * ndotl;"));
     // No uncited 400..1400u distance-contrast gain.
     assert!(!src.contains("smoothstep(400.0, 1400.0"));
-    // Character SH-normalized local IBL uses the exact scenesystem.dll r_directional_lightmaps=1 cap
-    // (`intercept = 32.0`, capping smooth lenses at 1.0 for r >= 0.1) and holo stickers use `shade_n`.
-    assert!(src.contains("let norm_cap = max(roughness * -310.0 + 32.0, 1.0);"));
+    // Both shaders read the per-view normalization coefficients. Holo stickers use `shade_n`.
+    assert!(src.contains("let norm_cap = csgo_env_normalization_cap(roughness);"));
     assert!(src.contains("base_spec_uv.x + dot(view_dir, shade_n) + dot(view_dir, sun_dir)"));
 }
 
@@ -527,6 +524,7 @@ fn charm_swing_solver_pivots_at_ring_anchor_with_offset_parent_bone() {
     ];
     let model = NativeSkinnedModel {
         ao_capsules: Vec::new(),
+        twist_constraints: Vec::new(),
         model_path: String::new(),
         role: NativeModelRole::FirstPerson,
         rig: None,
@@ -568,6 +566,7 @@ fn charm_swing_solver_pivots_at_ring_anchor_with_offset_parent_bone() {
         inverse_binds: vec![identity_3x4; 2],
         attachments: vec![],
         attach_inv_bind: identity_3x4,
+        thrown_bones: Vec::new(),
     };
     let parent_bind = Mat4::from_translation(parent_t);
     let charm_bind = Mat4::from_translation(ring_model);

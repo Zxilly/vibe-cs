@@ -55,7 +55,7 @@ fn find_inferno_arpl() -> Option<PathBuf> {
             {
                 use std::io::Read;
                 let mut hdr = [0u8; 8];
-                if f.read_exact(&mut hdr).is_ok() && &hdr == b"ARPL\x11\0\x01\0" {
+                if f.read_exact(&mut hdr).is_ok() && &hdr == b"ARPL\x12\0\x01\0" {
                     return Some(p);
                 }
             }

@@ -35,8 +35,7 @@ fn valve_glass_uses_cubemap_refraction_and_transmission_blending() {
 #[test]
 fn rope_wgsl_parses_and_validates_with_naga() {
     use wgpu::naga;
-    let rope = include_str!("../shaders/rope.wgsl");
-    let source = format!("{rope}\n{}", crate::shadows_gpu::SHADOW_SAMPLE_WGSL);
+    let source = super::prop_shader(include_str!("../shaders/rope.wgsl"));
     let module = naga::front::wgsl::parse_str(&source)
         .unwrap_or_else(|err| panic!("{}", err.emit_to_string(&source)));
     naga::valid::Validator::new(

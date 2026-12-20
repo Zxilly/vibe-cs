@@ -1,6 +1,7 @@
 //! Extra camera knots in the interval after a world sample. The observer's
 //! eye follows the delayed pawn clock. Recoil follows the current packet.
 use super::Result;
+use super::frames::Player;
 use super::wire::{Reader, require};
 
 #[derive(Debug, Clone, Copy)]
@@ -162,7 +163,77 @@ pub(super) fn apply_kick(
     out.view_punch = [pitch, yaw, roll];
 }
 
+const LANDING_HALF_SEC: f64 = 0.1;
+
 impl super::NativeReplayStore {
+    // The observer reacts to the latest received ground flag, not the
+    // interpolated body. Reconstruct the pulse from packets even after a seek.
+    fn landing_tick(&self, player: &Player, tick: f64) -> Option<f64> {
+        let replay = &self.data.replay;
+        let rate = replay.fidelity.tick_rate;
+        let round = self.rounds.index(tick)?;
+        let packet = tick.floor() - 1.0;
+        let frames = &replay.frames[..=replay.frame_index(packet)];
+        for pair in frames.windows(2).rev() {
+            let (a, b) = (&pair[0], &pair[1]);
+            let ground = f64::from(b.tick);
+            let seconds = f64::from(b.tick - a.tick) / rate;
+            if packet - ground > 2.0 * LANDING_HALF_SEC * rate
+                || seconds > 0.25
+                || self.rounds.index(f64::from(a.tick)) != Some(round)
+            {
+                break;
+            }
+            let from = a.player(player.actor)?;
+            let to = b.player(player.actor)?;
+            if to.motion.pawn_entity != player.motion.pawn_entity || to.motion.airborne()? {
+                break;
+            }
+            super::interpolation::chord(from, to, seconds)?;
+            if from.motion.airborne()? {
+                // A fully crouched landing still carries view punch but has
+                // no additional vertical camera travel.
+                return (from.pose?.velocity?[2] < 0.0 && to.duck < 1.0).then_some(ground);
+            }
+        }
+        None
+    }
+
+    pub(super) fn apply_pov_landing(
+        &self,
+        player: &Player,
+        tick: f64,
+        shot: Option<super::ReplayShot>,
+        out: &mut crate::RenderPlayerState,
+    ) {
+        let Some(height) = out.eye_offset_z.as_mut() else {
+            return;
+        };
+        let Some(ground) = self.landing_tick(player, tick) else {
+            return;
+        };
+        let rate = self.tick_rate();
+        // The first frame with the ground packet already includes one frame
+        // of easing. Prior to the cut, the observer runs at server rate.
+        let start = shot.map_or(ground, |shot| {
+            let cut = shot.start_tick as f64;
+            if ground < cut || shot.fps == 0 {
+                return ground;
+            }
+            let fps = f64::from(shot.fps);
+            let frame = ((ground + 1.0 - cut) * fps / rate).ceil();
+            cut + (frame - 1.0) * rate / fps
+        });
+        let phase = (tick - start) / (rate * LANDING_HALF_SEC);
+        let q = (1.0 - (phase - 1.0).abs()).max(0.0);
+        let eased = if q < 0.5 {
+            4.0 * q.powi(3)
+        } else {
+            1.0 - 4.0 * (1.0 - q).powi(3)
+        };
+        *height -= (3.0 * eased) as f32;
+    }
+
     /// Sample just the observed pawn from the in-memory packet index.
     /// No scene snapshots, additional replay reads or GPU frames are needed.
     pub(crate) fn visit_pov_history(
@@ -208,6 +279,38 @@ impl super::NativeReplayStore {
             visit(t, &sample);
         }
     }
+
+    /// Return the four-tick eye-angle delta used by the HUD model.
+    pub(crate) fn pov_packet_turn(&self, id: &str, tick: f64) -> Option<[f32; 2]> {
+        let rate = self.tick_rate();
+        let current = super::interpolation::Bracket::new(&self.data.replay, &self.rounds, tick)?;
+        let actor = current
+            .a
+            .players
+            .iter()
+            .find(|p| self.data.replay.player_id(p.actor) == id)?
+            .actor;
+        let earlier = super::interpolation::Bracket::new(
+            &self.data.replay,
+            &self.rounds,
+            tick - rate * f64::from(crate::viewmodel_gpu::ViewmodelMotionInput::LOOK_WINDOW_SEC),
+        )?;
+        if self.rounds.index(f64::from(earlier.a.tick))
+            != self.rounds.index(f64::from(current.a.tick))
+        {
+            return None;
+        }
+        let a = earlier.a.player(actor)?;
+        let b = current.a.player(actor)?;
+        if !a.alive || !b.alive || a.motion.pawn_entity != b.motion.pawn_entity {
+            return None;
+        }
+        let (_, a_eye) = packet_eye((earlier.a, f64::from(earlier.a.tick)), actor)?;
+        let (_, b_eye) = packet_eye((current.a, f64::from(current.a.tick)), actor)?;
+        let yaw = super::lerp_angle(a_eye.yaw, b_eye.yaw, 1.0);
+        let pitch = b_eye.pitch - a_eye.pitch;
+        Some([(yaw - a_eye.yaw + 180.0).rem_euclid(360.0) - 180.0, pitch])
+    }
 }
 
 impl super::ReplayShot {
@@ -250,13 +353,13 @@ impl super::ReplayShot {
     }
 }
 
-pub(super) struct CaptureEyes<'a> {
+pub(super) struct CapturePackets<'a> {
     left: (&'a super::frames::Frame, f64),
     right: (&'a super::frames::Frame, f64),
     alpha: f64,
 }
 
-impl<'a> CaptureEyes<'a> {
+impl<'a> CapturePackets<'a> {
     pub(super) fn new(
         replay: &'a super::frames::ReplayFrames,
         rounds: &super::supplements::Rounds,
@@ -276,7 +379,13 @@ impl<'a> CaptureEyes<'a> {
         })
     }
 
-    pub(super) fn apply(&self, actor: u8, out: &mut crate::RenderPlayerState) {
+    pub(super) fn flight_interval(&self, start: u32) -> (f64, f64, f64) {
+        // If a projectile spawned between two processed packets, the initial
+        // transform fills the missing left sample at the same blend fraction.
+        (self.left.1.max(f64::from(start)), self.right.1, self.alpha)
+    }
+
+    pub(super) fn apply_eyes(&self, actor: u8, out: &mut crate::RenderPlayerState) {
         let Some((left, a)) = packet_eye(self.left, actor) else {
             return;
         };

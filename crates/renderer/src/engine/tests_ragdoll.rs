@@ -167,19 +167,19 @@ fn ragdoll_renders_during_pov_deathcam_and_persists_after_victim_leaves_snapshot
             .iter()
             .find(|draw| draw.entity_key == agent_key)
             .map(|draw| engine.actor_bones_scratch[draw.base_slot as usize]);
-        engine.actor_prep.recycle(output);
+        engine.actor_prep = output;
         palette
     };
 
     assert!(submit(&mut engine, frame(DEATH - 1.0, Some(victim()))).is_none());
-    let live_pose = engine
+    let (live_local, body_yaw) = engine
         .session(viewport)
         .unwrap()
         .anim_manager
         .last_live_pose("victim")
-        .unwrap()
-        .0
-        .to_vec();
+        .unwrap();
+    let live_pelvis = live_local[node::PELVIS].translation;
+    assert_ne!(body_yaw, 15.0);
     let mut lethal = frame(DEATH, Some(victim()));
     lethal.players[0].position = [5000.0; 3];
     lethal.players[0].character_def = None;
@@ -191,11 +191,8 @@ fn ragdoll_renders_during_pov_deathcam_and_persists_after_victim_leaves_snapshot
     assert_eq!(death.tick, DEATH);
     assert_eq!(corpse.death_tick, DEATH);
     assert_eq!(corpse.origin, LAUNCH);
-    assert_eq!(corpse.yaw_deg, 15.0);
-    assert_eq!(
-        corpse.launch_local[node::PELVIS].translation,
-        live_pose[node::PELVIS].translation
-    );
+    assert_eq!(corpse.yaw_deg, body_yaw);
+    assert_eq!(corpse.launch_local[node::PELVIS].translation, live_pelvis);
     assert_eq!(rendered_victim(&session.snapshot).character_def, Some(5012));
     assert!(!rendered_victim(&session.snapshot).alive);
     assert!(session.camera.eye_override.is_some());
@@ -449,7 +446,7 @@ fn ragdoll_bakes_both_native_teams_on_real_inferno() {
                 .iter()
                 .any(|draw| draw.entity_key == hash_u64(&("agent", "victim")))
         );
-        engine.actor_prep.recycle(output);
+        engine.actor_prep = output;
 
         let rig = engine.anim_rig.as_ref().unwrap();
         let corpse = engine

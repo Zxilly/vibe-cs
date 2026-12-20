@@ -9,8 +9,14 @@ fn soot_for(kind: FireKind) -> Vec<[f32; 4]> {
     let gpu = GpuContext::new(None).expect("headless Vulkan GPU context");
     let mut fire = GroundFireSystem::new_procedural(&gpu, 1);
     let mut input = GroundFireInput::new(7, kind, [0.0, 0.0, 0.0], 3.0);
-    input.flames_source = vec![[0.0, 0.0, 0.0], [40.0, 0.0, 0.0], [0.0, 40.0, 0.0]];
-    fire.update(&[input], None, None, 3.0);
+    input.flames_source = [[0.0, 0.0, 0.0], [40.0, 0.0, 0.0], [0.0, 40.0, 0.0]]
+        .into_iter()
+        .map(|position| crate::RenderFireCell {
+            position,
+            birth_sec: 0.0,
+        })
+        .collect();
+    fire.update(&[input], None, 3.0);
     fire.particles()
         .iter()
         .filter(|p| p.shader_kind == FireShaderKind::Soot)

@@ -1,4 +1,4 @@
-//! Native ARPL v17 replay decoding and tick-addressed evaluation for the renderer.
+//! Native ARPL v18 replay decoding and tick-addressed evaluation for the renderer.
 
 mod cadence;
 mod camera;
@@ -30,6 +30,7 @@ use crate::{CameraMode, RenderCameraSample, RenderCombatEvent};
 use combat::Combat;
 use decals::Decals;
 use frames::ReplayFrames;
+pub(crate) use interpolation::RemoteTime;
 use props::Prop;
 use supplements::{Rounds, finite};
 pub(crate) use wire::MAX_PLAYERS;
@@ -200,14 +201,13 @@ pub struct NativeReplayStore {
     bomb_transitions: Vec<ReplayBombTransition>,
     bomb_plants: Vec<f64>,
     breakable_transitions: Vec<RenderCombatEvent>,
-    drops: drops::Drops,
     camera_samples: Vec<RenderCameraSample>,
     camera_path: Vec<RenderCameraSample>,
     camera_aspect_ratio: Option<f32>,
 }
 
 impl NativeReplayData {
-    /// Decode a whole ARPL v17 replay and validate its lookup tables.
+    /// Decode a whole ARPL v18 replay and validate its lookup tables.
     ///
     /// # Errors
     /// Returns a replay error for an invalid envelope or data record.
@@ -272,7 +272,6 @@ impl NativeReplayStore {
             .collect();
         let decals = Decals::new(replay, combat, &bomb_transitions, &rounds);
 
-        let drops = drops::Drops::build(replay, &combat.deaths, &rounds);
         let camera_aspect_ratio = supplements.camera_aspect_ratio;
         require(
             camera_aspect_ratio.is_none_or(|ratio| ratio.is_finite() && ratio > 0.0),
@@ -300,7 +299,6 @@ impl NativeReplayStore {
             bomb_transitions,
             bomb_plants,
             breakable_transitions,
-            drops,
             camera_samples,
             camera_path,
             camera_aspect_ratio,

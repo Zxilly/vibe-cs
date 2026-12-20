@@ -10,7 +10,7 @@
 //! - [GpuMapMaterialExtended]: uploads all Source 2 material features (3-layer height/mask
 //!   blend, ColorMatrix, water, glass, parallax, detail, self-illum, wetness, foliage wind &
 //!   transmission, two-texture, scroll/animation, mip lpha_cutoffs).
-//! - [GpuSkyEffects] & [GpuAmbientRopes]: 3D skybox cloud/beam layers & catenary cables.
+//! - [GpuSkyEffects] & [GpuAmbientRopes]: 3D skybox cloud/beam layers & particle cables.
 //! - [MapVisibilityCuller]: exact VXVS octree PVS bitset + frustum + clip-plane + distance-fade
 //!   culling producing merged index draw ranges per batch.
 
@@ -63,10 +63,19 @@ mod visibility;
 /// Active baked local lights uploaded per frame (binned into the froxel cluster grid).
 pub const MAX_ACTIVE_LOCAL_LIGHTS: usize = 128;
 
+/// Ambient cables and opaque combat props bind the same map and shadow groups.
+pub(crate) fn prop_shader(source: &str) -> String {
+    format!(
+        "{source}\n{}\n{}",
+        include_str!("../shaders/prop_lighting.wgsl"),
+        crate::shadows_gpu::SHADOW_SAMPLE_WGSL,
+    )
+}
+
 pub use ambient_particle_builder::{AmbientParticleCpuData, build_ambient_particle_data};
 pub use ambient_particle_styles::AmbientParticleStyle;
 pub use ambient_particles::GpuAmbientParticles;
-pub use ambient_ropes::{GpuAmbientRopes, rope_catenary, sample_map_wind};
+pub use ambient_ropes::{GpuAmbientRopes, sample_map_wind};
 pub use light_clusters::{
     CLUSTER_COUNT, CLUSTER_MAX_LIGHTS, CLUSTER_X, CLUSTER_Y, CLUSTER_Z,
     COMPUTE_DEPTHBIN_CULLBITS_WGSL, COMPUTE_TILE_CULLBITS_WGSL, CullCategoryGpu, CullItemGpu,

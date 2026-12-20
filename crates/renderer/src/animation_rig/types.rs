@@ -1,7 +1,9 @@
 //! Animgraph2 input/output data types, action enums, secondary mount specs, and dual-grip split.
 
 use glam::Mat4;
-use vibe_cs_source_assets::{NativeBoneTransform, NativeClipEvent, NativeSkinnedModel};
+use vibe_cs_source_assets::{
+    NativeAnimationKit, NativeBoneTransform, NativeCasingEvent, NativeClipEvent, NativeSkinnedModel,
+};
 
 use crate::ragdoll::{CorpsePose, RagdollHitZone};
 
@@ -247,15 +249,54 @@ impl SecondaryMountSlot {
     }
 }
 
-/// Active secondary weapon animation track references emitted by [`PlayerAnimManager::update_player`].
+/// Both pose packets can carry a blend of outgoing and incoming weapon actions.
+/// Keep their phases separate when evaluating the secondary weapon skeleton.
 #[derive(Debug, Clone, Default)]
 pub struct ActiveWeaponTracks {
-    pub first_clip: Option<String>,
-    pub second_clip: Option<String>,
-    pub first_phase: f32,
-    pub second_phase: f32,
-    pub first_weight: f32,
-    pub second_weight: f32,
+    pub(super) samples: Vec<WeaponTrack>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct WeaponTrack {
+    pub clip: String,
+    pub phase: f32,
+    pub weight: f32,
+}
+
+impl ActiveWeaponTracks {
+    pub(super) fn push(&mut self, clip: &str, phase: f32, weight: f32) {
+        if weight > 0.0 {
+            self.samples.push(WeaponTrack {
+                clip: clip.to_owned(),
+                phase,
+                weight,
+            });
+        }
+    }
+
+    /// Fire clip events once on the leading action, interpolating only when
+    /// both packets are advancing through the same take.
+    pub(super) fn event_phase(&self) -> Option<(&str, f32)> {
+        let first = self.samples.first()?;
+        let mut phase = first.phase;
+        let mut weight = first.weight;
+        for next in &self.samples[1..] {
+            if next.clip == first.clip && next.phase >= first.phase {
+                weight += next.weight;
+                phase += (next.phase - phase) * (next.weight / weight);
+            }
+        }
+        Some((&first.clip, phase))
+    }
+
+    /// The additive shot is layered after the recorded upper body, which
+    /// can still contain the outgoing draw or reload.
+    pub(crate) fn casing_event(&self, kit: &NativeAnimationKit) -> Option<NativeCasingEvent> {
+        self.samples
+            .iter()
+            .rev()
+            .find_map(|sample| NativeCasingEvent::from_track(kit.action_clip(&sample.clip)?))
+    }
 }
 
 /// Complete evaluated skeleton & mount transforms for one player on one frame.

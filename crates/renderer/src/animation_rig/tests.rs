@@ -11,6 +11,51 @@ use vibe_cs_source_assets::{
 use super::*;
 use vibe_cs_source_assets::NativeWeaponReload;
 
+#[test]
+fn glove_and_sleeve_follow_the_signed_wrist_roll_without_swing() {
+    use glam::{Quat, Vec3};
+    use vibe_cs_source_assets::NativeTwistConstraint;
+
+    let parent = Mat4::from_rotation_z(1.3) * Mat4::from_translation(Vec3::Y);
+    let offset = Quat::from_rotation_y(0.8);
+    let swing = Quat::from_rotation_z(-0.4);
+    let mut bind = [NativeBoneTransform::IDENTITY; 5];
+    bind[2].translation = [3., 0., 0.];
+    let constraints = [(2, 0.5), (3, 1.), (4, -1.)].map(|(bone, weight)| NativeTwistConstraint {
+        bone,
+        target: 1,
+        offset: (-offset).to_array(),
+        weight,
+    });
+    for angle in [-1.4, 0., 1.7] {
+        let wrist = parent * Mat4::from_quat(offset * swing * Quat::from_rotation_x(angle));
+        let world = map_agent_bones(
+            &[None, Some(0), Some(0), Some(0), Some(0)],
+            &bind,
+            &constraints,
+            |i| [parent, wrist].get(i).copied(),
+        );
+        assert_eq!(world[1], wrist);
+        for c in constraints {
+            let shift = Mat4::from_translation(Vec3::from_array(bind[c.bone].translation));
+            let expected = parent * shift * Mat4::from_rotation_x(c.weight * angle);
+            assert!(world[c.bone].abs_diff_eq(expected, 1e-5));
+        }
+    }
+}
+
+#[test]
+fn detached_weapon_rotates_around_recorded_entity_origin() {
+    use glam::Vec3;
+    let mat = dropped_weapon_world_matrix([31.0, 52.0, 10.0], [0.0, 90.0, 0.0]);
+    let world = Vec3::new(31.0, 10.0, -52.0);
+    assert!(mat.transform_point3(Vec3::ZERO).abs_diff_eq(world, 1e-5));
+    assert!(
+        mat.transform_vector3(Vec3::X)
+            .abs_diff_eq(Vec3::NEG_Z, 1e-5)
+    );
+}
+
 fn synthetic_kit() -> NativeAnimationKit {
     let names = vec![
         "pelvis".to_owned(),
@@ -251,6 +296,72 @@ fn recorded_pose_samples_frames_before_blending_and_requires_complete_clips() {
 }
 
 #[test]
+fn jump_and_flinch_blend_independently_across_restarted_and_fading_clips() {
+    use crate::{RenderPose, RenderPoseFrame, RenderPoseSample};
+    let mut kit = synthetic_kit();
+    let delta = NativeBoneTransform {
+        scale: 0.0,
+        ..NativeBoneTransform::IDENTITY
+    };
+    let mut track = kit.action_clips["reload_ak47"].clone();
+    track.additive = true;
+    let frame = |x| {
+        let mut bones = vec![delta; kit.skeletons[0].bind.len()];
+        bones[0].translation[0] = x;
+        bones
+    };
+    track.frames = vec![frame(0.0), frame(20.0), frame(4.0)];
+    kit.action_clips
+        .insert("jump_additive_start".into(), track.clone());
+    track.frames = vec![frame(-2.0)];
+    kit.action_clips.insert("flinch_arm_right".into(), track);
+    let rig = AnimRig::from_kit(kit).unwrap();
+    let sample = |name: &str, phase| RenderPoseSample {
+        clip: name.into(),
+        phase,
+        weight: u16::MAX,
+    };
+    let pose = RenderPose {
+        from: RenderPoseFrame {
+            samples: vec![sample("idle_rifle", 0)],
+            jump: vec![sample("jump_additive_start", u16::MAX)],
+            flinch: vec![sample("flinch_arm_right", 0)],
+            ..Default::default()
+        },
+        to: Some(RenderPoseFrame {
+            samples: vec![sample("idle_rifle", 0)],
+            jump: vec![sample("jump_additive_start", 0)],
+            ..Default::default()
+        }),
+        alpha: 0.5,
+        elapsed: 0.01,
+    };
+    let class = NativePoseClass::Rifle;
+    let (local, _) = super::pose_eval::evaluate_animgraph_pose(
+        &rig,
+        &rig.classes[&class],
+        class,
+        None,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        Some(&pose),
+        None,
+        None,
+        None,
+        &mut ActiveWeaponTracks::default(),
+    );
+    // The restarted takeoff averages the endpoints (2), then the fading
+    // flinch adds -1. Sampling phase 0.5 would hit the peak at 20.
+    assert_eq!(local[0].translation, [1.0, 0.0, 38.0]);
+    assert_eq!(local[0].scale, 1.0);
+}
+
+#[test]
 fn additive_weapon_tracks_move_the_bolt_without_resetting_the_magazine() {
     let mut kit = synthetic_kit();
     let at = |x| NativeBoneTransform {
@@ -281,12 +392,8 @@ fn additive_weapon_tracks_move_the_bolt_without_resetting_the_magazine() {
     });
     kit.action_clips.insert("shoot_ak".into(), shot);
     let rig = AnimRig::from_kit(kit).unwrap();
-    let tracks = ActiveWeaponTracks {
-        first_clip: Some("shoot_ak".into()),
-        first_phase: 0.5,
-        first_weight: 0.5,
-        ..Default::default()
-    };
+    let mut tracks = ActiveWeaponTracks::default();
+    tracks.push("shoot_ak", 0.5, 0.5);
     let bones = rig.weapon_bones(
         Some("rifle.vnmskel"),
         &tracks,
@@ -304,7 +411,24 @@ fn recorded_shot_is_seek_independent_and_does_not_rewind_at_a_new_shot() {
     use crate::{RenderAim, RenderPose, RenderPoseFrame, RenderPoseSample};
 
     let mut kit = synthetic_kit();
-    let mut peak = vec![NativeBoneTransform::IDENTITY; 8];
+    // The wrist is solved against an independent weapon mount after aiming.
+    let skel = &mut kit.skeletons[0];
+    for (name, parent, translation) in [
+        ("arm_upper_r", 3, [0., -6., 1.]),
+        ("arm_lower_r", 8, [8., 0., -7.]),
+        ("hand_r", 9, [6., 0., 2.]),
+    ] {
+        skel.names.push(name.into());
+        skel.parents.push(Some(parent));
+        skel.bind.push(NativeBoneTransform {
+            translation,
+            ..NativeBoneTransform::IDENTITY
+        });
+    }
+    for frame in kit.class_clips.iter_mut().flat_map(|clip| &mut clip.frames) {
+        frame.extend_from_slice(&skel.bind[8..]);
+    }
+    let mut peak = vec![NativeBoneTransform::IDENTITY; skel.bind.len()];
     peak[3].translation[0] = 4.0;
     kit.weapons[0].fire = Some("shoot_ak47".into());
     kit.action_clips.insert(
@@ -314,7 +438,7 @@ fn recorded_shot_is_seek_independent_and_does_not_rewind_at_a_new_shot() {
             duration: 0.5,
             fps: 30.0,
             additive: true,
-            frames: vec![vec![NativeBoneTransform::IDENTITY; 8], peak],
+            frames: vec![vec![NativeBoneTransform::IDENTITY; peak.len()], peak],
             secondary: Vec::new(),
             events: Vec::new(),
         },
@@ -330,6 +454,7 @@ fn recorded_shot_is_seek_independent_and_does_not_rewind_at_a_new_shot() {
             yaw: 43690,
             pitch: 32399,
             weapon_drop: 197,
+            crouch: 0,
         }),
         fire: Some(RenderPoseSample {
             clip: "shoot_ak47".into(),
@@ -378,11 +503,9 @@ fn recorded_shot_is_seek_independent_and_does_not_rewind_at_a_new_shot() {
     let mut playback = PlayerAnimManager::new();
     let _ = evaluate(&mut playback, 99.0, -55.0);
     let stepped = evaluate(&mut playback, 100.0, 30.0);
-    assert_eq!(
-        direct.weapon_tracks.first_clip.as_deref(),
-        Some("shoot_ak47")
-    );
-    assert!((direct.weapon_tracks.first_phase - 0.75).abs() < 0.0001);
+    let (clip, phase) = direct.weapon_tracks.event_phase().unwrap();
+    assert_eq!(clip, "shoot_ak47");
+    assert!((phase - 0.75).abs() < 0.0001);
     assert!(direct.local_bones[3].translation[0] > 0.0);
     assert!(
         direct.body_yaw_deg.abs() < 1e-3,
@@ -390,10 +513,130 @@ fn recorded_shot_is_seek_independent_and_does_not_rewind_at_a_new_shot() {
     );
     assert_eq!(direct.body_yaw_deg, stepped.body_yaw_deg);
     assert_eq!(direct.world_bones, stepped.world_bones);
+    let (launch, _) = playback.last_live_pose("p1").unwrap();
+    let handoff = compose_skeleton(&rig.world_skeleton().parents, launch);
+    assert!(rig.arms[1].is_some());
+    for (baked, live) in handoff.iter().zip(&stepped.world_bones) {
+        assert!(
+            baked.abs_diff_eq(*live, 1e-4),
+            "ragdoll launch lost grip IK"
+        );
+    }
     for (a, b) in direct.local_bones.iter().zip(&stepped.local_bones) {
         assert_eq!(a.translation, b.translation);
         assert_eq!(a.rotation, b.rotation);
     }
+}
+
+#[test]
+fn recorded_weapon_switch_blends_each_packet_in_model_space_over_the_moving_pelvis() {
+    use crate::{RenderPose, RenderPoseFrame, RenderPoseSample};
+    use glam::{Quat, Vec3};
+
+    let mut kit = synthetic_kit();
+    kit.class_clips[0].frames[0][0].rotation = Quat::from_rotation_z(0.7).to_array();
+    // A different weapon owns each side of the same upper-body transition.
+    // Both action clips face forward, independently of the locomotion pelvis.
+    for (name, x) in [("throw_underhand_grenade", 8.0), ("draw_karambit", 20.0)] {
+        let mut clip = kit.action_clips["reload_ak47"].clone();
+        for (frame, offset) in clip.frames.iter_mut().zip([0.0, 4.0]) {
+            frame[0].translation[2] = 23.0;
+            frame[6].translation[0] = x + offset;
+        }
+        kit.action_clips.insert(name.into(), clip);
+    }
+    let rig = AnimRig::from_kit(kit).unwrap();
+    let sample = |clip: &str, phase, weight| RenderPoseSample {
+        clip: clip.into(),
+        phase,
+        weight,
+    };
+    let packet = |phase, draw_weight| RenderPoseFrame {
+        samples: vec![sample("idle_rifle", 0, u16::MAX)],
+        upper_body: vec![
+            sample("throw_underhand_grenade", phase, u16::MAX - draw_weight),
+            sample("draw_karambit", phase, draw_weight),
+        ],
+        ..Default::default()
+    };
+    let mut pose = RenderPose {
+        from: packet(0, u16::MAX / 3),
+        to: Some(packet(u16::MAX, u16::MAX / 3 * 2)),
+        alpha: 0.5,
+        elapsed: 0.025,
+    };
+    let class = NativePoseClass::Rifle;
+    let mut tracks = ActiveWeaponTracks::default();
+    let (local, world) = super::pose_eval::evaluate_animgraph_pose(
+        &rig,
+        &rig.classes[&class],
+        class,
+        rig.resolve_weapon_entry(Some(7), None),
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        35.0,
+        0.0,
+        Some(&pose),
+        None,
+        Some(&WeaponActionSample {
+            kind: WeaponActionKind::Reload,
+            age: 0.3,
+            remaining: f32::INFINITY,
+            hold: false,
+        }),
+        None,
+        &mut tracks,
+    );
+    assert_eq!(local[0].translation[2], 38.0);
+    assert!((local[6].translation[0] - 16.0).abs() < 1e-4);
+    assert!(
+        world[5]
+            .transform_vector3(Vec3::X)
+            .abs_diff_eq(Vec3::X, 1e-5)
+    );
+    assert_eq!(tracks.samples.len(), 4);
+    let (clip, phase) = tracks.event_phase().unwrap();
+    assert_eq!(clip, "throw_underhand_grenade");
+    assert!((phase - 1.0 / 3.0).abs() < 1e-5);
+
+    // Unknown assets cannot apply a partial layer or leave orphan weapon tracks.
+    pose.from.upper_body[0].clip = "unavailable".into();
+    let mut base = rig.world_skeleton().bind.clone();
+    let mut tracks = ActiveWeaponTracks::default();
+    assert!(!super::pose_eval::apply_recorded_upper_body(
+        &rig,
+        &mut base,
+        &pose,
+        &mut tracks
+    ));
+    assert_eq!(tracks.samples.len(), 0);
+    assert_eq!(base, rig.world_skeleton().bind);
+
+    // A valid packet may have no action, unlike an unavailable action clip.
+    // Its tiny contribution near the fade endpoint cannot drive the weapon alone.
+    pose.from.upper_body.clear();
+    pose.alpha = 0.000_005;
+    assert!(!super::pose_eval::apply_recorded_upper_body(
+        &rig,
+        &mut base,
+        &pose,
+        &mut tracks
+    ));
+    assert_eq!(tracks.samples.len(), 0);
+    assert_eq!(base, rig.world_skeleton().bind);
+    pose.alpha = 0.5;
+    assert!(super::pose_eval::apply_recorded_upper_body(
+        &rig,
+        &mut base,
+        &pose,
+        &mut tracks
+    ));
+    assert_eq!(tracks.samples.len(), 2);
+    let total = tracks.samples.iter().map(|s| s.weight).sum::<f32>();
+    assert!((total - pose.alpha).abs() < 1e-5);
 }
 
 #[test]
@@ -413,6 +656,7 @@ fn recorded_drop_survives_spine_recomposition_and_diminishes_at_steep_pitch() {
                 yaw: 32768,
                 pitch,
                 weapon_drop,
+                crouch: 0,
             }),
             ..Default::default()
         };

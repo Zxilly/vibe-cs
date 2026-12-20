@@ -2,7 +2,7 @@
 
 use glam::{Quat, Vec3};
 use rapier3d::prelude::{ColliderBuilder, Vector};
-use vibe_cs_source_assets::{NativeRagdollJointKind, NativeRagdollPhysics};
+use vibe_cs_source_assets::{NativeRagdollDynamics, NativeRagdollJointKind, NativeRagdollPhysics};
 
 use super::{
     RAGDOLL_NODE_COUNT, RagdollBodyPose, RagdollRig,
@@ -61,6 +61,8 @@ pub struct RagdollBodySpec {
     pub bone: usize,
     /// Total mass in kilograms, distributed over the shapes by volume.
     pub mass: f32,
+    /// Material and mass properties from the agent's Rubikon aggregate.
+    pub dynamics: Option<NativeRagdollDynamics>,
     pub shapes: Vec<RagdollShape>,
 }
 
@@ -112,6 +114,8 @@ pub struct RagdollJointSpec {
     pub parent_frame: RagdollJointFrame,
     pub child_frame: RagdollJointFrame,
     pub limits: RagdollJointLimits,
+    /// Authored Rubikon resistance to relative motion about the joint.
+    pub friction: f32,
 }
 
 /// Authored or anatomical rigid bodies and joints for one skeleton.
@@ -170,17 +174,22 @@ impl RagdollPhysicsSpec {
             bodies.push(RagdollBodySpec {
                 bone,
                 mass: part.mass,
+                dynamics: Some(part.dynamics),
                 shapes: capsules.chain(spheres).chain(hulls).collect(),
             });
             body_to_bone.push(frame);
         }
 
+        // Source 2's twist / revolute axis is frame Z. Rapier measures both
+        // about X. Rebase both ends together, preserving the bind angle and
+        // limit signs. Without this the knees twist along the shins.
+        let rapier_to_source = Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2);
         let local_frame = |body, pos, rot| {
             let frame: &RagdollBodyPose = body_to_bone.get(body)?;
             let rotation = Quat::from_array(rot);
             rotation.is_normalized().then(|| RagdollJointFrame {
                 anchor: frame.position + frame.rotation * Vec3::from_array(pos),
-                rotation: (frame.rotation * rotation).normalize(),
+                rotation: (frame.rotation * rotation * rapier_to_source).normalize(),
             })
         };
         let joints = native.joints.iter().map(|joint| {
@@ -203,6 +212,7 @@ impl RagdollPhysicsSpec {
                 parent_frame: local_frame(parent, joint.parent_frame_pos, joint.parent_frame_rot)?,
                 child_frame: local_frame(child, joint.child_frame_pos, joint.child_frame_rot)?,
                 limits,
+                friction: joint.friction,
             })
         });
         let spec = Self {
@@ -275,6 +285,7 @@ impl RagdollPhysicsSpec {
                 RagdollBodySpec {
                     bone: node.bone,
                     mass,
+                    dynamics: None,
                     shapes: vec![shape],
                 }
             })
@@ -301,6 +312,7 @@ impl RagdollPhysicsSpec {
                     parent_frame: local_frame(parent),
                     child_frame: local_frame(child),
                     limits,
+                    friction: 0.0,
                 }
             })
             .collect();
@@ -323,6 +335,17 @@ impl RagdollPhysicsSpec {
                 };
                 !std::mem::replace(seen, true)
                     && valid_radius(body.mass)
+                    && body.dynamics.is_none_or(|d| {
+                        valid_radius(d.inertia_scale)
+                            && [
+                                d.linear_damping,
+                                d.angular_damping,
+                                d.friction,
+                                d.restitution,
+                            ]
+                            .iter()
+                            .all(|&v| v.is_finite() && v >= 0.0)
+                    })
                     && !body.shapes.is_empty()
                     && body.shapes.iter().all(|shape| shape.collider().is_some())
             })
@@ -331,6 +354,8 @@ impl RagdollPhysicsSpec {
                     && frame(j.parent_frame)
                     && frame(j.child_frame)
                     && j.limits.is_valid()
+                    && j.friction.is_finite()
+                    && j.friction >= 0.0
             })
             && self
                 .disabled_collision_pairs

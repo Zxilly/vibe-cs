@@ -18,6 +18,14 @@ pub struct ViewmodelFrameInput<'a> {
     pub action_branch: &'a str,
     /// Seconds elapsed since the active action started.
     pub action_age_sec: f32,
+    /// Outgoing draw branch and its age when inspection began.
+    pub inspection_draw: Option<(&'a str, f32)>,
+    /// Shot animation age used to sample the flash's attachment.
+    pub muzzle_pose_age: Option<f32>,
+    /// Particle and shell socket selected by the active viewmodel clip.
+    pub casing: Option<vibe_cs_source_assets::NativeCasingEvent>,
+    /// Time in the shot animation when the casing leaves the moving slide.
+    pub eject_pose_age: Option<f32>,
     /// Idle clip age for looping breath/idle underneath or after actions.
     pub idle_age_sec: f32,
     /// Resolved in-eye camera world matrix (rotation + world eye position).
@@ -64,6 +72,7 @@ pub struct ViewmodelRenderer {
 
     pub(super) frame_buf: wgpu::Buffer,
     pub(super) skin_buf: wgpu::Buffer,
+    pub(super) shadow_skin_bg: Option<wgpu::BindGroup>,
     pub(super) prev_skin_buf: wgpu::Buffer,
     pub(super) skin_capacity: usize,
     pub(super) frame_bg: wgpu::BindGroup,
@@ -160,6 +169,7 @@ impl ViewmodelRenderer {
             active_sky_cube,
             frame_buf,
             skin_buf,
+            shadow_skin_bg: None,
             prev_skin_buf,
             skin_capacity,
             frame_bg,
@@ -179,6 +189,25 @@ impl ViewmodelRenderer {
     pub fn reset_motion_history(&mut self) {
         self.motion_reset_pending = true;
         self.pose_blend.reset();
+    }
+
+    /// The shadow caster must use this viewport's current eye-space palette,
+    /// including the left-hand reflection, rather than the player world rig.
+    pub(crate) fn shadow_skin_bind_group(
+        &mut self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+    ) -> &wgpu::BindGroup {
+        self.shadow_skin_bg.get_or_insert_with(|| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("viewmodel-shadow-skin"),
+                layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.skin_buf.as_entire_binding(),
+                }],
+            })
+        })
     }
 
     /// Returns `(cur_bones, prev_bones, cur_proj, prev_proj)` when the viewmodel rendered this frame.

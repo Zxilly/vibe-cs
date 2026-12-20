@@ -41,7 +41,7 @@ impl NativeSceneEngine {
     }
 
     /// Encodes CS2 #23 (character translucency), #25 (water), #34-#35 (ambient particles,
-    /// fire heat haze, fire sprites, combat FX, alpha prims), and MSAA HDR Karis resolve.
+    /// fire heat haze, combat FX, alpha prims), and MSAA HDR Karis resolve.
     /// Forward non-water translucency/glass (#33) and isolated effects-bloom (#39) run AFTER
     /// volumetric smoke and viewmodel.
     #[allow(clippy::too_many_arguments)]
@@ -90,7 +90,7 @@ impl NativeSceneEngine {
                     },
                 })],
                 // Haze samples the read-only depth attachment at any sample count.
-                // Fire sprites and combat FX also sample it directly at 1x.
+                // Combat FX also sample it directly at 1x.
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &targets.depth_view,
                     depth_ops: None,
@@ -150,15 +150,16 @@ impl NativeSceneEngine {
                 }
             }
 
-            // #35 Fire heat haze, fire sprites (ground field already upscaled in #8 when prepass ran),
+            // #35 Fire heat haze (ground field already upscaled in #8 when prepass ran),
             // and combat FX (muzzle flash, blood, grenades, C4 LED).
             session.fire_system.render_heat_haze(&mut pass);
-            if run_depth_prepass {
-                session.fire_system.render_sprites(&mut pass);
-            } else {
-                session.fire_system.render(&mut pass);
+            if !run_depth_prepass {
+                session.fire_system.render_field(&mut pass);
             }
-            session.combat_fx.render_translucent(&mut pass);
+            session.combat_fx.render_translucent(
+                &mut pass,
+                self.map.is_some() && session.smoke_system.has_active_smoke(),
+            );
 
             if draw_prep.alpha_vert_count > 0
                 && let Some(vb) = &self.prim_alpha_vb
@@ -253,23 +254,52 @@ impl NativeSceneEngine {
                 &targets.resolve_hdr_view,
                 self.shadows.bind_group(),
             );
+            // The ground field and heat haze belong to the opaque scene.
+            // Fire cards attenuate at their own depth using the rays just written.
+            session.fire_system.encode_sprites(
+                &self.gpu.device,
+                &mut encoder,
+                &targets.inferno_influence_view,
+                &targets.resolve_hdr_view,
+                [aperture.vp_x, aperture.vp_y, aperture.vp_w, aperture.vp_h],
+            );
         }
 
         // #32-#33 Post-smoke forward translucency & glass AFTER volumetric smoke.
         self.pass_trace.mark("post-smoke-translucency");
         self.encode_post_smoke_translucency(&mut encoder, viewport_id, aperture);
 
+        // The overlay and exposure consume the same presented view. Neither
+        // should evolve on a paused redraw or inherit another camera's history.
+        let (view_dt, exposure_pre_roll) = {
+            let session = self.sessions.get_mut(viewport_id).expect("session exists");
+            let snapshot = &session.snapshot;
+            let mut exposure_dt = Some(dt_sec);
+            let mut exposure_pre_roll = 0;
+            if snapshot.camera_pose.is_some() || is_pov {
+                let view = ExposureView {
+                    key: HistoryKey {
+                        eye: cam.eye,
+                        forward: cam.forward,
+                        dims: [render_w, render_h, output_w, output_h],
+                        map_generation: self.map_generation,
+                        view_tag: session.camera.mode as u64,
+                    },
+                    up: cam.up,
+                    fov: cam.fov_y_rad,
+                    tick: snapshot.tick,
+                };
+                exposure_dt = view.elapsed(session.exposure_view.replace(view), snapshot.tick_rate);
+                exposure_pre_roll = pre_roll_frames(snapshot.tick, snapshot.tick_rate, is_pov);
+            } else if session.exposure_view.take().is_some() {
+                exposure_dt = None;
+            }
+            (exposure_dt, exposure_pre_roll)
+        };
+
         // #36 Camera-in-smoke overlay: accumulate + draw_world before viewmodel, draw_viewmodel after.
         self.pass_trace.mark("world-smoke-overlay");
-        self.encode_world_smoke_overlay(
-            &mut encoder,
-            viewport_id,
-            cam.eye,
-            aperture,
-            render_w,
-            dt_sec,
-            pov_overlay_state,
-        );
+        self.encode_world_smoke_overlay(&mut encoder, viewport_id, aperture, render_w, view_dt);
         if is_pov {
             self.pass_trace.mark("viewmodel");
             self.encode_viewmodel_and_muzzle(
@@ -342,27 +372,6 @@ impl NativeSceneEngine {
             let has_fire_reactive =
                 (quality.bloom_enabled || quality.temporal_upscaler_active()) && has_fire_particles;
             let targets = session.targets.as_ref().expect("targets initialized");
-            let snapshot = &session.snapshot;
-            let mut exposure_dt = Some(dt_sec);
-            let mut exposure_pre_roll = 0;
-            if snapshot.camera_pose.is_some() || is_pov {
-                let view = ExposureView {
-                    key: HistoryKey {
-                        eye: cam.eye,
-                        forward: cam.forward,
-                        dims: [render_w, render_h, output_w, output_h],
-                        map_generation: self.map_generation,
-                        view_tag: session.camera.mode as u64,
-                    },
-                    up: cam.up,
-                    fov: cam.fov_y_rad,
-                    tick: snapshot.tick,
-                };
-                exposure_dt = view.elapsed(session.exposure_view.replace(view), snapshot.tick_rate);
-                exposure_pre_roll = pre_roll_frames(snapshot.tick, snapshot.tick_rate, is_pov);
-            } else if session.exposure_view.take().is_some() {
-                exposure_dt = None;
-            }
             let post_inputs = PostProcessInputs {
                 hdr_view: &targets.resolve_hdr_view,
                 depth_view: &targets.depth_view,
@@ -377,8 +386,8 @@ impl NativeSceneEngine {
                 quality,
                 aperture: aperture.uv,
                 letterbox_enabled: aperture.letterboxed,
-                dt_seconds: exposure_dt.unwrap_or_default(),
-                reset_history: exposure_dt.is_none(),
+                dt_seconds: view_dt.unwrap_or_default(),
+                reset_history: view_dt.is_none(),
                 exposure_pre_roll,
                 fade_color: [0.0; 4],
                 fade_mode: 0.0,

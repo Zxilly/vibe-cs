@@ -4,8 +4,7 @@
 // - Dynamic props (doors / breakables, exempt from cutaway)
 // - Alpha-cutout foliage / grates / fences (sampling base albedo alpha)
 // - GPU-skinned CS2 operators & weapons (`ActorVertexFull` + `ActorPbrMaterialUniforms`)
-// (Volumetric smoke sun shadows use the dedicated 48x48x2ch voxel-projected atlas in
-// `shadow_sample.wgsl`, avoiding double occlusion with the sun CSM cascades.)
+// - Smoke cloud depth is written into the same cascades by smoke_shadow_project.wgsl.
 
 struct ShadowPassUniforms {
     light_view_proj: mat4x4<f32>,

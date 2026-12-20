@@ -38,24 +38,6 @@ pub(super) mod debris_vpcf {
     pub(in crate::fx_gpu) const GRAVITY_Z: f32 = -500.0;
 }
 
-/// `particles/blood_impact/blood_impact_drops1.vpcf_c` (hurt blood drops).
-pub(super) mod blood_vpcf {
-    /// `m_nMaxParticles` particle cap (spawned as one burst).
-    pub(in crate::fx_gpu) const COUNT: u32 = 20;
-    /// `C_INIT_InitFloat` field 1 (lifetime, s).
-    pub(in crate::fx_gpu) const LIFE: [f32; 2] = [0.25, 1.0];
-    /// `C_INIT_InitFloat` field 3 (radius, u) and renderer `m_flRadiusScale`.
-    pub(in crate::fx_gpu) const RADIUS: [f32; 2] = [0.5, 3.0];
-    pub(in crate::fx_gpu) const RADIUS_SCALE: f32 = 0.5;
-    /// `C_INIT_InitFloat` field 7 (alpha).
-    pub(in crate::fx_gpu) const ALPHA: [f32; 2] = [0.250_980_4, 1.0];
-    /// `C_INIT_RandomColor` `m_ColorMin` (0..255).
-    pub(in crate::fx_gpu) const COLOR: [f32; 3] = [147.0, 2.0, 2.0];
-    /// `C_OP_BasicMovement` `m_Gravity` Z (u/s^2) and `m_fDrag`.
-    pub(in crate::fx_gpu) const GRAVITY_Z: f32 = -400.0;
-    pub(in crate::fx_gpu) const DRAG: f32 = 0.025;
-}
-
 /// `particles/explosions_fx/explosion_hegrenade_brief_embers.vpcf_c`.
 pub(super) mod embers_vpcf {
     /// `m_nMaxParticles` particle cap (spawned as one burst).
@@ -194,6 +176,7 @@ impl CombatFxSystem {
                 life: range_sample(ground.and_then(|p| p.life), ground_vpcf::LIFE, s ^ 0x4D),
                 size_start: radius * growth[0],
                 size_end: radius * growth[1],
+                growth_bias: growth[2],
                 roll: hash01(s ^ 0x4F) * tau,
                 color: [rgb[0], rgb[1], rgb[2], alpha],
                 sheet: SheetId::HeSmoke,

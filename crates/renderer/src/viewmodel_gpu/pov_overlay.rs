@@ -20,7 +20,7 @@ pub struct PovOverlayUniforms {
     pub extra_params: [f32; 4],
     /// `[dot_r, dot_g, dot_b, 0.0]`.
     pub dot_color: [f32; 4],
-    /// `[low_hp, unused, underwater, smoke]` screen-state intensities.
+    /// `[low_hp, unused, underwater, unused]` screen-state intensities.
     pub screen_fx: [f32; 4],
     /// `[0.0, time_sec, 0.0, 0.0]`.
     pub screen_fx_extra: [f32; 4],

@@ -9,12 +9,35 @@ use crate::{
     },
     ragdoll::{
         RagdollHitZone, RagdollManager, RagdollPhysicsSpec, RagdollSurfaceQuery, RecordedDeaths,
-        ragdoll_impact,
     },
     scene::{RenderCombatEvent, RenderPlayerState, weapon_name_to_item_def},
 };
 
 use super::session::ViewportSession;
+
+/// Client-side ragdolls keep the damage vector's direction and select the
+/// impulse magnitude from the killing weapon and its headshot flag.
+fn damage_impulse(force: [f32; 3], weapon: Option<&str>, headshot: bool) -> [f32; 3] {
+    let Some(weapon) = weapon.filter(|s| !s.is_empty()) else {
+        return force;
+    };
+    let (head, body) = match weapon {
+        "hegrenade" => (45_000.0, 45_000.0),
+        "planted_c4" | "c4" => (100_000.0, 100_000.0),
+        "taser" => (1.0, 1.0),
+        "ak47" | "aug" | "famas" | "galilar" | "m249" | "m4a1" | "m4a1_silencer"
+        | "m4a1_silencer_off" | "negev" | "sg556" | "ssg08" => (28_000.0, 38_000.0),
+        "awp" | "g3sg1" | "scar20" => (30_000.0, 40_000.0),
+        "deagle" | "revolver" => (28_000.0, 23_000.0),
+        "mag7" | "nova" | "xm1014" | "sawedoff" => (27_000.0, 60_000.0),
+        "bizon" | "mp9" | "mp5sd" | "mac10" | "mp7" | "p90" | "ump45" | "cz75a" | "elite"
+        | "fiveseven" | "glock" | "p250" | "usp_silencer" | "usp_silencer_off" | "tec9"
+        | "hkp2000" => (25_000.0, 20_000.0),
+        name if name.contains("knife") => (25_000.0, 20_000.0),
+        _ => (1_000.0, 1_000.0),
+    };
+    (Vec3::from_array(force).normalize_or_zero() * if headshot { head } else { body }).to_array()
+}
 
 pub(super) fn bake_player_corpses(
     ragdolls: &mut RagdollManager,
@@ -78,33 +101,31 @@ pub(super) fn bake_player_corpses(
         let mut velocity = player.velocity;
         let mut force_bone = None;
         let mut impact_position = None;
-        let mut yaw = None;
         if let Some(RenderCombatEvent::Kill {
             ragdoll_force,
             force_is_direction,
             ragdoll_velocity,
             force_bone: bone,
             impact_position: impact,
-            death_yaw,
+            weapon,
+            headshot,
             ..
         }) = death.event.as_ref()
         {
             if let Some(force) = ragdoll_force {
                 native_impact = !force_is_direction;
                 impulse = if native_impact {
-                    *force
+                    damage_impulse(*force, weapon.as_deref(), *headshot)
                 } else {
-                    ragdoll_impact(
-                        Vec3::from_array(*force).normalize_or_zero().to_array(),
-                        true,
-                        strength,
-                    )
+                    (Vec3::from_array(*force).normalize_or_zero() * strength).to_array()
                 };
             }
-            velocity = ragdoll_velocity.unwrap_or(velocity);
+            velocity = deaths
+                .airborne_velocity(&player.id, death.tick, tick_rate)
+                .or(*ragdoll_velocity)
+                .unwrap_or(velocity);
             force_bone = bone.and_then(|index| usize::try_from(index).ok());
             impact_position = *impact;
-            yaw = *death_yaw;
         }
 
         let [x, y, z] = player.position;
@@ -112,6 +133,8 @@ pub(super) fn bake_player_corpses(
             .and_then(|s| s.sample_ground(x, y, z, Some(death.tick)))
             .unwrap_or(z);
         let fallback_pose;
+        // Keep the world orientation of the animated skeleton. The death
+        // camera's eye angles can differ from the body yaw while aiming.
         let (launch_local, launch_yaw) = if let Some(pose) = animations.last_live_pose(&player.id) {
             pose
         } else {
@@ -148,7 +171,7 @@ pub(super) fn bake_player_corpses(
             skeleton,
             launch_local,
             launch_origin,
-            yaw.unwrap_or(launch_yaw),
+            launch_yaw,
             death.tick,
             tick_rate,
             velocity,
@@ -263,7 +286,7 @@ pub(super) fn resolve_player_action_and_flinch(
             .get(&player.id)
             .and_then(|(ev_tick, kind)| {
                 let age = ((tick - *ev_tick) / tick_rate).max(0.0) as f32;
-                (age < third_person_action_window_sec(kind)).then(|| WeaponActionSample {
+                (age < third_person_action_window_sec(kind, item_now)).then(|| WeaponActionSample {
                     kind: kind.clone(),
                     age,
                     remaining: f32::INFINITY,
@@ -301,8 +324,10 @@ pub(super) fn resolve_player_action_and_flinch(
 
 #[cfg(test)]
 mod tests {
+    use super::damage_impulse;
     use vibe_cs_source_assets::{
-        NativeRagdollBody, NativeRagdollCapsule, NativeRagdollJoint, NativeRagdollSphere,
+        NativeRagdollBody, NativeRagdollCapsule, NativeRagdollDynamics, NativeRagdollJoint,
+        NativeRagdollSphere,
     };
 
     use std::collections::BTreeMap;
@@ -320,6 +345,32 @@ mod tests {
             KNEE_R, PELVIS, SHOULDER_L, SHOULDER_R,
         },
     };
+
+    #[test]
+    fn damage_impulse_uses_weapon_and_headshot_without_changing_direction() {
+        let force = [3.0, -4.0, 0.0];
+        for (weapon, head, body) in [
+            ("mp7", 25_000.0, 20_000.0),
+            ("usp_silencer", 25_000.0, 20_000.0),
+            ("knife_kukri", 25_000.0, 20_000.0),
+            ("m4a1_silencer", 28_000.0, 38_000.0),
+            ("awp", 30_000.0, 40_000.0),
+            ("deagle", 28_000.0, 23_000.0),
+            ("nova", 27_000.0, 60_000.0),
+            ("hegrenade", 45_000.0, 45_000.0),
+            ("c4", 100_000.0, 100_000.0),
+            ("taser", 1.0, 1.0),
+            ("other", 1_000.0, 1_000.0),
+        ] {
+            for (headshot, length) in [(true, head), (false, body)] {
+                let impulse = Vec3::from_array(damage_impulse(force, Some(weapon), headshot));
+                assert!(impulse.abs_diff_eq(Vec3::new(0.6, -0.8, 0.0) * length, 0.01));
+            }
+        }
+        assert_eq!(damage_impulse(force, None, true), force);
+        assert_eq!(damage_impulse(force, Some(""), true), force);
+        assert_eq!(damage_impulse([0.0; 3], Some("mp7"), true), [0.0; 3]);
+    }
 
     #[test]
     fn converts_fifteen_valve_parts_without_changing_joint_indices() {
@@ -372,6 +423,13 @@ mod tests {
                 .map(|&slot| NativeRagdollBody {
                     bone_name: RAGDOLL_BONE_NAMES[slot].to_ascii_uppercase(),
                     mass: 1.0 + slot as f32,
+                    dynamics: NativeRagdollDynamics {
+                        inertia_scale: 4.0,
+                        linear_damping: 0.0,
+                        angular_damping: 2.0,
+                        friction: 0.8,
+                        restitution: 0.25,
+                    },
                     bind_translation: (Vec3::new(10.0, 20.0, 30.0) + offset).to_array(),
                     bind_rotation: rotation.to_array(),
                     capsules: vec![capsule.clone()],
@@ -409,6 +467,7 @@ mod tests {
         let spec = RagdollPhysicsSpec::from_native(&native, &rig).unwrap();
         for ((body, &bone), part) in spec.bodies.iter().zip(&slots).zip(&native.bodies) {
             assert_eq!((body.bone, body.mass), (bone, part.mass));
+            assert_eq!(body.dynamics, Some(part.dynamics));
         }
         let pairs: Vec<_> = pairs.iter().map(|pair| pair.map(usize::from)).collect();
         assert_eq!(spec.disabled_collision_pairs, pairs);
@@ -435,7 +494,7 @@ mod tests {
         assert_eq!([cone.parent, cone.child], [5, 0]);
         assert!(cone.child_frame.anchor.abs_diff_eq(point(Vec3::Y), 1e-5));
         let expected_frame = kit_rotation.conjugate() * rotation * joint_rotation;
-        assert!(cone.child_frame.rotation.abs_diff_eq(expected_frame, 1e-5));
+        assert!((cone.child_frame.rotation * Vec3::X).abs_diff_eq(expected_frame * Vec3::Z, 1e-5));
         let expected_anchor = offset + rotation * Vec3::X;
         assert!(cone.parent_frame.anchor.abs_diff_eq(expected_anchor, 1e-5));
         let RagdollJointLimits::Cone { swing, twist } = cone.limits else {
@@ -446,6 +505,11 @@ mod tests {
             panic!("expected hinge")
         };
         assert_eq!(angle, Some([-0.5, 1.25]));
+        let hinge = spec.joints[1];
+        let parent_axis = kit_rotation * hinge.parent_frame.rotation * Vec3::X;
+        let child_axis = hinge.child_frame.rotation * Vec3::X;
+        assert!(parent_axis.abs_diff_eq(rotation * joint_rotation * Vec3::Z, 1e-5));
+        assert!(child_axis.abs_diff_eq(parent_axis, 1e-5));
         native.joints[0].child_body = 15;
         assert!(RagdollPhysicsSpec::from_native(&native, &rig).is_none());
     }

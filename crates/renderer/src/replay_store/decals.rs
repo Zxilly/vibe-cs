@@ -6,6 +6,7 @@ use std::{
 use crate::{RenderCombatEvent, SceneFrameSnapshot};
 
 use super::{
+    NativeReplayData,
     combat::Combat,
     event_tick,
     frames::ReplayFrames,
@@ -36,6 +37,7 @@ struct Delivery {
 
 #[derive(Debug, Clone, Copy)]
 enum Decal {
+    Fire(u32),
     Impact(u32),
     He(u32),
     Hurt(u32),
@@ -71,8 +73,19 @@ impl Decals {
                 buckets[round].push((tick, decal));
             }
         };
+        // A finite server trace wins over its firing ray, including on
+        // an append that ends between their two packet ticks.
+        let mut traced = vec![false; combat.fires.len()];
         for (index, trace) in combat.traces.iter().enumerate() {
             add(f64::from(trace.tick), Decal::Impact(index as u32));
+            if let Some(fire) = trace.fire {
+                traced[fire as usize] = true;
+            }
+        }
+        for (index, fire) in combat.fires.iter().enumerate() {
+            if fire.ray.is_some() && !traced[index] {
+                add(f64::from(fire.tick), Decal::Fire(index as u32));
+            }
         }
         for (index, he) in combat.he.iter().enumerate() {
             add(f64::from(he.tick), Decal::He(index as u32));
@@ -114,7 +127,7 @@ impl Decals {
 
     pub(super) fn apply(
         &self,
-        combat: &Combat,
+        data: &NativeReplayData,
         bombs: &[ReplayBombTransition],
         cursor: &mut ReplayDecalCursor,
         snapshot: &mut SceneFrameSnapshot,
@@ -131,7 +144,7 @@ impl Decals {
         let materialize = |from| {
             bucket[from..count]
                 .iter()
-                .map(|&(tick, decal)| self.event(combat, bombs, decal, tick))
+                .map(|&(tick, decal)| self.event(data, bombs, decal, tick))
                 .collect()
         };
         if let Some(previous) = previous {
@@ -155,12 +168,14 @@ impl Decals {
 
     fn event(
         &self,
-        combat: &Combat,
+        data: &NativeReplayData,
         bombs: &[ReplayBombTransition],
         decal: Decal,
         tick: f64,
     ) -> RenderCombatEvent {
+        let combat = &data.combat;
         match decal {
+            Decal::Fire(index) => combat.fires[index as usize].event(&data.replay),
             Decal::Impact(index) => combat.traces[index as usize].impact(),
             Decal::He(index) => combat.he[index as usize].event(),
             Decal::Hurt(index) => combat.hurts[index as usize].clone(),
@@ -233,12 +248,12 @@ fn inferno_sites(replay: &ReplayFrames) -> Vec<InfernoSite> {
             });
             let site = &mut sites[index];
             site.end = site.end.max(effect.end);
-            let flames = if effect.flames.is_empty() {
-                std::slice::from_ref(&effect.position)
-            } else {
-                &effect.flames
-            };
-            for &position in flames {
+            let flames = effect
+                .flames
+                .iter()
+                .map(|cell| cell.position)
+                .chain(effect.flames.is_empty().then_some(effect.position));
+            for position in flames {
                 let key = position.map(|axis| js_round(f64::from(axis) / 15.0));
                 if site.seen.insert(key) {
                     site.cells.push((frame.tick, position));

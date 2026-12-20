@@ -1,30 +1,97 @@
+use glam::{EulerRot, Quat};
+
 use crate::{RenderPlayerState, RenderPose};
 
 use super::{
-    frames::{Frame, Player, ReplayFrames},
+    frames::{Frame, Player, Projectile, ReplayFrames},
     lerp, lerp_angle, lerp_vec,
     supplements::Rounds,
 };
 
-/// CS2 spectator playback renders remote pawns two server ticks behind the
-/// sampled demo clock. Never subtract this from the camera path or event time.
-const REMOTE_PAWN_DELAY_TICKS: f64 = 2.0;
+/// CS2 spectator playback renders remote pawns and flying grenades two server
+/// ticks behind the sampled demo clock. Keep the camera and events on demo time.
+const REMOTE_DELAY_TICKS: f64 = 2.0;
+const MAX_SEGMENT_DISTANCE: f32 = 512.0;
+
+/// A new entity can appear at its first received transform before there
+/// are two packets to interpolate. Held and detached weapons share this edge.
+#[derive(Clone, Copy)]
+pub(crate) struct RemoteTime {
+    pub(super) visual_tick: f64,
+    pub(crate) received_tick: f64,
+}
+
+impl RemoteTime {
+    pub(crate) fn new(tick: f64, rate: f64, clock: Option<super::ReplayShot>) -> Self {
+        // CS2 evaluates remote transforms on a float-seconds clock.
+        let display_tick = if clock.is_some() {
+            f64::from((tick / rate) as f32) * rate
+        } else {
+            tick
+        };
+        let interval = clock.map_or(1.0, |s| rate / f64::from(s.fps).clamp(1.0, 480.0));
+        Self {
+            visual_tick: display_tick - REMOTE_DELAY_TICKS,
+            received_tick: display_tick - interval.max(1.0),
+        }
+    }
+}
 
 pub(super) struct Remote<'a> {
-    sample: Bracket<'a>,
+    pub(super) sample: Bracket<'a>,
+    received_tick: f64,
     stride_origin: Option<Bracket<'a>>,
-    capture: Option<super::view::CaptureEyes<'a>>,
+    capture: Option<super::view::CapturePackets<'a>>,
+}
+
+pub(super) struct Flight {
+    pub(super) tick: f64,
+    pub(super) position: [f32; 3],
+    pub(super) angles: Option<[f32; 3]>,
+    pub(super) velocity: Option<[f32; 3]>,
+}
+
+impl Remote<'_> {
+    pub(super) fn flight(&self, rounds: &Rounds, live: &Projectile) -> Option<Flight> {
+        let packet = |tick| Bracket::new(self.sample.replay, rounds, tick)?.flight(live.id);
+        // A newly received entity is visible at its first transform before
+        // the delayed observer clock has enough history to interpolate it.
+        let start = f64::from(live.start);
+        if self.sample.tick < start {
+            return if self.received_tick >= start {
+                packet(start)
+            } else {
+                None
+            };
+        }
+        let mut flight = self.sample.flight(live.id)?;
+        // A bounce can reverse the velocity between the packets processed
+        // by CS2. Blend their transforms, keeping the sampled physical
+        // velocity for trails and the live clock for detonation.
+        if let Some(capture) = &self.capture {
+            let (a, b, alpha) = capture.flight_interval(live.start);
+            if let (Some(left), Some(right)) = (packet(a), packet(b)) {
+                flight.tick = a + (b - a) * alpha;
+                flight.position = lerp_vec(left.position, right.position, alpha);
+                if let Some((from, to)) = left.angles.zip(right.angles) {
+                    flight.angles = Some(flight_angles(from, to, alpha));
+                }
+            }
+        }
+        Some(flight)
+    }
 }
 
 pub(super) struct Bracket<'a> {
     replay: &'a ReplayFrames,
     pub(super) a: &'a Frame,
     pub(super) b: &'a Frame,
+    pub(super) tick: f64,
     pub(super) alpha: f64,
-    pub(super) seconds: f64,
+    /// Duration available for interpolation. Never blend across a round edge.
+    seconds: f64,
     before: Option<(&'a Frame, f64)>,
     after: Option<(&'a Frame, f64)>,
-    player_seconds: f64,
 }
 
 impl<'a> Bracket<'a> {
@@ -56,11 +123,11 @@ impl<'a> Bracket<'a> {
             replay,
             a,
             b,
+            tick,
             alpha,
-            seconds,
+            seconds: if round_a == round_b { seconds } else { 0.0 },
             before,
             after,
-            player_seconds: if round_a == round_b { seconds } else { 0.0 },
         })
     }
 
@@ -70,21 +137,16 @@ impl<'a> Bracket<'a> {
         tick: f64,
         clock: Option<super::ReplayShot>,
     ) -> Option<Remote<'a>> {
-        // The engine interpolates remote entities on a float-seconds clock.
-        // Keep the transport, shot path and event edges on the double clock.
-        let rate = replay.fidelity.tick_rate;
-        let display_tick = if clock.is_some() {
-            f64::from((tick / rate) as f32) * rate
-        } else {
-            tick
-        };
-        let visual_tick = display_tick - REMOTE_PAWN_DELAY_TICKS;
+        let RemoteTime {
+            visual_tick,
+            received_tick,
+        } = RemoteTime::new(tick, replay.fidelity.tick_rate, clock);
         let sample = Self::new(replay, rounds, visual_tick)?;
         if rounds.index(f64::from(sample.a.tick)) != rounds.index(tick) {
             return None;
         }
         let capture = clock.and_then(|clock| {
-            super::view::CaptureEyes::new(replay, rounds, clock, tick, visual_tick)
+            super::view::CapturePackets::new(replay, rounds, clock, tick, visual_tick)
         });
         // A POV take seeks 128 ticks before the cut. The observer command
         // is dispatched after rendering seek+8, so the preceding remote
@@ -93,11 +155,12 @@ impl<'a> Bracket<'a> {
             Self::new(
                 replay,
                 rounds,
-                shot.observer_setup_tick() - REMOTE_PAWN_DELAY_TICKS,
+                shot.observer_setup_tick() - REMOTE_DELAY_TICKS,
             )
         });
         Some(Remote {
             sample,
+            received_tick,
             stride_origin,
             capture,
         })
@@ -118,8 +181,8 @@ impl<'a> Bracket<'a> {
     pub(super) fn equipment(&self, player: &'a Player, tick: f64) -> &'a Player {
         // Only the active equipment changes at the recorded switch. Health,
         // input, recoil and other world signals must never see the future.
-        if self.player_seconds > 0.0
-            && self.player_seconds <= 0.25
+        if self.seconds > 0.0
+            && self.seconds <= 0.25
             && player.alive
             && let Some(next) = self.b.player(player.actor)
             && next.alive
@@ -134,6 +197,30 @@ impl<'a> Bracket<'a> {
         }
     }
 
+    pub(super) fn weapon_inspect(&self, equipment: &Player, tick: f64) -> Option<(f64, u16)> {
+        // A start can fall between two world samples. Only borrow the
+        // dated inspection from the same live pawn and weapon.
+        let started = |(at, step): (u32, u16)| (f64::from(at), step);
+        if self.seconds > 0.0
+            && self.seconds <= 0.25
+            && equipment.alive
+            && let Some(next) = self.b.player(equipment.actor)
+            && next.alive
+            && next.motion.pawn_entity == equipment.motion.pawn_entity
+            && next.motion.weapon_entity == equipment.motion.weapon_entity
+            && let Some(inspect) = next.motion.weapon_inspect
+            && inspect.0 > self.a.tick
+            && f64::from(inspect.0) <= tick
+        {
+            return Some(started(inspect));
+        }
+        equipment
+            .motion
+            .weapon_inspect
+            .map(started)
+            .filter(|(at, _)| *at <= tick)
+    }
+
     pub(super) fn player(
         &self,
         player: &Player,
@@ -142,15 +229,24 @@ impl<'a> Bracket<'a> {
         tick_rate: f64,
         output: &mut RenderPlayerState,
     ) {
-        output.flash_capture_onset_tick = self
-            .b
-            .player(player.actor)
-            .and_then(|next| next.motion.flash_onset)
-            .map(f64::from)
-            .filter(|&onset| onset > tick);
-
+        // Only the flash clock can advance at its packet timestamp. Never expose
+        // the next sample's health, or a flash belonging to another life.
+        let (motion, sample) = if self.seconds > 0.0
+            && self.seconds <= 0.25
+            && player.alive
+            && let Some(next) = self.b.player(player.actor)
+            && next.alive
+            && next.motion.pawn_entity == player.motion.pawn_entity
+            && let Some(onset) = next.motion.flash_onset
+            && onset > self.a.tick
+            && f64::from(onset) <= tick
+        {
+            (next.motion, self.b.tick)
+        } else {
+            (player.motion, self.a.tick)
+        };
+        motion.apply_flash(output, sample, tick.max(f64::from(self.a.tick)), tick_rate);
         self.pawn(player, remote, tick_rate, output, true);
-        super::view::apply_kick(player, tick - f64::from(self.a.tick), output);
     }
 
     /// The viewmodel filter needs the same observer clock and tangents
@@ -164,15 +260,15 @@ impl<'a> Bracket<'a> {
         include_pose: bool,
     ) {
         if player.alive && player.pose.as_ref().and_then(|p| p.velocity).is_some()
-            && let Some(Remote { sample, capture, stride_origin }) = remote
+            && let Some(Remote { sample, capture, stride_origin, .. }) = remote
             && let Some(earlier) = sample.a.player(player.actor)
             && earlier.pose.as_ref().and_then(|p| p.velocity).is_some()
             // A lone velocity packet cannot establish a continuous remote
             // clock. Keep sparse and discontinuous segments on the demo clock.
-            && sample.player_seconds <= 0.25
+            && sample.seconds <= 0.25
             && let Some(later) = sample.b.player(player.actor)
             && later.pose.as_ref().and_then(|p| p.velocity).is_some()
-            && chord(earlier, later, sample.player_seconds).is_some()
+            && chord(earlier, later, sample.seconds).is_some()
             // A weapon switch changes the live item, not the observed pawn's clock.
             && (sample.a.tick == self.a.tick
                 || chord(earlier, player, (f64::from(self.a.tick) - f64::from(sample.a.tick)) / tick_rate).is_some())
@@ -187,12 +283,34 @@ impl<'a> Bracket<'a> {
             {
                 output.stride_phase = Some((phase - start).rem_euclid(1.0));
             }
-            if let Some(eyes) = capture {
-                eyes.apply(player.actor, output);
+            if let Some(packets) = capture {
+                packets.apply_eyes(player.actor, output);
             }
         } else {
             self.player_signals(player, output, include_pose);
+            // An airborne pawn keeps moving up to the kill. The terminal
+            // packet has a hull position but no live animation or velocity.
+            // Borrow only that position and stay on the observer clock.
+            if player.alive
+                && player.pose.is_some_and(|p| p.velocity.is_some())
+                && player.motion.airborne() == Some(true)
+                && let Some(Remote { sample, .. }) = remote
+                && sample.a.tick == self.a.tick
+                && sample.seconds > 0.0
+                && sample.seconds <= 0.25
+                && let Some(next) = sample.b.player(player.actor)
+                && !next.alive
+                && next.motion.airborne() == Some(true)
+                && player.motion.pawn_entity.is_some()
+                && player.motion.pawn_entity == next.motion.pawn_entity
+                && segment_delta(player, next).is_some()
+            {
+                output.position = lerp_vec(player.position, next.position, sample.alpha);
+            }
         }
+        // A historical release pose needs the same recoil as the displayed
+        // camera. The kick always follows the packet, even for a delayed pawn.
+        super::view::apply_kick(player, self.tick - f64::from(self.a.tick), output);
     }
 
     fn player_signals(&self, player: &Player, output: &mut RenderPlayerState, include_pose: bool) {
@@ -200,7 +318,7 @@ impl<'a> Bracket<'a> {
         let incoming = self
             .before
             .and_then(|(frame, seconds)| chord(frame.player(player.actor)?, player, seconds));
-        let segment = following.and_then(|next| chord(player, next, self.player_seconds));
+        let segment = following.and_then(|next| chord(player, next, self.seconds));
         let motion = player.motion;
         let alpha = self.alpha;
 
@@ -216,7 +334,7 @@ impl<'a> Bracket<'a> {
                     .map(|to| to.materialize(strings, arena)),
                 alpha: alpha as f32,
                 elapsed: if segment.is_some() {
-                    (self.player_seconds * alpha) as f32
+                    (self.seconds * alpha) as f32
                 } else {
                     0.0
                 },
@@ -234,7 +352,7 @@ impl<'a> Bracket<'a> {
         output.on_ground = motion.airborne() != Some(true);
 
         if let (Some(next), Some(slope)) = (following, segment) {
-            let dt = self.player_seconds;
+            let dt = self.seconds;
             let linear = lerp_vec(player.position, next.position, alpha);
             let tangents = current_pose
                 .and_then(|p| p.velocity)
@@ -277,10 +395,36 @@ impl<'a> Bracket<'a> {
         }
     }
 
-    pub(super) fn projectile_ballistic(
+    /// A flight must still exist on the live clock and have started on the
+    /// observer clock. In particular it cannot coexist with its detonation.
+    pub(super) fn flight(&self, id: u16) -> Option<Flight> {
+        if self.tick < f64::from(self.a.tick) {
+            return None;
+        }
+        let flying = |p: &&Projectile| p.id == id && p.active && p.flying;
+        let current = self.a.projectiles.iter().find(flying)?;
+        let mut flight = Flight {
+            tick: self.tick,
+            position: current.position,
+            angles: current.angles,
+            velocity: None,
+        };
+        if self.seconds > 0.0
+            && self.seconds <= 0.25
+            && let Some(next) = self.b.projectiles.iter().find(flying)
+        {
+            (flight.position, flight.velocity) = self.projectile_ballistic(current, next);
+            if let Some((from, to)) = current.angles.zip(next.angles) {
+                flight.angles = Some(flight_angles(from, to, self.alpha));
+            }
+        }
+        Some(flight)
+    }
+
+    fn projectile_ballistic(
         &self,
-        cur: &super::frames::Projectile,
-        next: &super::frames::Projectile,
+        cur: &Projectile,
+        next: &Projectile,
     ) -> ([f32; 3], Option<[f32; 3]>) {
         // CS2 grenade gravity is 0.4 * sv_gravity (320 u/s^2 in Source Z-up). Apply exact
         // quadratic midpoint arc only during smooth airborne flight (zero endpoint error,
@@ -293,7 +437,7 @@ impl<'a> Bracket<'a> {
         let mut vel = std::array::from_fn(|axis| {
             ((f64::from(next.position[axis]) - f64::from(cur.position[axis])) / self.seconds) as f32
         });
-        if cur.flying && next.flying && self.seconds <= 0.16 {
+        if self.seconds <= 0.16 {
             let horiz_speed = vel[0].hypot(vel[1]);
             let mut smooth = horiz_speed > 20.0;
             let mut has_vertical_motion = vel[2].abs() > 5.0;
@@ -337,7 +481,24 @@ impl<'a> Bracket<'a> {
     }
 }
 
-fn chord(a: &Player, b: &Player, seconds: f64) -> Option<[f64; 3]> {
+/// Source QAngles can change yaw and roll by 180 degrees at a pitch pole
+/// during an ordinary tumble. Interpolating the three axes separately flips
+/// the model at that boundary.
+pub(super) fn flight_angles(a: [f32; 3], b: [f32; 3], alpha: f64) -> [f32; 3] {
+    if alpha == 0.0 {
+        return a;
+    }
+    let orientation = |angles: [f32; 3]| {
+        let [pitch, yaw, roll] = angles.map(f32::to_radians);
+        Quat::from_euler(EulerRot::ZYX, yaw, pitch, roll)
+    };
+    let (yaw, pitch, roll) = orientation(a)
+        .slerp(orientation(b), alpha as f32)
+        .to_euler(EulerRot::ZYX);
+    [pitch, yaw, roll].map(f32::to_degrees)
+}
+
+pub(super) fn chord(a: &Player, b: &Player, seconds: f64) -> Option<[f64; 3]> {
     if !a.alive
         || !b.alive
         || seconds <= 0.0
@@ -349,10 +510,15 @@ fn chord(a: &Player, b: &Player, seconds: f64) -> Option<[f64; 3]> {
     {
         return None;
     }
+    Some(segment_delta(a, b)?.map(|axis| axis / seconds))
+}
+
+fn segment_delta(a: &Player, b: &Player) -> Option<[f64; 3]> {
     let delta: [f64; 3] =
         std::array::from_fn(|axis| f64::from(b.position[axis]) - f64::from(a.position[axis]));
-    (delta.iter().map(|axis| axis * axis).sum::<f64>() <= 512.0 * 512.0)
-        .then(|| delta.map(|axis| axis / seconds))
+    (delta.iter().map(|axis| axis * axis).sum::<f64>()
+        <= f64::from(MAX_SEGMENT_DISTANCE * MAX_SEGMENT_DISTANCE))
+    .then_some(delta)
 }
 
 fn tangent(a: [f64; 3], b: [f64; 3], alpha: f64) -> [f64; 3] {
@@ -391,6 +557,21 @@ fn hermite_velocity(slope: [f64; 3], left: [f64; 3], right: [f64; 3], alpha: f64
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_grenade_passes_the_pitch_pole_without_a_half_turn() {
+        let from = [-81.358_57, 46.621_857, -27.208_68];
+        let to = [-75.485_344, -148.217_24, 167.915_04];
+        let rotation = |angles: [f32; 3]| {
+            let [p, y, r] = angles.map(f32::to_radians);
+            Quat::from_rotation_z(y) * Quat::from_rotation_y(p) * Quat::from_rotation_x(r)
+        };
+        let mid = rotation(flight_angles(from, to, 0.5));
+        for endpoint in [from, to] {
+            let arc = rotation(endpoint).angle_between(mid).to_degrees();
+            assert!((11.0..12.0).contains(&arc), "half-step rotated {arc}°");
+        }
+    }
 
     #[test]
     fn recorded_tangents_reconstruct_a_turnaround_between_packets() {

@@ -1,10 +1,7 @@
 use glam::Vec3;
 use vibe_cs_source_assets::{NativeLocalLight, NativeSunShadow};
 
-use crate::{
-    actor_cosmetics_gpu::GpuCosmeticModel, camera::CameraMatrices, engine::ShadowMode,
-    smoke_gpu::SmokeVoxelRun,
-};
+use crate::{actor_cosmetics_gpu::GpuCosmeticModel, camera::CameraMatrices, engine::ShadowMode};
 
 use super::{
     MAX_LOCAL_SHADOW_SLOTS,
@@ -56,46 +53,6 @@ impl From<ShadowMode> for ShadowQuality {
             ShadowMode::Sun | ShadowMode::All => Self::Full,
         }
     }
-}
-
-/// Volumetric smoke cloud shadow caster exposed for analytical fallback sun occlusion.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ShadowSmokeSphere {
-    /// World-space center (renderer Y-up coordinates).
-    pub center: Vec3,
-    /// Cloud sphere radius in world units.
-    pub radius: f32,
-    /// Cloud optical opacity in `[0.0, 1.0]`.
-    pub opacity: f32,
-}
-
-/// Active 32鲁 volumetric smoke voxel cloud submitted to [`ShadowSystem::update_smoke_voxel_casters`]
-/// for exact `48 脳 48 脳 2ch` light-space projection (`968dc392:smokeSunShadows.ts`).
-#[derive(Debug, Clone)]
-pub struct ShadowSmokeVoxelCaster<'a> {
-    /// Stable smoke cloud ID used for atlas layer caching and deterministic tie-breaking.
-    pub id: u64,
-    /// Smoke volume center in Source Z-up coordinates.
-    pub origin_source: [f32; 3],
-    /// Cloud optical opacity in `[0.0, 1.0]`.
-    pub opacity: f32,
-    /// Core 32鲁 voxel runs (unexpanded interior cells).
-    pub core_runs: &'a [SmokeVoxelRun],
-    /// Expanded 32鲁 voxel runs (pass the same slice as `core_runs` when identical).
-    pub expanded_runs: &'a [SmokeVoxelRun],
-    /// Monotonic shape revision for cache reuse when static voxel runs have not changed.
-    pub revision: u64,
-}
-
-/// Projected light-space bounds of one GPU-projected smoke shadow atlas tile.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct SmokeVoxelShadowProjection {
-    /// Minimum light-space `(u, v, depth)` coordinates in Source world units relative to cloud origin.
-    pub minimum: [f32; 3],
-    /// Inverse `(u, v, depth)` spans in `1 / Source world units`.
-    pub inverse_span: [f32; 3],
-    /// Approximate voxel optical mass used for >16 caster priority ranking.
-    pub shadow_density: f32,
 }
 
 /// Transient combat dynamic point light (C4 LED, molotov glow, HE detonation).
@@ -175,6 +132,8 @@ pub struct ShadowCasterBounds {
 #[derive(Debug, Clone)]
 pub struct ShadowFrameInput<'a> {
     pub quality: ShadowQuality,
+    /// A visible first-person palette is available for this camera.
+    pub viewmodel_visible: bool,
     /// Whether the 2脳2 local dynamic light shadow atlas is enabled for this frame.
     pub enable_local_shadows: bool,
     pub camera: &'a CameraMatrices,
@@ -198,8 +157,6 @@ pub struct ShadowFrameInput<'a> {
     pub dynamic_casters: &'a [ShadowCasterBounds],
     /// Candidate dynamic combat point lights (top 4 closest to camera are uploaded).
     pub point_lights: &'a [DynamicPointLight],
-    /// Active volumetric smoke clouds casting shadows into the sun cascades.
-    pub smoke_spheres: &'a [ShadowSmokeSphere],
 }
 
 impl<'a> ShadowFrameInput<'a> {
@@ -213,6 +170,7 @@ impl<'a> ShadowFrameInput<'a> {
     ) -> Self {
         Self {
             quality: ShadowQuality::from(mode),
+            viewmodel_visible: false,
             enable_local_shadows: mode == ShadowMode::All,
             camera,
             camera_near: 4.0,
@@ -226,7 +184,6 @@ impl<'a> ShadowFrameInput<'a> {
             local_lights: &[],
             dynamic_casters: &[],
             point_lights: &[],
-            smoke_spheres: &[],
         }
     }
 }
@@ -243,7 +200,6 @@ pub struct ShadowFrameReport {
     pub omni_shadow_count: usize,
     pub omni_light_indices: [i32; super::MAX_OMNI_SHADOW_CASTERS],
     pub point_light_count: usize,
-    pub smoke_sphere_count: usize,
 }
 
 /// One GPU-skinned cosmetic actor or weapon draw scheduled for shadow depth passes.

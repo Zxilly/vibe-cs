@@ -50,6 +50,7 @@ pub struct WeaponCacheKey {
     pub nametag: Option<NametagText>,
     pub charm: Option<CharmCacheKey>,
     pub first_person: bool,
+    pub material_group: Option<&'static str>,
 }
 
 impl WeaponCacheKey {
@@ -63,6 +64,7 @@ impl WeaponCacheKey {
         nametag: Option<&str>,
         charm: Option<CharmSpec>,
         first_person: bool,
+        material_group: Option<&'static str>,
     ) -> Self {
         Self {
             item_def,
@@ -72,6 +74,7 @@ impl WeaponCacheKey {
             nametag: nametag.map(NametagText::new),
             charm: charm.map(CharmSpec::to_key),
             first_person,
+            material_group,
         }
     }
 }
@@ -243,6 +246,7 @@ impl ActorCosmeticsCache {
                 key.nametag,
                 key.charm.map(CharmCacheKey::to_spec),
                 key.first_person,
+                key.material_group,
             )?;
             let uploaded = GpuCosmeticModel::upload(gpu, pipelines, &native, true);
             self.insert_inner(ck, uploaded);

@@ -21,7 +21,7 @@ pub use self::physics_spec::{
     RagdollShape,
 };
 pub use self::retarget::CorpsePose;
-pub use self::rig::{RagdollRig, ragdoll_impact};
+pub use self::rig::RagdollRig;
 pub use self::solver::{RagdollLaunch, simulate_ragdoll};
 pub use self::trajectory::{RagdollBodyPose, RagdollTrajectory, SettledCorpse};
 
@@ -29,7 +29,7 @@ pub use self::trajectory::{RagdollBodyPose, RagdollTrajectory, SettledCorpse};
 pub const RAGDOLL_NODE_COUNT: usize = 16;
 /// Simulation tick rate after the impact phase.
 pub const RAGDOLL_HZ: f32 = 60.0;
-/// Maximum baked duration in seconds.
+/// Normal bake duration. A body still falling at the end gets one more interval.
 pub const RAGDOLL_SECONDS: f32 = 2.0;
 
 pub(super) const SOURCE_TO_WORLD_MAT: Mat4 = Mat4::from_cols(
@@ -77,12 +77,6 @@ pub const RAGDOLL_BONE_NAMES: [&str; RAGDOLL_NODE_COUNT] = [
     "leg_lower_r",
     "ankle_r",
 ];
-
-/// Tick at which a dying player releases their weapon grip.
-#[must_use]
-pub fn death_grip_release_tick(death_tick: f64, tick_rate: f64) -> f64 {
-    death_tick + 0.04 * tick_rate
-}
 
 /// Sphere contact reported by a map surface in Source Z-up coordinates.
 #[derive(Debug, Clone, Copy, PartialEq)]

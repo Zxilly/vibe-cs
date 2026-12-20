@@ -6,19 +6,21 @@ use vibe_cs_source_assets::{
     NativeWeaponEntry,
 };
 
-use crate::{ragdoll::RagdollHitZone, scene::RenderPose};
+use crate::{RenderPoseSample, ragdoll::RagdollHitZone, scene::RenderPose};
 
 use super::ik::Grip;
-use super::layers::{apply_local_track, apply_spine_aim, apply_weapon_action, merge_pose};
+use super::layers::{
+    apply_local_track, apply_spine_aim, apply_weapon_action, merge_pose, merge_upper_body,
+};
 use super::math::{
-    PoseAccum, angle_delta_deg, clip_phase, compose_skeleton, running_weight, smoothstep,
+    PoseAccum, angle_delta_deg, clip_phase, compose_skeleton, running_weight, smoothstep, wrap_deg,
 };
 use super::rig::ClassClipSet;
 use super::{
-    ActiveWeaponTracks, AnimRig, CROUCH_THRESHOLD, FlinchDirection, FlinchSample, FlinchZone,
-    JUMP_HOLD_PHASE, LADDER_ENTER_END, LADDER_ENTER_START, LADDER_FAST_SPEED, MOVE_FULL_SPEED,
-    MOVE_START_SPEED, Mat4, PlayerActionKind, PlayerActionSample, STANCE_ENTER_END,
-    STANCE_ENTER_START, WeaponActionKind, WeaponActionSample,
+    AIM_MAX_PITCH_DEG, ActiveWeaponTracks, AnimRig, CROUCH_THRESHOLD, FlinchDirection,
+    FlinchSample, FlinchZone, JUMP_HOLD_PHASE, LADDER_ENTER_END, LADDER_ENTER_START,
+    LADDER_FAST_SPEED, MOVE_FULL_SPEED, MOVE_START_SPEED, Mat4, PlayerActionKind,
+    PlayerActionSample, STANCE_ENTER_END, STANCE_ENTER_START, WeaponActionKind, WeaponActionSample,
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -118,6 +120,11 @@ pub(super) fn evaluate_animgraph_pose(
         world_skel.bind.clone()
     };
 
+    let packet = recorded_pose.filter(|_| recorded);
+    // The movement hull can crouch in one tick during a jump. The grip
+    // transition follows the in-air clips' blend weights instead.
+    let duck = packet.and_then(airborne_crouch).unwrap_or(duck);
+
     // 3. Per-weapon additive grip delta (stand & crouch).
     // Keep weapon grip delta active during Jump/Turn/Land/Flashed so jumping players still hold
     // their exact rifle/AWP/SMG grip instead of reverting to the generic `_default_rifle` hand pose.
@@ -143,8 +150,11 @@ pub(super) fn evaluate_animgraph_pose(
         apply_weapon_delta(&mut local, delta, &rig.upper_mask, duck, delta_moving);
     }
 
-    // 4. Per-class jump takeoff / land additive impulses.
-    if let Some(act) = action {
+    // 4. The graph can restart the takeoff impulse as the crouch pose
+    // blends in, well after the pawn has left the ground.
+    if let Some(pose) = packet {
+        apply_recorded_impulse(rig, &mut local, pose, |p| &p.jump);
+    } else if let Some(act) = action {
         if act.kind == PlayerActionKind::Jump
             && let Some(name) = &class_set.takeoff_clip
             && let Some(track) = rig.kit.action_clips.get(name)
@@ -169,17 +179,25 @@ pub(super) fn evaluate_animgraph_pose(
                 | PlayerActionKind::TurnRight
         )
     );
-    let packet = recorded_pose.filter(|_| recorded);
+    let recorded_action = allow_weapon_action
+        && packet
+            .is_some_and(|pose| apply_recorded_upper_body(rig, &mut local, pose, weapon_tracks));
     if allow_weapon_action && let Some(weapon) = weapon_entry {
         let has_recorded_shot = packet
             .is_some_and(|pose| apply_recorded_shot(rig, &mut local, weapon, pose, weapon_tracks));
-        if !has_recorded_shot && let Some(action) = weapon_action {
+        if !recorded_action
+            && !has_recorded_shot
+            && let Some(action) = weapon_action
+        {
             apply_weapon_action(rig, &mut local, weapon, action, duck, weapon_tracks);
         }
     }
 
-    // 6. Directional damage flinch overlay (head/neck when armed, upper body when unarmed).
-    if action.map(|a| a.kind) != Some(PlayerActionKind::Death)
+    // 6. The recorded reaction affects the entire skeleton, including the
+    // arms. Only estimate a directional hit from events without a packet.
+    if let Some(pose) = packet {
+        apply_recorded_impulse(rig, &mut local, pose, |p| &p.flinch);
+    } else if action.map(|a| a.kind) != Some(PlayerActionKind::Death)
         && let Some(fl) = flinch
         && fl.age <= 1.0
     {
@@ -211,115 +229,307 @@ pub(super) fn evaluate_animgraph_pose(
     if action.map(|a| a.kind) != Some(PlayerActionKind::Ladder)
         && action.map(|a| a.kind) != Some(PlayerActionKind::Death)
     {
-        // Two-handed long guns keep the support hand on the weapon through the aim matrix,
-        // except when an upper-body action (reload, deploy, throw, slash) intentionally detaches `hand_l`.
-        let support_hand_busy = allow_weapon_action
-            && weapon_action.is_some_and(|w| {
-                !matches!(
-                    w.kind,
-                    WeaponActionKind::Fire | WeaponActionKind::DualFire { .. }
-                )
-            });
+        // Keep both hands on the grip through aim, except when a reload,
+        // deploy, throw or slash intentionally detaches the support hand.
+        let support_hand_busy = recorded_action
+            || allow_weapon_action
+                && weapon_action.is_some_and(|w| {
+                    !matches!(
+                        w.kind,
+                        WeaponActionKind::Fire | WeaponActionKind::DualFire { .. }
+                    )
+                });
         let aim = packet.and_then(recorded_aim);
         let holds_weapon = weapon_entry.is_some() && action_keeps_weapon_grip && !support_hand_busy;
+        let pistol = rig.pistol.as_ref().zip(aim.as_ref()).filter(|_| {
+            holds_weapon
+                && pose_class == NativePoseClass::Pistol
+                && weapon_entry.is_some_and(|w| w.item != 2)
+        });
         let grips = Grip::capture(
             rig,
             &world,
             [
-                holds_weapon && pose_class == NativePoseClass::Rifle,
+                holds_weapon
+                    && (pose_class == NativePoseClass::Rifle
+                        || (pose_class == NativePoseClass::Pistol
+                            && aim.is_some()
+                            && weapon_entry.is_some_and(|w| w.item != 2))),
                 holds_weapon && aim.is_some(),
             ],
+            pistol.is_some(),
         );
-        let pitch = aim.as_ref().map_or(aim_pitch_deg, |a| a.pitch);
-        let aim_yaw_delta = angle_delta_deg(body_yaw_deg, aim_yaw_deg);
-        apply_spine_aim(rig, &mut local, &mut world, pitch, aim_yaw_delta);
-        if holds_weapon && let Some(aim) = aim {
-            let offset = aim.weapon_offset().extend(0.0);
-            for &bone in &rig.detached_weapon_bones {
-                world[bone].w_axis += offset;
+        // A model-space action can override AimCS during a draw. Without a
+        // full aim sample the authored orientation already drives the torso.
+        if let Some((bones, aim)) = pistol {
+            bones.apply(&world_skel.parents, &mut local, &mut world, aim);
+        } else {
+            let pitch = aim
+                .as_ref()
+                .map_or(if recorded_action { 0.0 } else { aim_pitch_deg }, |a| {
+                    a.pitch
+                });
+            let aim_yaw_delta = angle_delta_deg(body_yaw_deg, aim_yaw_deg);
+            apply_spine_aim(rig, &mut local, &mut world, pitch, aim_yaw_delta);
+            if holds_weapon && let Some(aim) = aim {
+                let offset = aim.offset.extend(0.0);
+                for &bone in &rig.detached_weapon_bones {
+                    world[bone].w_axis += offset;
+                }
+            }
+        }
+        // Transitions and the ragdoll launch recompose the local skeleton.
+        // Preserve the solved joints and detached roots there too, so a
+        // death cannot reset the wrists or snap the gun back to the pelvis.
+        let mut store_joint = |bone: usize, world: &[Mat4]| {
+            let relative =
+                world_skel.parents[bone].map_or(world[bone], |p| world[p].inverse() * world[bone]);
+            let (_, rotation, translation) = relative.to_scale_rotation_translation();
+            local[bone].rotation = rotation.normalize().to_array();
+            local[bone].translation = translation.to_array();
+        };
+        for &bone in &rig.detached_weapon_bones {
+            if world_skel.parents[bone].is_none_or(|p| !rig.upper_mask[p]) {
+                store_joint(bone, &world);
             }
         }
         for grip in grips.into_iter().flatten() {
-            grip.solve(&mut world);
+            for joint in grip.solve(&mut world) {
+                store_joint(joint, &world);
+            }
         }
     }
 
     (local, world)
 }
 
-fn recorded_frames<'a>(rig: &'a AnimRig, name: &str) -> Option<&'a [Vec<NativeBoneTransform>]> {
-    if let Some(&idx) = rig.class_by_name.get(name) {
-        return Some(&rig.kit.class_clips[idx].frames);
-    }
+fn action_frames<'a>(rig: &'a AnimRig, name: &str) -> Option<&'a [Vec<NativeBoneTransform>]> {
     let clip = rig.kit.action_clips.get(name)?;
     (clip.skeleton_id == 0 && !clip.additive).then_some(clip.frames.as_slice())
 }
 
-/// Interpolate local transforms between sampled poses. Interpolating the phase
-/// instead would run backwards at a wrap and jump on a change of stance.
-pub(super) fn accumulate_recorded_pose(
-    rig: &AnimRig,
-    pose: &RenderPose,
+fn recorded_phase(
+    sample: &RenderPoseSample,
+    from: &[RenderPoseSample],
+    next: &[RenderPoseSample],
+    alpha: f32,
+) -> f32 {
+    let unit = |phase| f32::from(phase) / f32::from(u16::MAX);
+    // Takeoff can be held on its final key until a mid-air crouch restarts it.
+    // If the next packet is already into the new cycle, play its early keys
+    // while blending the two stance weights. An explicit zero is a boundary
+    // pose itself, so blend the two recorded endpoints in that case.
+    if alpha > 0.0
+        && sample.clip.starts_with("jump_additive_")
+        && from
+            .iter()
+            .any(|s| s.clip == sample.clip && s.phase == u16::MAX)
+        && let Some(to) = next.iter().find(|s| s.clip == sample.clip)
+        && (1..u16::MAX).contains(&to.phase)
+    {
+        return alpha * unit(to.phase);
+    }
+    unit(sample.phase)
+}
+
+/// Sample each recorded phase before blending so a wrap or a switch never
+/// plays backwards. A missing clip invalidates its entire packet layer.
+fn accumulate_recorded_layer<'a>(
+    from: &[RenderPoseSample],
+    to: Option<&[RenderPoseSample]>,
+    alpha: f32,
+    frames: impl Fn(&str) -> Option<&'a [Vec<NativeBoneTransform>]>,
     acc: &mut PoseAccum,
+    mut tracks: Option<&mut ActiveWeaponTracks>,
 ) -> bool {
-    let available = |samples: &[crate::RenderPoseSample]| {
-        !samples.is_empty()
-            && samples
-                .iter()
-                .all(|sample| recorded_frames(rig, &sample.clip).is_some())
+    let available = |samples: &[RenderPoseSample]| {
+        samples
+            .iter()
+            .all(|s| frames(&s.clip).is_some_and(|f| !f.is_empty()))
     };
-    if !available(&pose.from.samples) {
+    if !available(from) {
         return false;
     }
-    let target = pose.to.as_ref().filter(|frame| available(&frame.samples));
-    let alpha = if target.is_some() {
-        pose.alpha.clamp(0.0, 1.0)
-    } else {
-        0.0
+    let (next, alpha) = match to {
+        Some(samples) if available(samples) => (samples, alpha.clamp(0., 1.)),
+        _ => (&[][..], 0.),
     };
-    let next = target.map_or(&[][..], |frame| &frame.samples[..]);
-    for (samples, fraction) in [(&pose.from.samples[..], 1.0 - alpha), (next, alpha)] {
-        if fraction <= 0.0 {
-            continue;
-        }
-        for sample in samples {
-            let frames = recorded_frames(rig, &sample.clip).expect("checked complete pose");
-            acc.accumulate_frames(
-                frames,
-                f32::from(sample.phase) / f32::from(u16::MAX),
-                fraction * f32::from(sample.weight) / f32::from(u16::MAX),
-            );
+    let samples = [(from, 1. - alpha), (next, alpha)]
+        .into_iter()
+        .flat_map(|(layer, fraction)| {
+            layer
+                .iter()
+                .map(move |s| (s, fraction * f32::from(s.weight) / f32::from(u16::MAX)))
+        })
+        .filter(|&(_, weight)| weight > 1e-6);
+    // Do not enqueue a secondary track when the pose itself faded out.
+    if samples.clone().map(|(_, weight)| weight).sum::<f32>() <= 1e-5 {
+        return false;
+    }
+    for (sample, weight) in samples {
+        let phase = recorded_phase(sample, from, next, alpha);
+        let clip = frames(&sample.clip).expect("checked complete pose");
+        acc.accumulate_frames(clip, phase, weight);
+        if let Some(tracks) = tracks.as_deref_mut() {
+            tracks.push(&sample.clip, phase, weight);
         }
     }
     true
 }
 
-pub(super) struct Aim {
-    pub yaw: f32,
-    pitch: f32,
-    drop: f32,
-}
-
-impl Aim {
-    /// AimCS retracts the gun along the player's forward axis as it lowers
-    /// it. At steep aim angles the authored pose already provides clearance.
-    fn weapon_offset(&self) -> glam::Vec3 {
-        let drop = self.drop * (1.0 - (self.pitch.abs() / 70.0).min(1.0));
-        glam::Vec3::new(-0.75 * drop.abs(), 0.0, -drop)
+fn apply_recorded_impulse(
+    rig: &AnimRig,
+    local: &mut [NativeBoneTransform],
+    pose: &RenderPose,
+    layer: fn(&crate::RenderPoseFrame) -> &[RenderPoseSample],
+) {
+    let from = layer(&pose.from);
+    let to = pose.to.as_ref().map(layer);
+    if from.is_empty() && to.is_none_or(<[_]>::is_empty) {
+        return;
+    }
+    let mut acc = PoseAccum::new(local.len());
+    if accumulate_recorded_layer(
+        from,
+        to,
+        pose.alpha,
+        |name| {
+            let track = rig.kit.action_clips.get(name)?;
+            (track.skeleton_id == 0 && track.additive).then_some(track.frames.as_slice())
+        },
+        &mut acc,
+        None,
+    ) {
+        let weight = acc.total_weight;
+        merge_pose(local, &acc.finalize_pose(true), weight, true, None);
     }
 }
 
-pub(super) fn recorded_aim(pose: &RenderPose) -> Option<Aim> {
+pub(super) fn accumulate_recorded_pose(
+    rig: &AnimRig,
+    pose: &RenderPose,
+    acc: &mut PoseAccum,
+) -> bool {
+    let from = &pose.from.samples;
+    let to = pose.to.as_ref().map(|p| p.samples.as_slice());
+    !from.is_empty()
+        && accumulate_recorded_layer(
+            from,
+            to.filter(|s| !s.is_empty()),
+            pose.alpha,
+            |name| match rig.class_by_name.get(name) {
+                Some(&i) => Some(rig.kit.class_clips[i].frames.as_slice()),
+                None => action_frames(rig, name),
+            },
+            acc,
+            None,
+        )
+}
+
+/// An empty upper-body layer fades the action in or out. The outgoing
+/// weapon can still animate after leaving the active equipment slot.
+pub(super) fn apply_recorded_upper_body(
+    rig: &AnimRig,
+    local: &mut [NativeBoneTransform],
+    pose: &RenderPose,
+    tracks: &mut ActiveWeaponTracks,
+) -> bool {
+    let from = &pose.from.upper_body;
+    let to = pose.to.as_ref().map(|p| p.upper_body.as_slice());
+    if from.is_empty() && to.is_none_or(<[_]>::is_empty) {
+        return false;
+    }
+    let mut acc = PoseAccum::new(local.len());
+    if !accumulate_recorded_layer(
+        from,
+        to,
+        pose.alpha,
+        |name| action_frames(rig, name),
+        &mut acc,
+        Some(tracks),
+    ) {
+        return false;
+    }
+    let weight = acc.total_weight;
+    merge_upper_body(rig, local, &acc.finalize(), weight);
+    true
+}
+
+pub(super) struct Aim {
+    pub yaw: f32,
+    pub pitch: f32,
+    pub crouch: f32,
+    pub offset: glam::Vec3,
+}
+
+fn airborne_crouch(pose: &RenderPose) -> Option<f32> {
+    let weight = |frame: &crate::RenderPoseFrame| {
+        if !frame.samples.iter().all(|s| s.clip.starts_with("inair_")) {
+            return None;
+        }
+        Some(
+            frame
+                .samples
+                .iter()
+                .filter(|s| s.clip.starts_with("inair_crouch_"))
+                .map(|s| f32::from(s.weight) / f32::from(u16::MAX))
+                .sum::<f32>(),
+        )
+    };
+    let from = weight(&pose.from)?;
+    let to = pose.to.as_ref().and_then(weight).unwrap_or(from);
+    Some(from + (to - from) * pose.alpha)
+}
+
+/// A mid-air crouch raises the hull bottom by half its 18-unit resize,
+/// whereas the skeleton catches up over 0.1 s. The in-air pose reaches
+/// full weight in 0.2 s. Use the interpolated eye height to recover how
+/// much of the hull change the observer has seen, including skipped packets.
+pub(crate) fn airborne_root_offset(pose: &RenderPose, duck: f32, eye_z: f32) -> f32 {
+    let Some(crouch) = airborne_crouch(pose) else {
+        return 0.0;
+    };
+    let (progress, hull, sign) = if duck >= CROUCH_THRESHOLD {
+        (crouch, 64.0 - eye_z, 1.0)
+    } else {
+        (1.0 - crouch, eye_z - 46.0, -1.0)
+    };
+    if progress <= 0.0 || progress >= 0.5 {
+        return 0.0;
+    }
+    let displaced = hull.clamp(0.0, 9.0);
+    sign * (18.0 * progress - displaced).min(0.0)
+}
+
+/// The planted skeleton follows the pawn pose clock, even for actions
+/// without an AimCS task. Only infer its facing when rotation is absent.
+pub(super) fn recorded_body_yaw(pose: &RenderPose, eye_yaw: f32) -> f32 {
+    if let Some(from) = pose.from.body_yaw {
+        let to = pose.to.as_ref().and_then(|p| p.body_yaw).unwrap_or(from);
+        wrap_deg(from + angle_delta_deg(from, to) * pose.alpha)
+    } else {
+        wrap_deg(eye_yaw - recorded_aim(pose).map_or(0.0, |aim| aim.yaw))
+    }
+}
+
+fn recorded_aim(pose: &RenderPose) -> Option<Aim> {
     let from = pose.from.aim?;
     let to = pose.to.as_ref().and_then(|p| p.aim).unwrap_or(from);
     let lerp = |a: f32, b: f32| a + (b - a) * pose.alpha;
     let angle = |a, b| lerp(f32::from(a), f32::from(b)) * (180.0 / f32::from(u16::MAX)) - 90.0;
+    let pitch = angle(from.pitch, to.pitch);
+    // Clearance is suppressed by the AimCS crouch weight, which can change
+    // in a single packet while the animated crouch is still blending in.
+    let unit = |v| f32::from(v) / f32::from(u8::MAX);
+    let clearance =
+        |a: crate::RenderAim| (unit(a.weapon_drop) * 20.0 - 10.0) * (1.0 - unit(a.crouch));
+    let drop =
+        lerp(clearance(from), clearance(to)) * (1.0 - (pitch.abs() / AIM_MAX_PITCH_DEG).min(1.0));
     Some(Aim {
         yaw: angle(from.yaw, to.yaw),
-        pitch: angle(from.pitch, to.pitch),
-        drop: lerp(f32::from(from.weapon_drop), f32::from(to.weapon_drop))
-            * (20.0 / f32::from(u8::MAX))
-            - 10.0,
+        pitch,
+        crouch: lerp(unit(from.crouch), unit(to.crouch)),
+        offset: glam::Vec3::new(-0.75 * drop.abs(), 0.0, -drop),
     })
 }
 
@@ -367,9 +577,7 @@ pub(super) fn apply_recorded_shot(
         true,
         Some(&rig.upper_mask),
     );
-    tracks.first_clip = Some(shot.clip.clone());
-    tracks.first_phase = phase;
-    tracks.first_weight = weight;
+    tracks.push(&shot.clip, phase, weight);
     true
 }
 
@@ -540,5 +748,107 @@ pub(super) fn apply_weapon_delta(
         .normalize();
         let cur = Quat::from_array(local[i].rotation).normalize();
         local[i].rotation = (cur * weighted).normalize().to_array();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{RenderAim, RenderPoseFrame};
+
+    #[test]
+    fn skipped_jump_restart_plays_the_early_keys_but_preserves_explicit_endpoints() {
+        let key = |phase| RenderPoseSample {
+            clip: "jump_additive_start_pistol".into(),
+            phase,
+            weight: u16::MAX,
+        };
+        let from = [key(u16::MAX)];
+        let next = [key(5120)];
+        assert_eq!(recorded_phase(&from[0], &from, &next, 0.0), 1.0);
+        for sample in [&from[0], &next[0]] {
+            let phase = recorded_phase(sample, &from, &next, 0.5);
+            assert_eq!(phase, 2560.0 / 65535.0);
+        }
+        assert_eq!(recorded_phase(&from[0], &from, &[key(0)], 0.5), 1.0);
+        assert_eq!(recorded_phase(&from[0], &from, &from, 0.5), 1.0);
+    }
+
+    #[test]
+    fn planted_feet_follow_the_short_arc_independently_of_eye_and_aim() {
+        let frame = |yaw| RenderPoseFrame {
+            body_yaw: Some(yaw),
+            ..Default::default()
+        };
+        let mut pose = RenderPose {
+            from: frame(178.0),
+            to: Some(frame(-178.0)),
+            alpha: 0.25,
+            elapsed: 0.0,
+        };
+        assert_eq!(recorded_body_yaw(&pose, -150.0), 179.0);
+        pose.alpha = 0.75;
+        pose.from.aim = Some(RenderAim {
+            yaw: 32768,
+            pitch: 32768,
+            weapon_drop: 128,
+            crouch: 0,
+        });
+        assert_eq!(recorded_body_yaw(&pose, -120.0), -179.0);
+        pose.to = None;
+        assert_eq!(recorded_body_yaw(&pose, -120.0), 178.0);
+    }
+
+    #[test]
+    fn airborne_root_follows_the_hull_while_aim_has_its_own_crouch_weight() {
+        let sample = |clip: &str, weight: u16| RenderPoseSample {
+            clip: clip.into(),
+            phase: 0,
+            weight: weight * 257,
+        };
+        let frame = |crouch, weapon_drop, aim_crouch| RenderPoseFrame {
+            samples: vec![
+                sample("inair_w_pistol", 255 - crouch),
+                sample("inair_crouch_w_pistol", crouch),
+            ],
+            aim: Some(RenderAim {
+                yaw: 32768,
+                pitch: 43690, // 30 degrees down
+                weapon_drop,
+                crouch: aim_crouch,
+            }),
+            ..Default::default()
+        };
+        let mut pose = RenderPose {
+            from: frame(20, 56, 255),
+            to: Some(frame(80, 56, 255)),
+            alpha: 0.5,
+            elapsed: 0.0,
+        };
+        assert!((airborne_crouch(&pose).unwrap() - 50.0 / 255.0).abs() < 1e-5);
+        assert_eq!(recorded_aim(&pose).unwrap().offset, glam::Vec3::ZERO);
+        let correction = 9.0 - 18.0 * 50.0 / 255.0;
+        assert!((airborne_root_offset(&pose, 1.0, 55.0) + correction).abs() < 1e-5);
+        assert!((airborne_root_offset(&pose, 1.0, 57.0) + correction - 2.0).abs() < 1e-5);
+        pose.from = frame(235, 56, 0);
+        pose.to = Some(frame(175, 56, 0));
+        assert!((airborne_root_offset(&pose, 0.0, 55.0) - correction).abs() < 1e-5);
+        let signed = recorded_aim(&pose).unwrap().offset;
+        assert!(signed.x < 0.0 && signed.z > 0.0);
+
+        // A crouched base may still carry ordinary, positive clearance.
+        pose.from = frame(255, 204, 0);
+        pose.to = Some(frame(255, 56, 255));
+        pose.alpha = 0.0;
+        assert_eq!(airborne_root_offset(&pose, 1.0, 46.0), 0.0);
+        let regular = recorded_aim(&pose).unwrap().offset;
+        assert!(regular.abs_diff_eq(glam::Vec3::new(-2.571, 0.0, -3.429), 0.002));
+        pose.alpha = 0.5;
+        let aim = recorded_aim(&pose).unwrap();
+        assert!(aim.offset.abs_diff_eq(regular * 0.5, 1e-5));
+        assert_eq!(aim.crouch, 0.5);
+        pose.from.samples = vec![sample("idle_pistol", 255)];
+        assert_eq!(airborne_crouch(&pose), None);
+        assert_eq!(airborne_root_offset(&pose, 1.0, 55.0), 0.0);
     }
 }

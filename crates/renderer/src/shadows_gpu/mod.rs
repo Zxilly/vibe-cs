@@ -7,11 +7,8 @@
 //! - **4×4 512px Local Dynamic Shadow Atlas**: 2048×2048 Depth32Float atlas split into sixteen
 //!   512×512 tiles: 4 directional tiles (row 0) for Spot/Barn/Rect lights plus 2×6 planar cube-face
 //!   tiles (rows 1–3) for up to 2 full-sphere Omni shadow casters.
-//! - **Volumetric Smoke Sun Shadows (48×48×2ch Voxel Atlas)**: Exact 1:1 port of CS2
-//!   968dc392:smokeSunShadows.ts projecting up to 16 active 32³ smoke voxel fields along the
-//!   sun direction into a 48 × 48 × 16 Rg8Unorm tile array (preserving HE blast cavities and
-//!   bullet tunnels), with a clean 16-sphere analytic chord fallback and zero double-occlusion
-//!   with the sun CSM cascades.
+//! - **Volumetric smoke** contributes stochastic depth to the dynamic sun cascades
+//!   using the same interpolated density fields and clock as the view rays.
 //! - **4-Slot Dynamic Combat Point Lights**: GPU uniforms for planted C4
 //!   LED pulses, molotov/incendiary fire glow, and HE detonation flashes with smooth quadratic
 //!   falloff.
@@ -26,11 +23,6 @@ mod omni_shadows;
 pub use omni_shadows::OmniShadowUniforms;
 mod pipelines;
 mod sampling;
-mod smoke_cavities;
-#[cfg(test)]
-mod smoke_projection;
-mod smoke_projection_gpu;
-mod smoke_shadows;
 mod sun_csm;
 #[cfg(test)]
 mod tests;
@@ -43,27 +35,21 @@ mod tests_omni;
 #[cfg(test)]
 mod tests_smoke;
 #[cfg(test)]
-mod tests_smoke_gpu;
-#[cfg(test)]
 mod tests_vulkan;
 mod types;
 mod uniforms;
 
-use glam::{Mat4, Vec3, Vec4};
+use glam::{Mat4, Vec4};
 
 use crate::map_gpu::GpuMapScene;
 
-#[cfg(test)]
-use smoke_projection::project_smoke_voxels_to_tile;
-pub use smoke_projection_gpu::build_smoke_shadow_basis;
 pub use types::{
     DynamicPointLight, ShadowActorRenderList, ShadowCasterBounds, ShadowCosmeticDraw,
-    ShadowFrameInput, ShadowFrameReport, ShadowQuality, ShadowSmokeSphere, ShadowSmokeVoxelCaster,
-    SmokeVoxelShadowProjection,
+    ShadowFrameInput, ShadowFrameReport, ShadowQuality,
 };
 pub use uniforms::{ShadowPassUniforms, ShadowSystemUniforms, create_shadow_sample_bgl};
 
-use uniforms::{CascadeState, LocalShadowSlotState, SmokeShadowTileSlot};
+use uniforms::{CascadeState, LocalShadowSlotState};
 
 /// Shared WGSL shadow uniform definitions and sampling functions (`@group(3)`) for direct
 /// composition into `map.wgsl` and `actor.wgsl` / `actor_pbr.wgsl`.
@@ -82,8 +68,9 @@ pub const SUN_CASCADE_0_SIZE: u32 = 2048;
 pub const SUN_CASCADE_1_SIZE: u32 = 1024;
 /// Maximum sun cascades (CS2 Low/Fast=1, Medium=2, High=3, Very High/Ultra=4).
 pub const MAX_SUN_CASCADES: usize = 4;
-const VIEWMODEL_STATIC_LAYER: usize = MAX_SUN_CASCADES;
-const STATIC_SUN_LAYERS: usize = MAX_SUN_CASCADES + 1;
+const NEAR_STATIC_LAYER: usize = MAX_SUN_CASCADES;
+const BAKED_SHADOW_CASCADES: usize = 2;
+const STATIC_SUN_LAYERS: usize = NEAR_STATIC_LAYER + BAKED_SHADOW_CASCADES;
 /// Per-cascade resolution: one 2048 near map, then 1024 sub-viewports in the shared depth array.
 pub const SUN_CASCADE_SIZES: [u32; MAX_SUN_CASCADES] = [
     SUN_CASCADE_0_SIZE,
@@ -91,6 +78,12 @@ pub const SUN_CASCADE_SIZES: [u32; MAX_SUN_CASCADES] = [
     SUN_CASCADE_1_SIZE,
     SUN_CASCADE_1_SIZE,
 ];
+// Only the upper-left quadrant of this dynamic layer holds world depth.
+// Leave a cleared border on every side of the eye-space tile for filtered taps.
+const VIEWMODEL_SUN_LAYER: usize = 1;
+const VIEWMODEL_SUN_BORDER: u32 = 32;
+const VIEWMODEL_SUN_ORIGIN: u32 = SUN_CASCADE_SIZES[VIEWMODEL_SUN_LAYER] + VIEWMODEL_SUN_BORDER;
+const VIEWMODEL_SUN_SIZE: u32 = SUN_CASCADE_0_SIZE - VIEWMODEL_SUN_ORIGIN - VIEWMODEL_SUN_BORDER;
 /// Resolution of each tile inside the 4×4 local dynamic shadow atlas.
 pub const LOCAL_SHADOW_TILE_SIZE: u32 = 512;
 /// Total resolution of the 4×4 local dynamic shadow atlas (`4 * 512 = 2048`).
@@ -105,17 +98,6 @@ pub const MAX_LOCAL_SHADOW_SLOTS: usize = 4;
 pub const MAX_OMNI_SHADOW_CASTERS: usize = 2;
 /// Maximum number of transient dynamic combat point lights.
 pub const MAX_DYNAMIC_POINT_LIGHTS: usize = 4;
-/// Per-caster tile edge resolution (`48 脳 48`) of the voxel-projected smoke sun shadow atlas.
-pub const SMOKE_SHADOW_TILE_EDGE: u32 = 48;
-/// Number of channels per smoke shadow atlas texel (`R = weight`, `G = premultiplied blocker depth`).
-pub const SMOKE_SHADOW_CHANNELS: usize = 2;
-/// Byte size of one `48 脳 48 脳 2ch` `Rg8Unorm` smoke shadow atlas layer.
-pub const SMOKE_SHADOW_TILE_BYTES: usize =
-    (SMOKE_SHADOW_TILE_EDGE as usize) * (SMOKE_SHADOW_TILE_EDGE as usize) * SMOKE_SHADOW_CHANNELS;
-/// Maximum number of simultaneous volumetric smoke sun shadow casters (`968dc392:smokeSunShadows.ts`).
-pub const MAX_SMOKE_SHADOW_CASTERS: usize = 16;
-/// Maximum number of volumetric smoke shadow spheres uploaded per frame (analytic fallback).
-pub const MAX_SMOKE_SHADOW_SPHERES: usize = MAX_SMOKE_SHADOW_CASTERS;
 
 pub(super) const SUN_DIR_LEN_SQ_EPS: f32 = 1e-8;
 
@@ -145,7 +127,7 @@ pub struct ShadowSystem {
     uniforms: ShadowSystemUniforms,
     actor_skin_bgl: wgpu::BindGroupLayout,
 
-    // Dynamic and cached static sun depth. The static cache includes a near viewmodel layer.
+    // Dynamic and cached static sun depth, including near-world depth for lightmapped maps.
     sun_depth_tex: wgpu::Texture,
     sun_depth_layer_views: [wgpu::TextureView; MAX_SUN_CASCADES],
     static_sun_depth_tex: wgpu::Texture,
@@ -158,6 +140,8 @@ pub struct ShadowSystem {
     // Pre-allocated per-pass uniform buffers & bind groups for sun cascades and 4×4 local tiles.
     sun_pass_uniform_bufs: [wgpu::Buffer; MAX_SUN_CASCADES],
     sun_pass_bgs: [wgpu::BindGroup; MAX_SUN_CASCADES],
+    viewmodel_sun_buf: wgpu::Buffer,
+    viewmodel_sun_bg: wgpu::BindGroup,
     local_pass_uniform_bufs: [wgpu::Buffer; LOCAL_ATLAS_TILE_COUNT],
     local_pass_bgs: [wgpu::BindGroup; LOCAL_ATLAS_TILE_COUNT],
 
@@ -167,14 +151,7 @@ pub struct ShadowSystem {
     actor_opaque_pipeline: wgpu::RenderPipeline,
     actor_cutout_pipeline: wgpu::RenderPipeline,
 
-    // 48x48x16 Rg8Unorm voxel-projected smoke sun shadow atlas (`968dc392:smokeSunShadows.ts`).
-    smoke_atlas_tex: wgpu::Texture,
-    smoke_tiles: [Option<SmokeShadowTileSlot>; MAX_SMOKE_SHADOW_CASTERS],
-    smoke_voxel_sun_src: Vec3,
-    smoke_voxel_u: Vec3,
-    smoke_voxel_v: Vec3,
-    active_smoke_voxel_count: usize,
-    smoke_projector: smoke_projection_gpu::SmokeShadowProjector,
+    smoke_pipeline: wgpu::RenderPipeline,
 
     // Frame & cache state.
     cascades: [CascadeState; MAX_SUN_CASCADES],
@@ -194,7 +171,6 @@ impl std::fmt::Debug for ShadowSystem {
             .field("active_sun_cascades", &self.active_sun_cascades)
             .field("active_local_count", &self.active_local_count)
             .field("active_omni_count", &self.active_omni_count)
-            .field("active_smoke_voxel_count", &self.active_smoke_voxel_count)
             .finish_non_exhaustive()
     }
 }
@@ -232,7 +208,7 @@ impl ShadowSystem {
         &self.sun_depth_tex
     }
 
-    /// Returns the 5-layer cached static-world sun CSM `Depth32Float` texture (4 cascades + VM near layer).
+    /// Returns the static sun cascades and the two near layers for lightmapped maps.
     pub fn static_sun_depth_texture(&self) -> &wgpu::Texture {
         &self.static_sun_depth_tex
     }
@@ -240,11 +216,6 @@ impl ShadowSystem {
     /// Returns the 4×4 512px (`2048×2048`) local light `Depth32Float` atlas texture.
     pub fn local_depth_texture(&self) -> &wgpu::Texture {
         &self.local_depth_tex
-    }
-
-    /// Returns the `48 脳 48 脳 16` `Rg8Unorm` voxel-projected smoke sun shadow atlas texture.
-    pub fn smoke_atlas_texture(&self) -> &wgpu::Texture {
-        &self.smoke_atlas_tex
     }
 
     /// The up-to-4 transient combat point lights selected by the last `prepare_frame`
@@ -265,11 +236,6 @@ impl ShadowSystem {
         )
     }
 
-    /// Returns the number of currently active voxel-projected smoke shadow casters (`0..=16`).
-    pub const fn active_smoke_voxel_count(&self) -> usize {
-        self.active_smoke_voxel_count
-    }
-
     /// Returns the vertex-only skinned actor depth pipeline (exposed for callers with purely
     /// opaque actor meshes and pipeline compilation verification).
     pub fn actor_opaque_pipeline(&self) -> &wgpu::RenderPipeline {
@@ -283,10 +249,12 @@ impl ShadowSystem {
         encoder: &mut wgpu::CommandEncoder,
         map: Option<&GpuMapScene>,
         actors: Option<ShadowActorRenderList<'_>>,
+        viewmodel: Option<ShadowActorRenderList<'_>>,
+        smoke: &crate::smoke_gpu::VolumetricSmokeSystem,
     ) {
         let dynamic_props = map.map_or(&[][..], |m| m.dynamic_props.as_slice());
-        // Baked direct-light shadows cover the map, while viewmodels need nearby world casters.
-        let (static_world, viewmodel_world) = match map {
+        // Lightmapped maps need near world depth for viewmodels and fine geometric shadows.
+        let (static_world, near_world) = match map {
             Some(m) if m.has_lm_shadows => (&[][..], m.world_batches.as_slice()),
             Some(m) => (m.world_batches.as_slice(), &[][..]),
             None => (&[][..], &[][..]),
@@ -294,9 +262,11 @@ impl ShadowSystem {
         self.render_sun_cascades(
             encoder,
             static_world,
-            viewmodel_world,
+            near_world,
             dynamic_props,
             actors,
+            viewmodel,
+            Some(smoke),
         );
         // Local lights in Source 2 already have baked static shadows in the map lightmap, so
         // dynamic props + posed actors cast into the 4×4 local atlas without redrawing static world.

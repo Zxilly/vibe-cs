@@ -1,12 +1,12 @@
 use bytemuck::Zeroable;
 use glam::{Mat4, Vec3};
-use vibe_cs_source_assets::{NativeLocalLightKind, NativeSunShadow};
+use vibe_cs_source_assets::{DynamicPropKind, NativeLocalLightKind, NativeSunShadow};
 use wgpu::util::DeviceExt;
 
 use super::{
-    DynamicPointLight, LOCAL_SHADOW_ATLAS_SIZE, LOCAL_SHADOW_TILE_SIZE, SHADOW_SAMPLE_WGSL,
-    SUN_CASCADE_0_SIZE, SUN_CASCADE_SIZES, ShadowCasterBounds, ShadowFrameInput, ShadowQuality,
-    ShadowSmokeSphere, ShadowSystem, VIEWMODEL_STATIC_LAYER, create_shadow_sample_bgl,
+    BAKED_SHADOW_CASCADES, DynamicPointLight, LOCAL_SHADOW_ATLAS_SIZE, LOCAL_SHADOW_TILE_SIZE,
+    NEAR_STATIC_LAYER, SHADOW_SAMPLE_WGSL, SUN_CASCADE_0_SIZE, SUN_CASCADE_SIZES,
+    ShadowCasterBounds, ShadowFrameInput, ShadowQuality, ShadowSystem, create_shadow_sample_bgl,
     tests::{
         assert_full_cascade_coverage, assert_sun_layer_written, make_local_light,
         readback_depth_slice,
@@ -17,11 +17,11 @@ use crate::{
     camera::CameraRig,
     engine::ShadowMode,
     gpu::GpuContext,
-    map_gpu::{DrawBucket, GpuBatch},
+    map_gpu::{DrawBucket, GpuBatch, GpuDynamicProp},
     map_lighting_gpu::{
         ExtendedDrawBucket, GpuMapMaterialExtended, MapFullPipelines, MapMaterialUniforms,
     },
-    pipelines::{HDR_FORMAT, MapVertex},
+    pipelines::MapVertex,
 };
 
 #[test]
@@ -44,15 +44,20 @@ fn vulkan_shadow_pipelines_consumer_shader_cache_and_depth_readback_verify() {
              let y = f32(vid & 2u) * 2.0 - 1.0;\n\
              return vec4<f32>(x, y, 0.0, 1.0);\n\
          }}\n\
-         @fragment fn fs_test(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {{\n\
+         @fragment fn fs_test(@builtin(position) pos: vec4<f32>) -> @builtin(frag_depth) f32 {{\n\
+             if (pos.x >= 4.0) {{\n\
+                 let r = vec4<f32>(0.0, 0.1, 0.55, 1.0)[u32(pos.x) - 4u];\n\
+                 return csgo_env_normalization_cap(r) / 32.0;\n\
+             }}\n\
              let wp = vec3<f32>(0.0, 10.0, 0.0);\n\
              let wn = vec3<f32>(0.0, 1.0, 0.0);\n\
              let sun_vis = sample_sun_shadow_csm(wp, wn, pos.xy);\n\
-             let vm_vis = sample_viewmodel_world_sun_shadow(wp, wn, pos.xy);\n\
+             let baked_vis = resolve_baked_sun_shadow(0.5, wp, wn);\n\
+             let vm_vis = sample_viewmodel_world_sun_shadow(wp);\n\
              let local_vis = sample_local_shadow_atlas(0, wp, wn);\n\
              let pbr = evaluate_dynamic_point_lights_pbr(wp, wn, wn, 0.4, vec3<f32>(0.04), 1.0, 0.0, 0.0, wn);\n\
-             let smoke = evaluate_smoke_sun_occlusion(wp);\n\
-             return vec4<f32>(pbr.diffuse + pbr.specular + vec3<f32>(sun_vis * vm_vis * local_vis * smoke), 1.0);\n\
+             let local = saturate((pbr.diffuse.x + pbr.specular.x) * local_vis);\n\
+             return vec4<f32>(sun_vis, vm_vis, baked_vis, local)[u32(pos.x)];\n\
          }}"
     );
     let consumer_shader = gpu
@@ -94,14 +99,16 @@ fn vulkan_shadow_pipelines_consumer_shader_cache_and_depth_readback_verify() {
                 module: &consumer_shader,
                 entry_point: Some("fs_test"),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: HDR_FORMAT,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
+                targets: &[],
             }),
             primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
             cache: None,
@@ -121,7 +128,7 @@ fn vulkan_shadow_pipelines_consumer_shader_cache_and_depth_readback_verify() {
             uv: [0.0, 0.0],
             uv2: [0.0, 0.0],
             lm_uv: [0.0, 0.0],
-            tint: [255; 4],
+            tint: [255, 255, 255, 0],
             vlight: [255; 4],
             paint: [0; 4],
             vcolor: [255; 4],
@@ -157,7 +164,7 @@ fn vulkan_shadow_pipelines_consumer_shader_cache_and_depth_readback_verify() {
             uv: [0.0, 1.0],
             uv2: [0.0, 0.0],
             lm_uv: [0.0, 0.0],
-            tint: [255; 4],
+            tint: [255, 255, 255, 0],
             vlight: [255; 4],
             paint: [0; 4],
             vcolor: [255; 4],
@@ -299,7 +306,7 @@ fn vulkan_shadow_pipelines_consumer_shader_cache_and_depth_readback_verify() {
             },
         ],
     });
-    let static_batch = GpuBatch {
+    let mut static_batch = GpuBatch {
         batch_index: 0,
         order: 0,
         overlay: false,
@@ -310,6 +317,7 @@ fn vulkan_shadow_pipelines_consumer_shader_cache_and_depth_readback_verify() {
         base_vertex: 0,
         material: GpuMapMaterialExtended {
             bucket: ExtendedDrawBucket::Standard(DrawBucket::OpaqueDouble),
+            no_shadow_cast: false,
             uniform_buf: u_buf,
             bind_group: batch_bg,
             uniforms: mat_uniforms,
@@ -345,13 +353,7 @@ fn vulkan_shadow_pipelines_consumer_shader_cache_and_depth_readback_verify() {
             .expect("active HE light"),
         DynamicPointLight::c4_led(Vec3::new(-12.0, 6.0, 4.0), 1.0).expect("active c4 led"),
     ];
-    let smokes = [ShadowSmokeSphere {
-        center: Vec3::new(25.0, 50.0, 15.0),
-        radius: 36.0,
-        opacity: 0.85,
-    }];
-
-    // Frame 1: populate the four world layers and the near viewmodel cache.
+    // Frame 1: populate the world layers and the near cache for lightmapped maps.
     let mut input = ShadowFrameInput::from_engine_mode(
         ShadowMode::All,
         &cam,
@@ -365,7 +367,6 @@ fn vulkan_shadow_pipelines_consumer_shader_cache_and_depth_readback_verify() {
     input.local_lights = &local_lights;
     input.dynamic_casters = &casters;
     input.point_lights = &point_lights;
-    input.smoke_spheres = &smokes;
 
     let report1 = shadows.prepare_frame(&gpu.queue, &input);
     assert!(report1.sun_enabled);
@@ -378,7 +379,6 @@ fn vulkan_shadow_pipelines_consumer_shader_cache_and_depth_readback_verify() {
         (1, 1)
     );
     assert_eq!(report1.point_light_count, 2);
-    assert_eq!(report1.smoke_sphere_count, 1);
     assert_full_cascade_coverage(&shadows.uniforms, &cam);
 
     let mut enc1 = gpu
@@ -387,7 +387,7 @@ fn vulkan_shadow_pipelines_consumer_shader_cache_and_depth_readback_verify() {
             label: Some("shadow-test-frame1"),
         });
     let batches = std::slice::from_ref(&static_batch);
-    shadows.render_sun_cascades(&mut enc1, batches, batches, &[], None);
+    shadows.render_sun_cascades(&mut enc1, batches, batches, &[], None, None, None);
     shadows.render_local_atlas(&mut enc1, std::slice::from_ref(&static_batch), &[], None);
     gpu.queue.submit(Some(enc1.finish()));
 
@@ -395,12 +395,14 @@ fn vulkan_shadow_pipelines_consumer_shader_cache_and_depth_readback_verify() {
     for (layer, viewport) in SUN_CASCADE_SIZES.into_iter().enumerate() {
         assert_sun_layer_written(&gpu, static_depth, layer, viewport);
     }
-    assert_sun_layer_written(
-        &gpu,
-        static_depth,
-        VIEWMODEL_STATIC_LAYER,
-        SUN_CASCADE_0_SIZE,
-    );
+    for c in 0..BAKED_SHADOW_CASCADES {
+        assert_sun_layer_written(
+            &gpu,
+            static_depth,
+            NEAR_STATIC_LAYER + c,
+            SUN_CASCADE_0_SIZE,
+        );
+    }
 
     // Read back local 2x2 atlas (full 1024x1024 Depth32Float) and verify quadrant 0 has depth < 1.0!
     let local_depths = readback_depth_slice(
@@ -437,52 +439,60 @@ fn vulkan_shadow_pipelines_consumer_shader_cache_and_depth_readback_verify() {
         "omni -Y face tile must receive caster depth, got {omni_written}"
     );
 
-    // Execute the consumer shader pass sampling `@group(3)` on Vulkan to validate runtime sampling!
+    // The first four pixels exercise receivers, the remaining four sample
+    // the shared per-view reflection cap at both ends and across its ramp.
     let probe_tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("shadow-consumer-probe-rt"),
         size: wgpu::Extent3d {
-            width: 4,
-            height: 4,
+            width: 8,
+            height: 1,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: HDR_FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        format: wgpu::TextureFormat::Depth32Float,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
         texture_binding_view_dimension: None,
     });
     let probe_view = probe_tex.create_view(&wgpu::TextureViewDescriptor::default());
-    let mut enc_sample = gpu
-        .device
-        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("shadow-test-sample-pass"),
-        });
-    {
-        let mut pass = enc_sample.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("shadow-consumer-probe-pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &probe_view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            ..Default::default()
-        });
-        pass.set_pipeline(&consumer_pipeline);
-        pass.set_bind_group(0, &empty_bg, &[]);
-        pass.set_bind_group(1, &empty_bg, &[]);
-        pass.set_bind_group(2, &empty_bg, &[]);
-        pass.set_bind_group(3, shadows.bind_group(), &[]);
-        pass.draw(0..3, 0..1);
-    }
-    gpu.queue.submit(Some(enc_sample.finish()));
-    let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+    let probe = |shadows: &ShadowSystem| {
+        let mut enc_sample = gpu.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc_sample.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("shadow-consumer-probe-pass"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &probe_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_pipeline(&consumer_pipeline);
+            pass.set_bind_group(0, &empty_bg, &[]);
+            pass.set_bind_group(1, &empty_bg, &[]);
+            pass.set_bind_group(2, &empty_bg, &[]);
+            pass.set_bind_group(3, shadows.bind_group(), &[]);
+            pass.draw(0..3, 0..1);
+        }
+        gpu.queue.submit(Some(enc_sample.finish()));
+        let values = readback_depth_slice(&gpu, &probe_tex, 8, 1, 0);
+        for (&sample, expected) in values[4..].iter().zip([1.0, 1.0, 16.5, 32.0]) {
+            let cap = sample * 32.0;
+            assert!((cap - expected).abs() < 1e-5, "IBL cap {cap} != {expected}");
+        }
+        [values[0], values[1], values[2]]
+    };
+    assert_eq!(
+        probe(&shadows),
+        [0.0, 0.0, 0.0],
+        "static quad covers all receivers"
+    );
 
     // Frame 2: small camera move inside cache margin -> static cache HIT!
     rig.set_orbit_target(Vec3::new(1.5, 10.0, -1.0), 0.0, 0.45, 90.0, false);
@@ -501,12 +511,106 @@ fn vulkan_shadow_pipelines_consumer_shader_cache_and_depth_readback_verify() {
         report3.static_redraw_needed, [true; 4],
         "expected static cache invalidation when sun moves"
     );
+    // A foliage quad with alpha rising from 0 to 1 crosses the 0.5 cutoff at
+    // its midpoint. Compare its depth footprint to the projected half-area.
+    static_batch.material.bucket = ExtendedDrawBucket::Standard(DrawBucket::CutoutDouble);
+    let mut enc3 = gpu.device.create_command_encoder(&Default::default());
+    shadows.render_sun_cascades(
+        &mut enc3,
+        &[],
+        std::slice::from_ref(&static_batch),
+        &[],
+        None,
+        None,
+        None,
+    );
+    gpu.queue.submit(Some(enc3.finish()));
+    let depth = shadows.static_sun_depth_texture();
+    let near_writes = |texture: &wgpu::Texture, layer: usize| {
+        readback_depth_slice(
+            &gpu,
+            texture,
+            SUN_CASCADE_0_SIZE,
+            SUN_CASCADE_0_SIZE,
+            layer as u32,
+        )
+        .into_iter()
+        .filter(|&z| z < 1.0)
+        .count()
+    };
+    assert_eq!(
+        near_writes(depth, 0),
+        0,
+        "lightmapped geometry must only write the near cache"
+    );
+    for c in 0..BAKED_SHADOW_CASCADES {
+        let leaves = near_writes(depth, NEAR_STATIC_LAYER + c) as f32;
+        let params = shadows.uniforms().sun_cascade_params[c];
+        let texel_world = params[0] * params[2];
+        let expected = 0.5 * 80.0 * 80.0 * input.sun_dir.y.abs() / texel_world.powi(2);
+        assert!(
+            (leaves - expected).abs() < expected * 0.01,
+            "expected half-card cutout in cascade {c}, got {leaves} instead of {expected}"
+        );
+    }
 
-    // Frame 4: Fast mode uses 1 cascade; Off mode disables sun & local shadows.
+    // A new map invalidates the previous depth even when its sole material
+    // opts out of shadow casting. Fast mode uses just the first cascade.
     input.quality = ShadowQuality::Fast;
+    input.map_generation += 1;
+    static_batch.material.no_shadow_cast = true;
     let report_fast = shadows.prepare_frame(&gpu.queue, &input);
     assert_eq!(report_fast.active_cascades, 1);
     assert!((shadows.uniforms().sun_right_mode[3] - 1.0).abs() < 1e-6);
+    let mut enc4 = gpu.device.create_command_encoder(&Default::default());
+    shadows.render_sun_cascades(
+        &mut enc4,
+        &[],
+        std::slice::from_ref(&static_batch),
+        &[],
+        None,
+        None,
+        None,
+    );
+    gpu.queue.submit(Some(enc4.finish()));
+    assert_eq!(
+        near_writes(shadows.static_sun_depth_texture(), NEAR_STATIC_LAYER),
+        0
+    );
+    assert_eq!(
+        probe(&shadows),
+        [1.0, 1.0, 0.5],
+        "open sky retains the baked mask"
+    );
+
+    // Draw the same quad into the dynamic layer shared with the POV body.
+    // Its shadow must remain on the world without obscuring the viewmodel.
+    static_batch.material.no_shadow_cast = false;
+    static_batch.material.bucket = ExtendedDrawBucket::Standard(DrawBucket::OpaqueDouble);
+    let prop = GpuDynamicProp {
+        entity_index: 0,
+        kind: DynamicPropKind::Breakable,
+        name: None,
+        pivot_source: [0.0; 3],
+        pivot_world: Vec3::ZERO,
+        initially_visible: true,
+        initial_angles: [0.0; 3],
+        visible: true,
+        current_angles: [0.0; 3],
+        angular_velocity: None,
+        burst_center_local: Vec3::ZERO,
+        burst_half_extents: Vec3::ZERO,
+        replay_entity: None,
+        batches: vec![static_batch],
+    };
+    let mut enc5 = gpu.device.create_command_encoder(&Default::default());
+    shadows.render_sun_cascades(&mut enc5, &[], &[], &[prop], None, None, None);
+    gpu.queue.submit(Some(enc5.finish()));
+    assert_eq!(
+        probe(&shadows),
+        [0.0, 1.0, 0.5],
+        "dynamic shadow reaches the world only"
+    );
 
     input.quality = ShadowQuality::Off;
     let report_off = shadows.prepare_frame(&gpu.queue, &input);

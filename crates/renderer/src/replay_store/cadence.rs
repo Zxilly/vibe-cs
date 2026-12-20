@@ -1,15 +1,43 @@
-use std::collections::HashMap;
-
 use super::{
     combat::{Fire, Trace},
     frames::ReplayFrames,
     tick_window,
 };
 
-#[derive(Debug, Clone, Copy)]
-pub(super) struct Attribution {
-    pub(super) fire: u32,
-    pub(super) shot_index: u32,
+/// The replay stores individual shots, not a recoil counter. Estimate the
+/// end of a burst from a half-second gap between shots or a weapon change.
+/// Counting all fires keeps the phase through a long spray, even when few
+/// rounds have finite traces and the viewport seeks directly into the spray.
+#[derive(Clone, Default)]
+pub(super) struct Burst {
+    tick: u32,
+    weapon: u16,
+    entity: Option<u32>,
+    index: u32,
+}
+
+impl Burst {
+    pub(super) fn record(
+        &mut self,
+        tick: u32,
+        tick_rate: f64,
+        weapon: u16,
+        entity: Option<u32>,
+    ) -> u32 {
+        let continues = self.weapon == weapon
+            && self.entity.zip(entity).is_none_or(|(a, b)| a == b)
+            && f64::from(tick - self.tick) <= 0.5 * tick_rate;
+        if continues {
+            self.index += u32::from(tick != self.tick);
+            self.entity = entity.or(self.entity);
+        } else {
+            self.index = 0;
+            self.entity = entity;
+        }
+        self.weapon = weapon;
+        self.tick = tick;
+        self.index
+    }
 }
 
 pub(super) fn attribute_traces(
@@ -21,16 +49,13 @@ pub(super) fn attribute_traces(
     if fires.is_empty() || traces.is_empty() {
         return;
     }
-    let mut by_weapon = HashMap::<_, Vec<usize>>::new();
     let eyes: Vec<_> = fires
         .iter()
         .zip(frame_indices)
-        .enumerate()
-        .map(|(index, (fire, &frame))| {
-            by_weapon
-                .entry((fire.actor, fire.weapon()))
-                .or_default()
-                .push(index);
+        .map(|(fire, &frame)| {
+            if let Some(ray) = fire.ray {
+                return Some(ray.origin.map(f64::from));
+            }
             replay.frames[frame].player(fire.actor).map(|player| {
                 let [x, y, z] = player.position.map(f64::from);
                 let offset = player
@@ -74,16 +99,26 @@ pub(super) fn attribute_traces(
                 }
             }
         }
-        if let Some(index) = best {
-            let fire = &fires[index];
-            let shots = &by_weapon[&(fire.actor, fire.weapon())];
-            let first =
-                shots.partition_point(|&shot| frame_indices[shot] < trace_frame.saturating_sub(32));
-            let last = shots.partition_point(|&shot| fires[shot].tick < fire.tick);
-            trace.attribution = Some(Attribution {
-                fire: index as u32,
-                shot_index: (last - first) as u32,
-            });
+        trace.fire = best.map(|index| index as u32);
+    }
+}
+
+#[test]
+fn burst_counts_missing_traces_and_resets_on_idle_or_weapon_change() {
+    for rate in [64, 128] {
+        let mut burst = Burst::default();
+        let step = rate / 12;
+        let mut tick = 100;
+        for shot in 0..30 {
+            let entity = (shot != 28).then_some(24);
+            assert_eq!(burst.record(tick, f64::from(rate), 33, entity), shot);
+            tick += step;
         }
+        let mut shoot = |tick, weapon, entity| burst.record(tick, f64::from(rate), weapon, entity);
+        assert_eq!(shoot(tick, 33, Some(80)), 0);
+        assert_eq!(shoot(tick + step, 33, Some(80)), 1);
+        assert_eq!(shoot(tick + 2 * step, 7, None), 0);
+        assert_eq!(shoot(tick + 3 * step, 7, None), 1);
+        assert_eq!(shoot(tick + rate, 7, None), 0);
     }
 }

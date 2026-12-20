@@ -1,0 +1,529 @@
+// Map lighting shared by ambient cables and opaque combat props.
+// @group(1) is the existing GpuMapLighting group, @group(3) supplies shadows.
+// Same height-band fog amount as sky.wgsl / map_full.wgsl `eval_map_fog`.
+fn sky_fog_height_amount(h_band: vec3<f32>, altitude: f32) -> f32 {
+    if (h_band.z <= 0.0) { return 1.0; }
+    let base = h_band.x + h_band.y * altitude;
+    return pow(clamp(base, 0.0, 1.0), h_band.z);
+}
+
+// Leading fields of `map_full.wgsl::LightingUniforms` (`@group(2)` there, `@group(1)` on the prop
+// pipelines): both bind the same map lighting group so fog matches `eval_map_fog` exactly.
+struct PropLighting {
+    ibl_origin_cell: vec4<f32>,
+    ibl_grid_meta: vec4<f32>,
+    ibl_flags: vec4<f32>,
+    grad_fog: vec4<f32>,
+    grad_fog_height: vec4<f32>,  // w = world_scale
+    grad_fog_color: vec4<f32>,   // w = world_origin_y
+    cube_fog: vec4<f32>,
+    cube_fog_height: vec4<f32>,
+    cube_fog_intensity: vec4<f32>,
+    fog_cube_r0: vec4<f32>,
+    fog_cube_r1: vec4<f32>,
+    fog_cube_r2: vec4<f32>,
+    wet_weather: vec4<f32>,
+    wet_extra: vec4<f32>,        // y = has_fog_cube
+    cluster_view_proj: mat4x4<f32>, // main-camera view-projection for the local-light froxel cluster
+    cluster_params: vec4<f32>,      // x = cluster near w, y = log-depth slice scale
+};
+
+@group(1) @binding(0) var<uniform> prop_lighting: PropLighting;
+@group(1) @binding(8) var prop_fog_cube: texture_cube<f32>;
+@group(1) @binding(14) var prop_sampler: sampler;
+// Map split-sum `brdf_lut` (map_full.wgsl `@group(2) @binding(5)`), i.e. official cables `g_tBRDFLookup`.
+@group(1) @binding(5) var prop_brdf_lut: texture_2d<f32>;
+
+// ── Wave 9B-4: official cables env-map IBL (w9a_cables_vrf.vfx:1302-1434) + clustered barn lights
+// (vfx:1013-1300). Same `@group(1)` map lighting bindings as map_full.wgsl `@group(2)` (lighting_layout.rs):
+// Valve's g_tEnvironmentMap cube array / env-map cull bits map onto the engine's `ibl_atlas` + `ibl_grid`
+// lists, and g_BarnLights / g_CullBits onto `local_lights` + the `light_clusters` froxel grid.
+struct GpuReflectionProbe {
+    // OBB world->local rows (in Source space) with translation in w;
+    // when mins_slice.w < 0, probe is axis-aligned and row0.xyz = capture_origin, row1.xyz = inv_fade.
+    row0: vec4<f32>,
+    row1: vec4<f32>,
+    row2: vec4<f32>,
+    mins_slice: vec4<f32>,      // xyz = mins, w = slice (or -(slice+1) when axis-aligned)
+    maxs_fade0: vec4<f32>,      // xyz = maxs, w = inv_fade.x
+    proj_mins_fade1: vec4<f32>, // xyz = proj_mins, w = inv_fade.y
+    proj_maxs_fade2: vec4<f32>, // xyz = proj_maxs, w = inv_fade.z
+    normalization: vec4<f32>,   // band 0+1 SH diffuse luminance normalization (Source space)
+};
+
+struct GpuLocalLight {
+    pos_range: vec4<f32>,        // xyz = world pos (Y-up), w = range
+    color_shadow: vec4<f32>,     // rgb = linear intensity, w = baked_shadow_channel (-1 if none)
+    dir_kind: vec4<f32>,         // xyz = world dir (Y-up), w = kind (0=Barn,1=Omni,2=Rect,3=Spot)
+    right_half_w: vec4<f32>,     // xyz = world right, w = half_width
+    up_half_h: vec4<f32>,        // xyz = world up, w = half_height
+    proj_seg: vec4<f32>,         // x = near, y = shear_x, z = shear_y, w = segment_half_len
+    soft_skirts: vec4<f32>,      // x = 1-soft_x, y = 1-soft_y, z = far_skirt, w = near_skirt
+    cone_rough: vec4<f32>,       // x = angle_bias, y = angle_scale, z = roundness, w = min_roughness
+    illum_p0: vec4<f32>,         // illumination clip box plane 0 (world Y-up)
+    illum_p1: vec4<f32>,         // illumination clip box plane 1
+    illum_p2: vec4<f32>,         // illumination clip box plane 2
+    falloff_gates: vec4<f32>,    // xyz = falloff, w = packed gates (bit0=diff, bit1=spec, bits2..=cookie_layer)
+    weight_pad: vec4<f32>,       // x = active blend weight, y = has_illum_box (0/1), z = 0, w = 0
+};
+
+@group(1) @binding(1) var ibl_atlas: texture_2d<f32>;
+@group(1) @binding(2) var ibl_grid: texture_3d<u32>;
+@group(1) @binding(3) var<storage, read> ibl_probe_indices: array<u32>;
+@group(1) @binding(4) var<storage, read> ibl_probes: array<GpuReflectionProbe>;
+@group(1) @binding(6) var<storage, read> local_lights: array<GpuLocalLight>;
+@group(1) @binding(7) var light_cookies: texture_2d_array<f32>;
+@group(1) @binding(15) var<uniform> light_clusters: array<vec4<u32>, 2304>;
+
+const MAX_ACTIVE_LOCAL_LIGHTS: u32 = 128u;
+const LIGHT_CLUSTER_X: u32 = 16u;
+const LIGHT_CLUSTER_Y: u32 = 9u;
+const LIGHT_CLUSTER_Z: u32 = 16u;
+const LIGHT_CLUSTER_MAX: u32 = 16u;
+
+// Cluster cell of `world_pos` in the main camera's grid, or -1 when outside it (evaluate all).
+// Slice 0 spans (0, near]: view-model / near-camera fragments stay on the clustered path.
+fn local_light_cluster(world_pos: vec3<f32>) -> i32 {
+    let clip = prop_lighting.cluster_view_proj * vec4<f32>(world_pos, 1.0);
+    if (clip.w <= 1e-4) { return -1; }
+    let ndc = clip.xy / clip.w;
+    if (abs(ndc.x) > 1.0 || abs(ndc.y) > 1.0) { return -1; }
+    let tx = min(u32((ndc.x * 0.5 + 0.5) * f32(LIGHT_CLUSTER_X)), LIGHT_CLUSTER_X - 1u);
+    let ty = min(u32((ndc.y * 0.5 + 0.5) * f32(LIGHT_CLUSTER_Y)), LIGHT_CLUSTER_Y - 1u);
+    let tz = min(
+        u32(max(log(clip.w / prop_lighting.cluster_params.x) * prop_lighting.cluster_params.y, 0.0)),
+        LIGHT_CLUSTER_Z - 1u,
+    );
+    return i32((tz * LIGHT_CLUSTER_Y + ty) * LIGHT_CLUSTER_X + tx);
+}
+
+// k-th light slot of `cluster` (identity when the fragment falls outside the grid).
+fn local_light_slot(cluster: i32, k: u32) -> u32 {
+    if (cluster < 0) { return k; }
+    let cell = light_clusters[u32(cluster)];
+    return (cell[k >> 2u] >> ((k & 3u) * 8u)) & 0xFFu;
+}
+
+fn octahedron_uv(dir: vec3<f32>) -> vec2<f32> {
+    let p = dir / max(dot(abs(dir), vec3<f32>(1.0)), 1e-5);
+    let signs = vec2<f32>(select(-1.0, 1.0, p.x >= 0.0), select(-1.0, 1.0, p.y >= 0.0));
+    let folded = (vec2<f32>(1.0) - abs(vec2<f32>(p.y, p.x))) * signs;
+    let oct = select(p.xy, folded, p.z < 0.0);
+    return oct * 0.375 + vec2<f32>(0.5);
+}
+
+// w9a_cables_vrf.vfx:1159–1179. Expand the reversed-edge GLSL
+// smoothstep via its cubic because WGSL requires increasing edges.
+fn soft_edge(p: vec2<f32>, core: vec2<f32>, roundness: f32) -> f32 {
+    if (roundness == 0.0) {
+        let t = clamp((vec2<f32>(1.0) - p) / (vec2<f32>(1.0) - core), vec2<f32>(0.0), vec2<f32>(1.0));
+        let falloff = t * t * (vec2<f32>(3.0) - 2.0 * t);
+        return falloff.x * falloff.y;
+    }
+    let power = 2.0 / roundness;
+    let exponent = -0.5 * roundness;
+    let min_float = 1.1754943508222875e-38;
+    let outer = pow(p, vec2<f32>(power));
+    let outer_dist = pow(max(outer.x + outer.y, min_float), exponent);
+    let inner = pow(core.yx * p, vec2<f32>(power));
+    let inner_dist = core.x * core.y * pow(max(inner.x + inner.y, min_float), exponent);
+    if (inner_dist < outer_dist) {
+        let t = clamp((outer_dist - 1.0) / (outer_dist - inner_dist), 0.0, 1.0);
+        return t * t * (3.0 - 2.0 * t);
+    }
+    return select(0.0, 1.0, outer_dist > 1.0);
+}
+
+fn project_cookie(layer: i32, ndc: vec2<f32>) -> vec3<f32> {
+    let uv = vec2<f32>(-ndc.x, ndc.y) * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
+    return textureSampleLevel(light_cookies, prop_sampler, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), layer - 1, 0.0).rgb;
+}
+
+struct PropEnvIbl {
+    color: vec3<f32>,  // vfx `_17114`: sum of weighted env-map samples
+    norm: vec4<f32>,   // vfx `_13139`: sum of weighted per-probe SH luminance normalization (`_m6`)
+    weight: f32,       // vfx `_16305`: blend accumulator, seeded with 0.01 (vfx:1321)
+};
+
+// Official cables env-map loop, w9a_cables_vrf.vfx:1302-1415 (engine probe list from `ibl_grid`).
+fn prop_env_ibl(world_pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, r: f32) -> PropEnvIbl {
+    // vfx:1303-1313: R = normalize(mix(N, reflect(I, N), s * (sqrt(s) + r^2))), s = saturate(1 - r^2).
+    let r2 = r * r;
+    let s = clamp(1.0 - r2, 0.0, 1.0);
+    let refl = normalize(mix(n, reflect(-v, n), vec3<f32>(s * (sqrt(s) + r2))));
+    var acc_col = vec3<f32>(0.0);
+    var acc_norm = vec4<f32>(0.0);
+    var acc_w: f32 = 0.00999999977648258209228515625;
+    if (prop_lighting.ibl_flags.x > 0.5) {
+        let p = vec3<f32>(world_pos.x, -world_pos.z, world_pos.y);
+        let d = vec3<f32>(refl.x, -refl.z, refl.y);
+        let cell_f = floor((p - prop_lighting.ibl_origin_cell.xyz) / max(prop_lighting.ibl_origin_cell.w, 1e-3));
+        if (all(cell_f >= vec3<f32>(0.0)) && all(cell_f < prop_lighting.ibl_grid_meta.xyz)) {
+            let entry = textureLoad(ibl_grid, vec3<i32>(cell_f), 0);
+            let count = min(entry.y, 16u);
+            let cols = max(prop_lighting.ibl_grid_meta.w, 1.0);
+            // vfx:1310: lod = PerViewLighting._m14.y * sqrt(r) (engine max mip = ibl_flags.y).
+            let lod = prop_lighting.ibl_flags.y * sqrt(r);
+            for (var i: u32 = 0u; i < count; i = i + 1u) {
+                let pr = ibl_probes[ibl_probe_indices[entry.x + i]];
+                let aa = pr.mins_slice.w < 0.0;
+                // vfx:1369: local = _m0 * vec4(pos, 1) (OBB rows; axis-aligned probes are identity).
+                var q = p;
+                var rx = vec3<f32>(1.0, 0.0, 0.0);
+                var ry = vec3<f32>(0.0, 1.0, 0.0);
+                var rz = vec3<f32>(0.0, 0.0, 1.0);
+                if (!aa) {
+                    rx = pr.row0.xyz;
+                    ry = pr.row1.xyz;
+                    rz = pr.row2.xyz;
+                    q = vec3<f32>(dot(rx, p) + pr.row0.w, dot(ry, p) + pr.row1.w, dot(rz, p) + pr.row2.w);
+                }
+                let capture = select(vec3<f32>(0.0), pr.row0.xyz, aa);
+                let inv_fade = select(vec3<f32>(pr.maxs_fade0.w, pr.proj_mins_fade1.w, pr.proj_maxs_fade2.w), pr.row1.xyz, aa);
+                // vfx:1371-1374: edge = min(saturate((local - mins) * invFade), saturate((maxs - local) * invFade)).
+                let lo = clamp((q - pr.mins_slice.xyz) * inv_fade, vec3<f32>(0.0), vec3<f32>(1.0));
+                let hi = clamp((pr.maxs_fade0.xyz - q) * inv_fade, vec3<f32>(0.0), vec3<f32>(1.0));
+                let edge = min(min(lo.x, min(lo.y, lo.z)), min(hi.x, min(hi.y, hi.z)));
+                if (edge == 0.0) { continue; }
+                // vfx:1386-1387, 1390: box-projected lookup = mix(local + dir * |min(max((maxs-local)/dir,
+                // (mins-local)/dir))|, dir, r), in the capture-centred frame of the same `_m1`/`_m3` box.
+                let ld = select(vec3<f32>(dot(rx, d), dot(ry, d), dot(rz, d)), d, aa);
+                let pl = q - capture;
+                let t3 = max((pr.maxs_fade0.xyz - capture - pl) / ld, (pr.mins_slice.xyz - capture - pl) / ld);
+                let lookup = mix(pl + ld * abs(min(t3.x, min(t3.y, t3.z))), ld, vec3<f32>(r));
+                let src_dir = select(rx * lookup.x + ry * lookup.y + rz * lookup.z, lookup, aa);
+                // vfx:1388-1391: w = smoothstep(edge) * (1 - acc); acc += w; col += env * w; norm += _m6 * w.
+                let w = ((edge * edge) * (((-2.0) * edge) + 3.0)) * (1.0 - acc_w);
+                let slice = select(pr.mins_slice.w, -pr.mins_slice.w - 1.0, aa);
+                let uv = (vec2<f32>(slice % cols, floor(slice / cols)) + octahedron_uv(src_dir)) / cols;
+                acc_col = acc_col + textureSampleLevel(ibl_atlas, prop_sampler, uv, lod).rgb * w;
+                acc_norm = acc_norm + pr.normalization * w;
+                acc_w = acc_w + w;
+                // vfx:1392: stop once the accumulated blend weight exceeds 0.99.
+                if (acc_w > 0.9900000095367431640625) { break; }
+            }
+        }
+    }
+    return PropEnvIbl(acc_col, acc_norm, acc_w);
+}
+
+// Official cables barn-light specular lobe (vfx:1276-1287): GGX D (alpha = r^2), Schlick-Smith visibility
+// with k = (r + 1)^2 / 8, Schlick Fresnel on L.H; returned without NdotL / radiance.
+fn prop_light_spec(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, rough: f32, f0: vec3<f32>) -> vec3<f32> {
+    let h = normalize(l + v);
+    let ndoth = dot(h, n);
+    let a = rough * rough;
+    let d = a / ((ndoth * ndoth) * ((a * a) - 1.0) + 1.0);
+    let k = (rough + 1.0) * (rough + 1.0) * 0.125;
+    let one_minus_k = 1.0 - k;
+    let ndotl = max(0.0, dot(n, l));
+    let ndotv = max(0.0, dot(n, v));
+    let f = f0 + (vec3<f32>(1.0) - f0) * pow(max(9.9999999747524270787835121154785e-07, 1.0 - max(0.0, dot(l, h))), 5.0);
+    return f * ((d * d) / ((4.0 * ((ndotl * one_minus_k) + k)) * ((ndotv * one_minus_k) + k)));
+}
+
+struct PropLocalLights {
+    diffuse: vec3<f32>,   // vfx `_15670` (added to the diffuse accumulator `_13137`)
+    specular: vec3<f32>,  // vfx `_13212` (added to the specular accumulator `_16324`)
+};
+
+// Official cables clustered barn-light loop (vfx:1013-1300) over the engine's froxel-clustered
+// `local_lights`; light shape / attenuation / cookie use map_full.wgsl's encoding of the same lights.
+fn prop_local_lights(world_pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, r: f32, f0: vec3<f32>) -> PropLocalLights {
+    let count = min(u32(prop_lighting.ibl_flags.w + 0.5), MAX_ACTIVE_LOCAL_LIGHTS);
+    let cluster = local_light_cluster(world_pos);
+    let iter_count = select(count, min(count, LIGHT_CLUSTER_MAX), cluster >= 0);
+    var diffuse_acc = vec3<f32>(0.0);
+    var specular_acc = vec3<f32>(0.0);
+    for (var k: u32 = 0u; k < iter_count; k = k + 1u) {
+        let i = local_light_slot(cluster, k);
+        if (i >= count) { break; }
+        let lt = local_lights[i];
+        let weight = lt.weight_pad.x;
+        if (weight <= 0.0) { continue; }
+        // vfx:1072: illumination clip box `_m15`.
+        if (lt.weight_pad.y > 0.5) {
+            let p4 = vec4<f32>(world_pos, 1.0);
+            if (abs(dot(lt.illum_p0, p4)) > 1.0 || abs(dot(lt.illum_p1, p4)) > 1.0 || abs(dot(lt.illum_p2, p4)) > 1.0) {
+                continue;
+            }
+        }
+        // vfx:1048-1214 (projection bounds, skirts, distance falloff, soft edge / cookie) as encoded by map_full.wgsl.
+        let delta = world_pos - lt.pos_range.xyz;
+        let range = lt.pos_range.w;
+        let kind = i32(round(lt.dir_kind.w));
+        let gates = i32(round(lt.falloff_gates.w));
+        let cookie_layer = gates >> 2u;
+
+        var light_dir = vec3<f32>(0.0);
+        var cookie = vec3<f32>(1.0);
+        var atten: f32 = 0.0;
+
+        if (kind == 0) {
+            // Barn light
+            let depth = dot(delta, lt.dir_kind.xyz);
+            if (depth > 0.0 && depth < range) {
+                let near_p = lt.proj_seg.x;
+                let inv_proj = select(1.0, near_p / (near_p + depth), near_p > 0.0);
+                let ndc = (vec2<f32>(dot(delta, lt.right_half_w.xyz), dot(delta, lt.up_half_h.xyz)) - lt.proj_seg.yz * depth)
+                    * inv_proj / max(vec2<f32>(lt.right_half_w.w, lt.up_half_h.w), vec2<f32>(1e-5));
+                let xy = abs(ndc);
+                if (max(xy.x, xy.y) < 1.0) {
+                    let z = select(depth / range, (depth * (near_p + range)) / (range * (near_p + depth)), near_p > 0.0);
+                    let far_fade = select(1.0, smoothstep(0.0, 1.0, (1.0 - z) * lt.soft_skirts.z), lt.soft_skirts.z > 0.0);
+                    let near_fade = select(1.0, smoothstep(0.0, 1.0, z * lt.soft_skirts.w), lt.soft_skirts.w > 0.0);
+                    let fade = far_fade * near_fade;
+                    if (cookie_layer > 0) {
+                        cookie = project_cookie(cookie_layer, ndc);
+                    } else {
+                        cookie = vec3<f32>(soft_edge(xy, lt.soft_skirts.xy, lt.cone_rough.z));
+                    }
+                    let beam = lt.dir_kind.xyz + lt.right_half_w.xyz * lt.proj_seg.y + lt.up_half_h.xyz * lt.proj_seg.z;
+                    if (near_p == 0.0) {
+                        light_dir = normalize(-beam);
+                        atten = fade;
+                    } else {
+                        let off = beam * near_p;
+                        let ray = -delta - off;
+                        let d2 = dot(ray, ray);
+                        light_dir = ray * inverseSqrt(max(d2, 1e-8));
+                        atten = fade / max(d2, dot(off, off));
+                    }
+                }
+            }
+        } else {
+            // Omni (1) / Rect (2) / Spot (3)
+            let d2 = dot(delta, delta);
+            if (d2 < range * range && d2 >= 1e-8) {
+                let dist = sqrt(d2);
+                light_dir = -delta / dist;
+                var angle: f32 = 1.0;
+                if (lt.cone_rough.y > 0.0) {
+                    var cone_delta = delta;
+                    if (lt.proj_seg.w > 0.0) {
+                        let axis_t = clamp(dot(delta, lt.right_half_w.xyz), -lt.proj_seg.w, lt.proj_seg.w);
+                        cone_delta = delta - lt.right_half_w.xyz * axis_t;
+                    }
+                    let cos_a = dot(normalize(cone_delta), lt.dir_kind.xyz);
+                    angle = clamp(cos_a * lt.cone_rough.y + lt.cone_rough.x, 0.0, 1.0);
+                }
+                if (kind == 2 && dot(delta, lt.dir_kind.xyz) <= 0.0) {
+                    angle = 0.0;
+                }
+                if (lt.falloff_gates.x + lt.falloff_gates.y + lt.falloff_gates.z > 0.0) {
+                    let cd = max(dist, 1.0);
+                    atten = angle / max(dot(lt.falloff_gates.xyz, vec3<f32>(1.0, cd, cd * cd)), 1.0);
+                } else {
+                    let skirt = lt.soft_skirts.z;
+                    let fade = select(1.0, smoothstep(0.0, 1.0, (1.0 - dist / range) * skirt), skirt > 0.0);
+                    atten = (angle * fade) / max(d2, 1.0);
+                }
+                if (kind == 2 && cookie_layer > 0 && lt.right_half_w.w > 0.0 && lt.up_half_h.w > 0.0) {
+                    let ndc = vec2<f32>(dot(delta, lt.right_half_w.xyz), dot(delta, lt.up_half_h.xyz))
+                        / vec2<f32>(lt.right_half_w.w, lt.up_half_h.w);
+                    if (dot(delta, lt.dir_kind.xyz) <= 0.0 || any(abs(ndc) >= vec2<f32>(1.0))) {
+                        atten = 0.0;
+                    } else {
+                        cookie = project_cookie(cookie_layer, ndc);
+                    }
+                }
+            }
+        }
+        // vfx:1216: lights with zero colour after cookie / falloff are skipped.
+        if (atten <= 0.0 || all(cookie == vec3<f32>(0.0))) { continue; }
+        // vfx:1223-1261: dynamic shadow-depth lookup for shadowed barn lights (engine local shadow atlas).
+        var vis: f32 = 1.0;
+        let orig_light_idx = i32(round(lt.weight_pad.z));
+        if (orig_light_idx >= 0) {
+            vis = sample_local_shadow_atlas(orig_light_idx, world_pos, n);
+        }
+        let rad = lt.color_shadow.rgb * cookie * (atten * vis * weight);
+        if (all(rad == vec3<f32>(0.0))) { continue; }
+        // vfx:1274-1288: diffuse += NdotL * rad; specular += F * D * Vis * NdotL * rad, r = max(r, _m11).
+        let ndotl = max(0.0, dot(n, light_dir));
+        if ((gates & 1) != 0) {
+            diffuse_acc = diffuse_acc + vec3<f32>(ndotl) * rad;
+        }
+        if ((gates & 2) != 0) {
+            specular_acc = specular_acc + prop_light_spec(n, v, light_dir, max(r, lt.cone_rough.w), f0) * ndotl * rad;
+        }
+    }
+    return PropLocalLights(diffuse_acc, specular_acc);
+}
+
+// Verbatim copy of map_full.wgsl 3D OBB probe ambient cube (`probe_cube` + `probe_sun`,
+// `edge_fade_dists` blend) = official cables D_BAKED_LIGHTING_FROM_PROBE; prop @group(1) = map lighting group.
+// 6-direction actor light probes (shared with actor_pbr.wgsl `evaluate_actor_probe`).
+struct ProbeBoxGpu {
+    axis_row0: vec4<f32>,
+    axis_row1: vec4<f32>,
+    axis_row2: vec4<f32>,
+    extents: vec4<f32>,
+    atlas_offset: vec4<f32>,
+    dimensions: vec4<f32>,
+};
+
+struct ActorProbeUniforms {
+    face_size_and_count: vec4<f32>,
+    grid_origin_has_grid: vec4<f32>,
+    grid_inv_size: vec4<f32>,
+    grid_half_texel: vec4<f32>,
+};
+
+@group(1) @binding(9) var<uniform> probe_params: ActorProbeUniforms;
+@group(1) @binding(10) var<storage, read> probe_boxes: array<ProbeBoxGpu>;
+@group(1) @binding(11) var probe_cube: texture_3d<f32>;
+@group(1) @binding(12) var probe_sun: texture_3d<f32>;
+@group(1) @binding(13) var probe_grid: texture_3d<f32>;
+// map_full `probe_sampler` (@binding(14)) is the same slot as `prop_sampler` above.
+
+// One oriented probe box at box-local `q`: RGB irradiance + sun visibility in `.a`.
+fn sample_map_probe_box(b: ProbeBoxGpu, box_uv: vec3<f32>, world_normal: vec3<f32>) -> vec4<f32> {
+    let size = b.dimensions.xyz;
+    let texel = b.atlas_offset.xyz + clamp(box_uv * size, vec3<f32>(0.5), max(size - vec3<f32>(0.5), vec3<f32>(0.5)));
+    let n = normalize(vec3<f32>(world_normal.x, -world_normal.z, world_normal.y));
+    let face_size = max(probe_params.face_size_and_count.xyz, vec3<f32>(1.0));
+    let neg_x = select(0.0, face_size.y, n.x < 0.0);
+    let neg_y = select(0.0, face_size.y, n.y < 0.0);
+    let neg_z = select(0.0, face_size.y, n.z < 0.0);
+    let inv_cube = vec3<f32>(1.0) / (face_size * vec3<f32>(3.0, 2.0, 1.0));
+    let cx = textureSampleLevel(probe_cube, prop_sampler, (texel + vec3<f32>(0.0, neg_x, 0.0)) * inv_cube, 0.0).rgb;
+    let cy = textureSampleLevel(probe_cube, prop_sampler, (texel + vec3<f32>(face_size.x, neg_y, 0.0)) * inv_cube, 0.0).rgb;
+    let cz = textureSampleLevel(probe_cube, prop_sampler, (texel + vec3<f32>(face_size.x * 2.0, neg_z, 0.0)) * inv_cube, 0.0).rgb;
+    let sun = textureSampleLevel(probe_sun, prop_sampler, texel / face_size, 0.0).r;
+    let irradiance = cx * (n.x * n.x) + cy * (n.y * n.y) + cz * (n.z * n.z);
+    return vec4<f32>(max(irradiance, vec3<f32>(0.0)), sun);
+}
+
+// `edge_fade_dists` weight at box-local `q` (packed in `extents.w`, `atlas_offset.w`, `dimensions.w`),
+// identical to actor_pbr.wgsl `actor_probe_box_fade` and map_render `Volume::fade`.
+fn map_probe_box_fade(b: ProbeBoxGpu, q: vec3<f32>) -> f32 {
+    let fade = vec3<f32>(b.extents.w, b.atlas_offset.w, b.dimensions.w);
+    let inside = max(min(q, vec3<f32>(1.0) - q), vec3<f32>(0.0)) * b.extents.xyz;
+    let w = select(min(inside / max(fade, vec3<f32>(1e-6)), vec3<f32>(1.0)), vec3<f32>(1.0), fade <= vec3<f32>(0.0));
+    return w.x * w.y * w.z;
+}
+
+const MAP_PROBE_MAX_BLEND: u32 = 4u;
+
+// Same volume blend as actor_pbr.wgsl `evaluate_actor_probe`: RGB irradiance + sun visibility in `.a`.
+// Overlapping volumes blend in priority order across their `edge_fade_dists`.
+fn evaluate_map_actor_probe(world_pos: vec3<f32>, world_normal: vec3<f32>) -> vec4<f32> {
+    let box_count = u32(probe_params.face_size_and_count.w + 0.5);
+    if (box_count > 0u) {
+        let p = vec4<f32>(world_pos.x, -world_pos.z, world_pos.y, 1.0);
+        var acc = vec4<f32>(0.0);
+        var left: f32 = 1.0;
+        var last = vec4<f32>(0.0);
+        var holders: u32 = 0u;
+        var selected: u32 = 0u;
+        var box_uv: vec3<f32> = vec3<f32>(0.5);
+        var nearest: f32 = 1e30;
+        let max_iter = min(box_count, 512u);
+        for (var i: u32 = 0u; i < max_iter; i = i + 1u) {
+            let b = probe_boxes[i];
+            let q = vec3<f32>(dot(p, b.axis_row0), dot(p, b.axis_row1), dot(p, b.axis_row2));
+            let outside_uv = q - clamp(q, vec3<f32>(0.0), vec3<f32>(1.0));
+            if (all(outside_uv == vec3<f32>(0.0))) {
+                let s = sample_map_probe_box(b, q, world_normal);
+                let share = left * map_probe_box_fade(b, q);
+                acc = acc + s * share;
+                left = left - share;
+                last = s;
+                holders = holders + 1u;
+                if (left <= 0.0 || holders >= MAP_PROBE_MAX_BLEND) {
+                    break;
+                }
+                continue;
+            }
+            let outside = outside_uv * b.extents.xyz;
+            let dist_sq = dot(outside, outside);
+            if (holders == 0u && dist_sq < nearest) {
+                nearest = dist_sq;
+                selected = i;
+                box_uv = q;
+            }
+        }
+        if (holders > 0u) {
+            return acc + last * left;
+        }
+        return sample_map_probe_box(probe_boxes[selected], box_uv, world_normal);
+    }
+
+    if (probe_params.grid_origin_has_grid.w > 0.5) {
+        let src = vec3<f32>(world_pos.x, -world_pos.z, world_pos.y);
+        let uvw = (src - probe_params.grid_origin_has_grid.xyz) * probe_params.grid_inv_size.xyz
+            + probe_params.grid_half_texel.xyz;
+        let g = textureSampleLevel(probe_grid, prop_sampler, clamp(uvw, vec3<f32>(0.0), vec3<f32>(1.0)), 0.0);
+        return vec4<f32>(g.rgb * g.rgb * 4.0, g.a);
+    }
+
+    return vec4<f32>(0.5, 0.5, 0.5, 1.0);
+}
+
+// Line-for-line port of `map_full.wgsl::eval_map_fog`: returns `(scatter, transmittance)`.
+fn eval_prop_fog(world_pos: vec3<f32>, eye_pos: vec3<f32>) -> vec4<f32> {
+    let ray = world_pos - eye_pos;
+    let world_scale = prop_lighting.grad_fog_height.w;
+    let dist = length(ray) * world_scale;
+    let altitude = world_pos.y * world_scale + prop_lighting.grad_fog_color.w;
+
+    var gradient: f32 = 0.0;
+    if (prop_lighting.grad_fog.z > 0.0) {
+        let t = clamp(prop_lighting.grad_fog.x + prop_lighting.grad_fog.y * dist, 0.0, 1.0);
+        gradient = pow(t, prop_lighting.grad_fog.w)
+            * sky_fog_height_amount(prop_lighting.grad_fog_height.xyz, altitude)
+            * prop_lighting.grad_fog.z;
+    }
+    var scatter = prop_lighting.grad_fog_color.rgb * gradient;
+    var trans = 1.0 - gradient;
+
+    let dist_in = prop_lighting.cube_fog.x + prop_lighting.cube_fog.y * dist;
+    if (prop_lighting.cube_fog.w > 0.0 && dist_in > 0.0 && dist > 0.0 && prop_lighting.wet_extra.y > 0.5) {
+        let h_amt = sky_fog_height_amount(prop_lighting.cube_fog_height.xyz, altitude);
+        if (h_amt > 0.0) {
+            let raw_amt = clamp(pow(max(dist_in, 0.0), prop_lighting.cube_fog.z), 0.0, 1.0) * h_amt;
+            let opac = clamp(raw_amt, 0.0, 1.0) * prop_lighting.cube_fog.w;
+            let lod = prop_lighting.cube_fog_intensity.w * clamp(1.0 - raw_amt * prop_lighting.cube_fog_height.w, 0.0, 1.0);
+            let cube_dir = normalize(vec3<f32>(
+                dot(prop_lighting.fog_cube_r0.xyz, ray),
+                dot(prop_lighting.fog_cube_r1.xyz, ray),
+                dot(prop_lighting.fog_cube_r2.xyz, ray),
+            ));
+            let cube_col = textureSampleLevel(prop_fog_cube, prop_sampler, cube_dir, lod).rgb
+                * prop_lighting.cube_fog_intensity.rgb;
+            scatter = mix(scatter, cube_col, opac);
+            trans = trans * (1.0 - opac);
+        }
+    }
+    return vec4<f32>(scatter, trans);
+}
+
+// Split-sum single and multiple scattering terms of the map BRDF.
+fn prop_env_brdf(n: vec3<f32>, v: vec3<f32>, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
+    var e_single = vec3<f32>(0.0);
+    var e_multi = vec3<f32>(0.0);
+    if (prop_lighting.ibl_flags.z > 0.5) {
+        let lut_uv = vec2<f32>(roughness, sqrt(1.0 - max(0.0, dot(n, v)))) * 0.984375 + vec2<f32>(0.0078125);
+        let lut = textureSampleLevel(prop_brdf_lut, prop_sampler, lut_uv, 0.0).rg;
+        e_single = mix(vec3<f32>(lut.x), vec3<f32>(lut.y), f0);
+        let miss = 1.0 - lut.y;
+        let f_avg = f0 + (vec3<f32>(1.0) - f0) * 0.0476190485;
+        e_multi = ((e_single * f_avg) / (vec3<f32>(1.0) - f_avg * miss)) * miss;
+    }
+    return e_single + e_multi;
+}
+
+fn prop_reflection(world_pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, roughness: f32,
+                   ambient_irr: vec3<f32>, brdf: vec3<f32>) -> vec3<f32> {
+    let env_ibl = prop_env_ibl(world_pos, n, v, roughness);
+    if (env_ibl.weight > 0.00999999977648258209228515625) {
+        let sh = dot(vec4<f32>(n.x, -n.z, n.y, 1.0), env_ibl.norm / vec4<f32>(env_ibl.weight));
+        let lum = dot(ambient_irr, vec3<f32>(0.2125000059604644775390625, 0.7153999805450439453125, 0.07209999859333038330078125));
+        if (sh > 0.0) {
+            let env_scale = min(lum / sh, csgo_env_normalization_cap(roughness));
+            return ((env_ibl.color / vec3<f32>(env_ibl.weight)) * env_scale) * brdf;
+        }
+    }
+    return vec3<f32>(0.0);
+}

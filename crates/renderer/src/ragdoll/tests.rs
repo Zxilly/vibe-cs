@@ -5,7 +5,7 @@ use rapier3d::{
     parry::bounding_volume::{Aabb, BoundingVolume},
     prelude::{Pose, SharedShape},
 };
-use vibe_cs_source_assets::{NativeBoneTransform, NativeKitSkeleton};
+use vibe_cs_source_assets::{NativeBoneTransform, NativeKitSkeleton, NativeRagdollDynamics};
 
 use super::*;
 
@@ -56,6 +56,137 @@ fn launch(positions: [[f32; 3]; RAGDOLL_NODE_COUNT]) -> RagdollLaunch<'static> {
 }
 
 #[test]
+fn native_impulse_preserves_momentum_and_limits_the_whole_body_velocity() {
+    let (_, positions) = synthetic_humanoid_rig();
+    let mut input = RagdollLaunch {
+        native_impact: true,
+        impulse: [24_000.0, -19_000.0, 500.0],
+        ..launch(positions)
+    };
+    let mass = 272.0;
+    for grounded in [false, true] {
+        let (velocity, local) = solver::impact_momentum(&input, mass, grounded);
+        assert!(velocity.x > 0.0 && local.x > 0.0);
+        assert!((velocity * mass + local).distance(Vec3::from_array(input.impulse)) < 0.01);
+    }
+    input.impulse = [f32::MAX, 0.0, 0.0];
+    let (velocity, local) = solver::impact_momentum(&input, mass, true);
+    assert!((velocity + local / mass).distance(Vec3::X * 145.0) < 0.001);
+    input.native_impact = false;
+    assert_eq!(
+        solver::impact_momentum(&input, mass, true),
+        (Vec3::ZERO, Vec3::ZERO)
+    );
+}
+
+#[test]
+fn ragdoll_joint_load_follows_the_hit_and_the_planted_leg() {
+    use node::*;
+    let (rig, _) = synthetic_humanoid_rig();
+    let mut spec = RagdollPhysicsSpec::from_rig(&rig);
+    let total = spec.bodies.iter().map(|body| body.mass).sum::<f32>();
+    let planted = [Some(ANKLE_L), None];
+    // Exercise the same bone graph in both joint orders. A chest hit does
+    // not load the neck, while a hit on the head crosses both torso joints.
+    for _ in 0..2 {
+        let check = |child, struck, expected: f32| {
+            let actual = solver::carried_mass(&spec, child, struck, planted, total);
+            assert!(
+                (actual - expected).abs() < 1e-4,
+                "{child}/{struck}: {actual} vs {expected}"
+            );
+        };
+        check(CHEST, CHEST, total);
+        check(NECK, CHEST, 1.0 + 5.0);
+        check(CHEST, HEAD, total);
+        check(NECK, HEAD, total);
+        check(HEAD, HEAD, total);
+        check(SHOULDER_R, HEAD, 2.6 + 1.6 + 0.6);
+        check(ELBOW_R, HEAD, 1.6 + 0.6);
+        check(HAND_R, HEAD, 0.6);
+        check(SHOULDER_R, HAND_R, total);
+        check(ELBOW_R, HAND_R, total);
+        check(SHOULDER_L, HAND_R, 2.6 + 1.6 + 0.6);
+        check(HIP_L, CHEST, total - (7.5 + 3.5 + 1.1));
+        check(KNEE_L, CHEST, total - (3.5 + 1.1));
+        check(HIP_R, CHEST, 7.5 + 3.5 + 1.1);
+        check(KNEE_R, CHEST, 3.5 + 1.1);
+        spec.joints.reverse();
+    }
+}
+
+#[test]
+fn ragdoll_supported_impact_preserves_linear_and_angular_momentum() {
+    let (rig, positions) = synthetic_humanoid_rig();
+    // Two isolated spheres give an analytic inertia. No joint or collision can
+    // transmit angular momentum between them during the first substep.
+    let dynamics = NativeRagdollDynamics {
+        inertia_scale: 4.0,
+        linear_damping: 0.0,
+        angular_damping: 0.0,
+        friction: 0.8,
+        restitution: 0.25,
+    };
+    let radius = 2.0;
+    let bodies = [(node::PELVIS, 6.0), (node::HEAD, 2.0)];
+    let spec = RagdollPhysicsSpec {
+        bodies: bodies
+            .iter()
+            .map(|&(bone, mass)| RagdollBodySpec {
+                bone,
+                mass,
+                dynamics: Some(dynamics),
+                shapes: vec![RagdollShape::Sphere {
+                    center: Vec3::ZERO,
+                    radius,
+                }],
+            })
+            .collect(),
+        joints: Vec::new(),
+        disabled_collision_pairs: Vec::new(),
+    };
+    let rig = rig.with_physics_spec(spec).unwrap();
+    let point = Vec3::from_array(positions[node::HEAD]) + Vec3::Z * radius;
+    let hit = RagdollLaunch {
+        native_impact: true,
+        impulse: [48.0, 0.0, 0.0],
+        impact_position: Some(point.to_array()),
+        force_bone: Some(node::HEAD),
+        hit_zone: RagdollHitZone::Head,
+        ..launch(positions)
+    };
+    let dt = 0.5 / RAGDOLL_HZ;
+    let trajectory = simulate_ragdoll(&rig, &hit);
+    let mut linear = 0.0;
+    let mut moment = 0.0;
+    for (bone, mass) in bodies {
+        let start = Vec3::from_array(positions[bone]);
+        let pose = trajectory.sample_bone(dt, bone).unwrap();
+        let momentum = mass * (pose.position.x - start.x) / dt;
+        let inertia = 0.4 * mass * radius * radius * dynamics.inertia_scale;
+        let spin = inertia * pose.rotation.to_scaled_axis().y / dt;
+        assert!(spin > 0.0, "no torque applied to body {bone}");
+        linear += momentum;
+        moment += spin + (start.z - point.z) * momentum;
+    }
+    assert!((linear - hit.impulse[0]).abs() < 0.01, "{linear}");
+    assert!(
+        moment.abs() < 1.0,
+        "angular momentum about impact: {moment}"
+    );
+
+    let airborne = RagdollLaunch {
+        ground_z: -50.0,
+        ..hit
+    };
+    let flying = simulate_ragdoll(&rig, &airborne);
+    assert_eq!(
+        flying.sample_bone(dt, node::PELVIS).unwrap().rotation,
+        Quat::IDENTITY
+    );
+}
+
+#[test]
 fn ragdoll_bakes_bit_identical_position_and_rotation_frames() {
     let (rig, positions) = synthetic_humanoid_rig();
     let a_launch = RagdollLaunch {
@@ -89,6 +220,74 @@ fn ragdoll_bakes_bit_identical_position_and_rotation_frames() {
     let next = a.frames[1][node::HEAD];
     assert_eq!(midpoint.position, start.position.lerp(next.position, 0.5));
     assert_eq!(midpoint.rotation, start.rotation.slerp(next.rotation, 0.5));
+}
+
+#[test]
+fn planted_feet_do_not_launch_a_leaning_player_during_pose_handoff() {
+    let (rig, _) = synthetic_humanoid_rig();
+    let spec = RagdollPhysicsSpec::from_rig(&rig);
+    let rig = rig.with_physics_spec(spec).unwrap();
+    // The animated torso leans with the weapon while foot IK keeps the legs planted.
+    // The physics joint frames still describe the upright bind pose.
+    let mut live = rig.bind.clone();
+    let pelvis = live[node::PELVIS].position;
+    let lean = Quat::from_rotation_x(35.0_f32.to_radians());
+    for body in &mut live[..node::HIP_L] {
+        body.position = pelvis + lean * (body.position - pelvis);
+        body.rotation = lean * body.rotation;
+    }
+    let positions = rig.nodes.map(|node| live[node.bone].position.to_array());
+    let trajectory = solver::simulate_with_pose(&rig, &launch(positions), &live, &[]);
+    assert_eq!(trajectory.sample(0.0), positions);
+    for frame in &trajectory.frames {
+        let height = frame[node::PELVIS].position.z;
+        assert!(height <= pelvis.z + 0.5, "unexpected lift to {height}");
+    }
+    assert!(trajectory.sample_node(RAGDOLL_SECONDS, node::PELVIS)[2] < 20.0);
+}
+
+#[test]
+fn ragdoll_joint_friction_resists_both_twist_and_cone_swing() {
+    let (rig, positions) = synthetic_humanoid_rig();
+    // Isolate the torso joint. Both bodies have room to move freely during impact.
+    let mut spec = RagdollPhysicsSpec::from_rig(&rig);
+    spec.bodies.truncate(2);
+    spec.joints.truncate(1);
+    spec.disabled_collision_pairs.clear();
+    let joint = &mut spec.joints[0];
+    joint.parent_frame.rotation = Quat::IDENTITY;
+    joint.child_frame.rotation = Quat::IDENTITY;
+    joint.limits = RagdollJointLimits::Cone {
+        swing: Some([0.0, 1.2]),
+        twist: Some([-1.2, 1.2]),
+    };
+    let free = rig.clone().with_physics_spec(spec.clone()).unwrap();
+    spec.joints[0].friction = 0.4;
+    let resisted = rig.with_physics_spec(spec).unwrap();
+    for direction in [Vec3::Y, Vec3::X] {
+        let hit = RagdollLaunch {
+            native_impact: true,
+            impulse: (direction * 400.0).to_array(),
+            impact_position: Some([0., 0., 62.]),
+            ..launch(positions)
+        };
+        let bend = |rig, hit| {
+            let trajectory = simulate_ragdoll(rig, hit);
+            let rotation = |node| trajectory.sample_bone(0.05, node).unwrap().rotation;
+            rotation(node::PELVIS).angle_between(rotation(node::CHEST))
+        };
+        let moving = bend(&free, &hit);
+        let damped = bend(&resisted, &hit);
+        assert!(
+            moving > 0.01 && damped < moving * 0.5,
+            "{direction}: {moving} vs {damped}"
+        );
+        let airborne = RagdollLaunch {
+            ground_z: -50.,
+            ..hit
+        };
+        assert_eq!(bend(&resisted, &airborne), bend(&free, &airborne));
+    }
 }
 
 struct Room;
@@ -162,6 +361,61 @@ fn ragdoll_trimesh_blocks_wall_crossing_and_supports_the_settled_body() {
         .map(|(&pose, shape)| shape_bounds(shape, pose.rapier_pose()).mins.z)
         .fold(f32::INFINITY, f32::min);
     assert!(lowest.abs() < 0.75, "no body in floor contact: {lowest}");
+}
+
+#[test]
+fn ragdoll_trimesh_catches_a_fall_from_a_ledge_without_initial_downward_velocity() {
+    const FLOOR: f32 = -320.0;
+    struct Ledge;
+    impl RagdollSurfaceQuery for Ledge {
+        fn sample_ground(&self, x: f32, _: f32, _: f32, _: Option<f64>) -> Option<f32> {
+            Some(if x <= 8.0 { 0.0 } else { FLOOR })
+        }
+
+        fn local_triangles(&self, min: [f32; 3], max: [f32; 3]) -> Vec<[[f32; 3]; 3]> {
+            [(8.0, 0.0), (700.0, FLOOR)]
+                .into_iter()
+                .filter(|&(x, z)| min[0] <= x && (min[2]..=max[2]).contains(&z))
+                .flat_map(|(x, z)| {
+                    let a = [-500.0, -500.0, z];
+                    let b = [x, -500.0, z];
+                    let c = [x, 500.0, z];
+                    let d = [-500.0, 500.0, z];
+                    [[a, b, c], [a, c, d]]
+                })
+                .collect()
+        }
+    }
+
+    let (rig, positions) = synthetic_humanoid_rig();
+    let launch = RagdollLaunch {
+        velocity: [170.0, 0.0, 0.0],
+        surface: Some(&Ledge),
+        ..launch(positions)
+    };
+    let trajectory = simulate_ragdoll(&rig, &launch);
+    let [x, _, z] = trajectory.sample_node(RAGDOLL_SECONDS, node::PELVIS);
+    assert!(x > 8.0, "pelvis did not clear the ledge: x={x}");
+    assert!((FLOOR..FLOOR + 40.0).contains(&z), "pelvis at z={z}");
+}
+
+#[test]
+fn ragdoll_continues_an_active_fall_past_the_normal_bake_duration() {
+    let (rig, positions) = synthetic_humanoid_rig();
+    let launch = RagdollLaunch {
+        ground_z: -1500.0,
+        ..launch(positions)
+    };
+    let trajectory = simulate_ragdoll(&rig, &launch);
+    let at = |time| trajectory.sample_node(time, node::PELVIS)[2];
+    assert!(at(RAGDOLL_SECONDS) > launch.ground_z + 100.0);
+    assert!(trajectory.settled_at > RAGDOLL_SECONDS);
+    let end = at(trajectory.settled_at);
+    assert!(
+        (launch.ground_z..launch.ground_z + 40.0).contains(&end),
+        "pelvis at z={end}"
+    );
+    assert_eq!(at(20.0), end);
 }
 
 fn shape_bounds(shape: &SharedShape, pose: Pose) -> Aabb {
@@ -322,6 +576,7 @@ fn ragdoll_authored_hull_starts_at_the_live_transform_and_carries_child_bones() 
                 RagdollBodySpec {
                     bone: node::PELVIS,
                     mass: 6.0,
+                    dynamics: None,
                     shapes: vec![RagdollShape::Sphere {
                         center: Vec3::ZERO,
                         radius: 3.0,
@@ -330,6 +585,7 @@ fn ragdoll_authored_hull_starts_at_the_live_transform_and_carries_child_bones() 
                 RagdollBodySpec {
                     bone: body,
                     mass: 2.0,
+                    dynamics: None,
                     shapes: vec![RagdollShape::ConvexHull {
                         vertices: vec![
                             Vec3::NEG_Z,
@@ -350,6 +606,7 @@ fn ragdoll_authored_hull_starts_at_the_live_transform_and_carries_child_bones() 
                     ..anchor
                 },
                 child_frame: anchor,
+                friction: 0.0,
                 limits: RagdollJointLimits::Cone {
                     swing: Some([0.0, 0.6]),
                     twist: None,

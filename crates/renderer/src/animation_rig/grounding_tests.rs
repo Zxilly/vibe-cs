@@ -42,11 +42,7 @@ fn installed_agent_floor_clearance() {
         }
         let parents: Vec<_> = model.bones.iter().map(|b| b.parent).collect();
         let binds: Vec<_> = model.bones.iter().map(|b| b.bind).collect();
-        let map: Vec<_> = model
-            .bones
-            .iter()
-            .map(|b| rig.bone_index.get(&b.name.to_ascii_lowercase()).copied())
-            .collect();
+        let names: Vec<_> = model.bones.iter().map(|b| b.name.clone()).collect();
         let inv: Vec<_> = model
             .inverse_binds
             .iter()
@@ -56,8 +52,15 @@ fn installed_agent_floor_clearance() {
         let measure = |pose: &EvaluatedPlayerPose| {
             lowest(
                 &model,
-                &rig.build_agent_skin_palette(pose, &parents, &binds, &map, &inv)
-                    .1,
+                &rig.build_agent_skin_palette(
+                    pose,
+                    &parents,
+                    &binds,
+                    &names,
+                    &model.twist_constraints,
+                    &inv,
+                )
+                .1,
             )
         };
         for (index, duck, speed) in [
@@ -103,7 +106,7 @@ fn installed_agent_floor_clearance() {
                 );
                 let before = measure(&pose);
                 assert_eq!(pose.player_world.w_axis.y, 0.);
-                plant_feet_on_ground(&rig, &mut pose, 0., |_| Some(0.));
+                plant_feet_on_ground(&rig, &mut pose, 0., 0., |_| Some(0.));
                 let after = measure(&pose);
                 assert_eq!(before, after);
                 assert!(after.is_finite());

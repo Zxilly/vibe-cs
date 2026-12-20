@@ -47,27 +47,6 @@ fn create_tex_2d(
     (tex, view)
 }
 
-fn clear_color_view(
-    encoder: &mut wgpu::CommandEncoder,
-    label: &str,
-    view: &wgpu::TextureView,
-    color: wgpu::Color,
-) {
-    let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some(label),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view,
-            depth_slice: None,
-            resolve_target: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(color),
-                store: wgpu::StoreOp::Store,
-            },
-        })],
-        ..Default::default()
-    });
-}
-
 struct PlayerVisResources {
     pass: PlayerVisibilityPass,
     msaa_mask: Option<wgpu::TextureView>,
@@ -95,7 +74,6 @@ pub(super) struct PostFramePasses {
     player_vis: OnceLock<PlayerVisResources>,
 
     // #36/#40/#41 Lazy GpuContext-owned post passes
-    smoke_log_quarter: Option<wgpu::TextureView>,
     overlay_smoke: Option<OverlaySmokePass>,
     overlay_smoke_active: bool,
     screen_particles: Option<ScreenParticlesCombinePass>,
@@ -127,7 +105,6 @@ impl PostFramePasses {
             output_format,
             sample_count,
             player_vis: OnceLock::new(),
-            smoke_log_quarter: None,
             overlay_smoke: None,
             overlay_smoke_active: false,
             screen_particles: None,
@@ -248,13 +225,12 @@ impl PostFramePasses {
         gpu: &GpuContext,
         encoder: &mut wgpu::CommandEncoder,
         resolve_hdr_view: &wgpu::TextureView,
-        smoke_color: Option<&wgpu::TextureView>,
-        in_smoke: bool,
-        dt_sec: f32,
+        smoke: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
+        view_dt: Option<f32>,
         he_explosion: bool,
         width_ratio: f32,
     ) {
-        let Some(color_view) = smoke_color else {
+        let Some((moments, color)) = smoke else {
             if self.overlay_smoke_active {
                 if let Some(pass) = &mut self.overlay_smoke {
                     pass.reset_history();
@@ -263,46 +239,21 @@ impl PostFramePasses {
             }
             return;
         };
-        if !in_smoke && !self.overlay_smoke_active {
-            return;
-        }
         self.overlay_smoke_active = true;
-        let quarter = [
-            self.render_size[0].div_ceil(4),
-            self.render_size[1].div_ceil(4),
-        ];
-        let smoke_log_quarter = self.smoke_log_quarter.get_or_insert_with(|| {
-            create_tex_2d(
-                &gpu.device,
-                "smoke-log-depth-quarter",
-                quarter,
-                1,
-                HDR_FORMAT,
-                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            )
-            .1
-        });
-        let depth_fill = wgpu::Color {
-            r: 2.0,
-            g: if in_smoke { -1.0 } else { 0.0 },
-            b: 0.0,
-            a: 0.0,
-        };
-        clear_color_view(
-            encoder,
-            "overlay-smoke-depth-clear",
-            smoke_log_quarter,
-            depth_fill,
-        );
         let pass = self
             .overlay_smoke
             .get_or_insert_with(|| OverlaySmokePass::new(gpu));
+        if view_dt.is_none() {
+            pass.reset_history();
+        }
+        // A seek has no prior samples. Seed the history with the current
+        // radiance in one draw (the shader's color blend is 2 * dt).
         pass.update(
             gpu,
             encoder,
-            smoke_log_quarter,
-            color_view,
-            dt_sec,
+            moments,
+            color,
+            view_dt.unwrap_or(0.5),
             he_explosion,
         );
         pass.draw_world(gpu, encoder, resolve_hdr_view, width_ratio);
@@ -412,6 +363,8 @@ impl PostFramePasses {
                 onset,
                 state.flash_view_id.clone(),
             );
+        } else if state.flash_onset_tick.is_none() {
+            afterimage.forget();
         }
         let (flash_alpha, screenshot_alpha) = pov_flash_alphas(state);
         if flash_alpha <= 0.0 && screenshot_alpha <= 0.0 {
@@ -534,28 +487,26 @@ impl FlashAfterimage {
     }
 }
 
-/// Onset to draw before a frame inside a flash. Sequential playback captures the onset itself
-/// (the replay requests it on the last frame before and on the frame at the onset tick), so only
-/// frames past the onset whose viewport never drew it need the replay sampled there.
+/// Only a live, uncaptured flash can require an earlier scene.
 pub(super) fn flash_prime_onset(
     onset: Option<f64>,
     remaining: f32,
     tick: f64,
     held: bool,
 ) -> Option<f64> {
-    onset.filter(|&at| remaining > 0.0 && tick.floor() > at && !held)
+    onset.filter(|&at| remaining > 0.0 && tick > at && !held)
 }
 
-/// Resolves the exact replay tick to sample when priming a flash afterimage on seek.
-/// When rendering on a fixed-rate `ReplayShot` grid (e.g., 60 fps), sequential playback captures
-/// the first grid frame whose `tick.floor() == onset`. Matching that grid tick aligns the primed
-/// afterimage pose with sequential playback and native CS2 capture.
+/// A flash freezes the first displayed scene at or after its packet, before
+/// applying white. Walk back from this presentation to preserve fractional
+/// capture phases even when no frame falls in the onset tick.
 pub(super) fn flash_prime_capture_tick(
     onset: f64,
     target_tick: f64,
+    previous_tick: Option<f64>,
     tick_rate: f64,
     shot: Option<crate::ReplayShot>,
-) -> f64 {
+) -> Option<f64> {
     if let Some(shot) = shot
         && shot.fps > 0
         && tick_rate.is_finite()
@@ -563,13 +514,15 @@ pub(super) fn flash_prime_capture_tick(
         && onset >= shot.start_tick as f64
     {
         let step = tick_rate / f64::from(shot.fps);
-        let n = ((onset - shot.start_tick as f64) / step).ceil().max(0.0);
-        let grid_tick = shot.start_tick as f64 + n * step;
-        if grid_tick.floor() == onset && grid_tick < target_tick {
-            return grid_tick;
-        }
+        // Fractional frame offsets can round an exact boundary down by one ULP.
+        let frames = ((target_tick.next_up() - onset) / step).floor();
+        return (frames > 0.0).then(|| (target_tick - frames * step).max(onset));
     }
-    onset
+    // Interactive playback has no fixed frame grid. Use the current scene
+    // when it crossed the packet directly, or the exact onset on a seek.
+    let crossed = previous_tick
+        .is_some_and(|previous| previous < onset && target_tick - previous <= tick_rate * 0.25);
+    (!crossed && target_tick.floor() > onset).then_some(onset)
 }
 
 #[cfg(test)]
@@ -593,22 +546,65 @@ mod tests {
             fps: 60,
             pov: None,
         });
-        let capture = flash_prime_capture_tick(ONSET, 176_262.4, 64.0, shot);
+        let capture = flash_prime_capture_tick(ONSET, 176_262.4, None, 64.0, shot).unwrap();
         let expected = 176_240.0 + 11.0 * (64.0 / 60.0);
         assert!((capture - expected).abs() < 1e-6, "{capture} vs {expected}");
         assert_eq!(
-            flash_prime_capture_tick(ONSET, 176_262.4, 64.0, None),
-            ONSET
+            flash_prime_capture_tick(ONSET, 176_262.4, None, 64.0, None),
+            Some(ONSET)
+        );
+        assert_eq!(
+            flash_prime_capture_tick(ONSET, ONSET + 1.5, Some(ONSET - 0.5), 64., None),
+            None
+        );
+    }
+
+    #[test]
+    fn low_fps_afterimage_uses_the_same_post_onset_frame_when_seeking() {
+        let shot = Some(crate::ReplayShot {
+            start_tick: 121_435,
+            fps: 30,
+            pov: None,
+        });
+        let first = 121_751.660_394_666_67;
+        let prime = |target| flash_prime_capture_tick(121_750., target, None, 64., shot);
+        assert_eq!(prime(first), None);
+        for target in [
+            first + 64. / 30.,
+            121_758.060_394_666_67,
+            121_764.460_394_666_68,
+        ] {
+            assert!((prime(target).unwrap() - first).abs() < 1e-6);
+        }
+        assert_eq!(prime(121_750. + 64. / 30.), Some(121_750.));
+    }
+
+    #[test]
+    fn repeated_presentations_in_the_onset_tick_keep_the_first_scene() {
+        let shot = Some(crate::ReplayShot {
+            start_tick: 58_383,
+            fps: 120,
+            pov: None,
+        });
+        let onset = 58_443.;
+        let first = onset + 0.421_875;
+        let second = first + 64. / 120.;
+        let prime = |tick| {
+            let at = flash_prime_onset(Some(onset), 0.864, tick, false)?;
+            flash_prime_capture_tick(at, tick, None, 64., shot)
+        };
+        assert_eq!(prime(first), None);
+        assert_eq!(prime(second), Some(first));
+        assert_eq!(
+            flash_prime_capture_tick(onset, second, None, 64., None),
+            None
         );
     }
 
     #[test]
     fn held_onset_frame_and_unflashed_frames_need_no_prime() {
         assert_eq!(flash_prime_onset(Some(ONSET), 0.70, 176_262.4, true), None);
-        assert_eq!(
-            flash_prime_onset(Some(ONSET), 0.86, 176_251.73, false),
-            None
-        );
+        assert_eq!(flash_prime_onset(Some(ONSET), 0.86, ONSET, false), None);
         assert_eq!(flash_prime_onset(Some(ONSET), 0.0, 176_262.4, false), None);
         assert_eq!(flash_prime_onset(None, 0.0, 176_250.67, false), None);
     }

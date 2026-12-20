@@ -1,7 +1,25 @@
-use super::gpu_types::{FireSpriteVertex, create_fallback_views};
+use vibe_cs_source_assets::NativeTexture;
+
+use super::gpu_types::{FireSpriteVertex, fallback_depth, neutral_fire_noise};
 use crate::{
+    decals_gpu::upload_native_texture_2d,
+    fx_gpu::GpuSpriteSheet,
     gpu::GpuContext,
     pipelines::{DEPTH_FORMAT, HDR_FORMAT},
+};
+
+// Apply the environment's fractional RGB loss to existing scene radiance.
+pub(super) const FIELD_BLEND: wgpu::BlendState = wgpu::BlendState {
+    color: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::Zero,
+        dst_factor: wgpu::BlendFactor::OneMinusSrc,
+        operation: wgpu::BlendOperation::Add,
+    },
+    alpha: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::Zero,
+        dst_factor: wgpu::BlendFactor::One,
+        operation: wgpu::BlendOperation::Add,
+    },
 };
 
 pub(super) struct FirePipelines {
@@ -9,6 +27,7 @@ pub(super) struct FirePipelines {
     pub(super) field_pipeline: wgpu::RenderPipeline,
     pub(super) sprite_core_additive: wgpu::RenderPipeline,
     pub(super) sprite_outline_alpha: wgpu::RenderPipeline,
+    pub(super) sprite_upscale: wgpu::RenderPipeline,
     pub(super) sprite_bloom_additive: wgpu::RenderPipeline,
     pub(super) sprite_bloom_outline_alpha: wgpu::RenderPipeline,
     pub(super) sprite_bloom_isolated_additive: wgpu::RenderPipeline,
@@ -19,12 +38,15 @@ pub(super) struct FirePipelines {
     pub(super) linear_clamp: wgpu::Sampler,
     pub(super) linear_repeat: wgpu::Sampler,
     pub(super) fallback_depth_view: wgpu::TextureView,
-    pub(super) fallback_noise_3d_view: wgpu::TextureView,
-    pub(super) fallback_smoke_atlas_3d_view: wgpu::TextureView,
+    pub(super) fire_noise_view: wgpu::TextureView,
 }
 
 impl FirePipelines {
-    pub(super) fn new(gpu: &GpuContext, sample_count: u32) -> Self {
+    pub(super) fn new(
+        gpu: &GpuContext,
+        sample_count: u32,
+        fire_noise: Option<&NativeTexture>,
+    ) -> Self {
         let device = &gpu.device;
         let queue = &gpu.queue;
         let cache = gpu.pipeline_cache.as_ref();
@@ -32,7 +54,13 @@ impl FirePipelines {
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("fire-wgsl"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/fire.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("../shaders/fire_environment.wgsl"),
+                    include_str!("../shaders/fire.wgsl")
+                )
+                .into(),
+            ),
         });
 
         let frame_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -63,7 +91,7 @@ impl FirePipelines {
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D3,
+                        view_dimension: wgpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
                     count: None,
@@ -83,19 +111,9 @@ impl FirePipelines {
                 wgpu::BindGroupLayoutEntry {
                     binding: 5,
                     visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 6,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D3,
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
                     count: None,
@@ -106,7 +124,7 @@ impl FirePipelines {
         let field_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("fire-field-bgl"),
             entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
+                binding: 2,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
@@ -117,19 +135,7 @@ impl FirePipelines {
             }],
         });
 
-        let sheet_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("fire-sheet-bgl"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 1,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            }],
-        });
+        let sheet_bgl = GpuSpriteSheet::layout(device);
 
         let field_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("fire-field-pl"),
@@ -142,46 +148,61 @@ impl FirePipelines {
             immediate_size: 0,
         });
 
-        // Pass 1: Projected Ground Inferno Field (`inferno_pc_50_ps`).
-        let field_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("fire-inferno-field"),
-            layout: Some(&field_pl),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_field"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::Always),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: wgpu::MultisampleState {
-                count: resolved_samples,
-                mask: !0,
-                alpha_to_coverage_enabled: false,
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_field"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: HDR_FORMAT,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache,
-        });
+        let fullscreen = |label, layout, fragment, blend, depth: bool| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_field"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: depth.then_some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::Always),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: if depth { resolved_samples } else { 1 },
+                    mask: !0,
+                    alpha_to_coverage_enabled: false,
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(fragment),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: HDR_FORMAT,
+                        blend: Some(blend),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache,
+            })
+        };
+        let field_pipeline = fullscreen(
+            "fire-inferno-field",
+            &field_pl,
+            "fs_field",
+            FIELD_BLEND,
+            true,
+        );
+        let sprite_upscale = fullscreen(
+            "fire-sprite-upscale",
+            &sprite_pl,
+            "fs_fire_upscale",
+            wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+            false,
+        );
 
         let make_sprite_pipeline = |label: &str,
                                     entry_point: &str,
@@ -261,15 +282,15 @@ impl FirePipelines {
             "fire-core-additive",
             "fs_fire",
             core_additive_blend,
-            true,
-            resolved_samples,
+            false,
+            1,
         );
         let sprite_outline_alpha = make_sprite_pipeline(
             "fire-outline-alpha",
             "fs_fire",
             outline_premul_alpha_blend,
-            true,
-            resolved_samples,
+            false,
+            1,
         );
         let sprite_bloom_additive = make_sprite_pipeline(
             "fire-bloom-additive",
@@ -320,14 +341,19 @@ impl FirePipelines {
             ..Default::default()
         });
 
-        let (fallback_depth_view, fallback_noise_3d_view, fallback_smoke_atlas_3d_view) =
-            create_fallback_views(device, queue);
+        let fallback_depth_view = fallback_depth(device);
+        let fire_noise_view = fire_noise
+            .and_then(|tex| {
+                upload_native_texture_2d(device, queue, tex, false, gpu.has_bc_compression)
+            })
+            .unwrap_or_else(|| neutral_fire_noise(device, queue));
 
         Self {
             samples: resolved_samples,
             field_pipeline,
             sprite_core_additive,
             sprite_outline_alpha,
+            sprite_upscale,
             sprite_bloom_additive,
             sprite_bloom_outline_alpha,
             sprite_bloom_isolated_additive,
@@ -338,8 +364,7 @@ impl FirePipelines {
             linear_clamp,
             linear_repeat,
             fallback_depth_view,
-            fallback_noise_3d_view,
-            fallback_smoke_atlas_3d_view,
+            fire_noise_view,
         }
     }
 
@@ -347,10 +372,8 @@ impl FirePipelines {
         &self,
         device: &wgpu::Device,
         frame_buf: &wgpu::Buffer,
-        bloom_smoke_buf: &wgpu::Buffer,
         scene_depth_view: Option<&wgpu::TextureView>,
-        noise_3d_view: Option<&wgpu::TextureView>,
-        smoke_atlas_3d_view: Option<&wgpu::TextureView>,
+        smoke_moments: Option<&wgpu::TextureView>,
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("fire-frame-bg"),
@@ -368,9 +391,7 @@ impl FirePipelines {
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: wgpu::BindingResource::TextureView(
-                        noise_3d_view.unwrap_or(&self.fallback_noise_3d_view),
-                    ),
+                    resource: wgpu::BindingResource::TextureView(&self.fire_noise_view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
@@ -382,31 +403,13 @@ impl FirePipelines {
                 },
                 wgpu::BindGroupEntry {
                     binding: 5,
-                    resource: bloom_smoke_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
+                    // No smoke ray exists on dry frames. The shader skips
+                    // the texture fetch in that case.
                     resource: wgpu::BindingResource::TextureView(
-                        smoke_atlas_3d_view.unwrap_or(&self.fallback_smoke_atlas_3d_view),
+                        smoke_moments.unwrap_or(&self.fire_noise_view),
                     ),
                 },
             ],
-        })
-    }
-
-    pub(super) fn create_sheet_bg(
-        &self,
-        device: &wgpu::Device,
-        view: &wgpu::TextureView,
-        label: &str,
-    ) -> wgpu::BindGroup {
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some(label),
-            layout: &self.sheet_bgl,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::TextureView(view),
-            }],
         })
     }
 }

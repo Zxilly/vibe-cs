@@ -134,7 +134,11 @@ impl NativeSceneEngine {
                 })
         });
         let has_decals = session.decals.counts().0 > 0;
-        if !has_decals && !has_world_trans && !has_prop_trans {
+        let tracer_smoke = session
+            .smoke_system
+            .active_moments()
+            .filter(|_| session.combat_fx.has_tracers());
+        if !has_decals && !has_world_trans && !has_prop_trans && tracer_smoke.is_none() {
             return;
         }
         let map_variant_1x = self.pipelines.map_full.variant(1);
@@ -206,6 +210,11 @@ impl NativeSceneEngine {
         );
         pass.set_scissor_rect(aperture.vp_x, aperture.vp_y, aperture.vp_w, aperture.vp_h);
 
+        if let Some(moments) = tracer_smoke {
+            session
+                .combat_fx
+                .render_smoke_tracers(&self.gpu.device, &mut pass, moments);
+        }
         // #32 Translucent-surface decals (glass bullet holes) before #33 forward translucency.
         if has_decals {
             session.decals.render_translucent(&mut pass);
@@ -245,7 +254,7 @@ impl NativeSceneEngine {
     /// 1P viewmodel, routing 1P viewmodel muzzle/HE sprites into the isolated effects-bloom target.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn encode_isolated_effects_bloom(
-        &self,
+        &mut self,
         encoder: &mut wgpu::CommandEncoder,
         viewport_id: &str,
         aperture: ApertureRect,
@@ -255,7 +264,7 @@ impl NativeSceneEngine {
         quality: RenderQuality,
         is_pov: bool,
     ) {
-        let session = self.sessions.get(viewport_id).expect("session exists");
+        let session = self.sessions.get_mut(viewport_id).expect("session exists");
         let targets = session
             .targets
             .as_ref()
@@ -324,11 +333,12 @@ impl NativeSceneEngine {
                 ],
             );
         }
-        if has_world_bloom {
-            session.combat_fx.render_world_bloom(&mut pass);
-        }
-        if has_pov_bloom {
-            session.combat_fx.render_pov_overlay(&mut pass);
+        if has_world_bloom || has_pov_bloom {
+            session.combat_fx.render_muzzle_bloom(
+                &self.gpu.device,
+                &mut pass,
+                (has_pov_bloom && session.viewmodel.visible).then_some(&targets.vm_depth_view),
+            );
         }
     }
 
@@ -338,30 +348,22 @@ impl NativeSceneEngine {
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         viewport_id: &str,
-        eye: glam::Vec3,
         aperture: ApertureRect,
         render_w: u32,
-        dt_sec: f32,
-        pov_overlay_state: &PovOverlayState,
+        view_dt: Option<f32>,
     ) {
         let session = self.sessions.get_mut(viewport_id).expect("session exists");
-        let in_smoke = session.smoke_system.density_at_world(eye) > 0.0
-            || pov_overlay_state.screen.smoke_density > 0.0;
-        let he_explosion = session
-            .smoke_system
-            .blast_holes()
-            .iter()
-            .any(|h| h.age_sec <= dt_sec + 1e-4);
-        let smoke_color = session.smoke_system.active_color_view();
+        let smoke = &session.smoke_system;
+        let he_explosion = view_dt
+            .is_some_and(|dt| dt > 0.0 && smoke.blast_holes().iter().any(|h| h.age_sec < dt));
         let targets = session.targets.as_mut().expect("targets initialized");
         let width_ratio = aperture.vp_w as f32 / render_w.max(1) as f32;
         targets.post_passes.encode_overlay_smoke_world(
             &self.gpu,
             encoder,
             &targets.resolve_hdr_view,
-            smoke_color,
-            in_smoke,
-            dt_sec,
+            smoke.active_moments().zip(smoke.active_color_view()),
+            view_dt,
             he_explosion,
             width_ratio,
         );

@@ -14,7 +14,7 @@ struct PovOverlayUniforms {
     extra_params: vec4<f32>,
     // rgb: rifle sight dot color in display sRGB [0, 1], a: unused
     dot_color: vec4<f32>,
-    // x: low_hp, z: underwater, w: inside-smoke intensity (0..1)
+    // x: low_hp, z: underwater
     screen_fx: vec4<f32>,
     // y: time_sec
     screen_fx_extra: vec4<f32>,
@@ -160,7 +160,7 @@ fn fs_flash_overlay(in: VertexOutput) -> @location(0) vec4<f32> {
     return vec4<f32>(linear_to_srgb(linear), 1.0);
 }
 
-// First-person screen states: underwater, inside smoke, low HP.
+// First-person screen states: underwater, low HP.
 @fragment
 fn fs_screen_fx(in: VertexOutput) -> @location(0) vec4<f32> {
     let fx = overlay.screen_fx;
@@ -178,11 +178,6 @@ fn fs_screen_fx(in: VertexOutput) -> @location(0) vec4<f32> {
     if fx.z > 0.0 {
         let graded = vec3<f32>(dot(c, luma_w)) * vec3<f32>(0.35, 0.85, 0.8) * 0.85 + c * vec3<f32>(0.05, 0.2, 0.22);
         c = mix(c, graded, fx.z);
-    }
-    if fx.w > 0.0 {
-        let gray = vec3<f32>(dot(c, luma_w));
-        let crushed = clamp((gray - 0.18) * 0.35 + 0.18, vec3<f32>(0.0), vec3<f32>(1.0)) * vec3<f32>(0.9, 0.9, 0.92);
-        c = mix(c, crushed, fx.w);
     }
     let centered = in.uv * 2.0 - 1.0;
     let edge = smoothstep(0.45, 1.35, length(centered));

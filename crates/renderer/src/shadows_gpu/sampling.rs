@@ -7,7 +7,6 @@ pub(super) struct ShadowSampleTextures {
     pub(super) sun: wgpu::TextureView,
     pub(super) local: wgpu::TextureView,
     pub(super) comparison: wgpu::Sampler,
-    pub(super) smoke: wgpu::TextureView,
     pub(super) linear_clamp: wgpu::Sampler,
     pub(super) static_sun: wgpu::TextureView,
 }
@@ -59,10 +58,6 @@ impl ShadowSampleTextures {
                 wgpu::BindGroupEntry {
                     binding: 3,
                     resource: wgpu::BindingResource::Sampler(&self.comparison),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureView(&self.smoke),
                 },
                 wgpu::BindGroupEntry {
                     binding: 5,

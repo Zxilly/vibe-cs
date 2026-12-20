@@ -7,12 +7,14 @@ mod render_passes;
 
 mod viewmodel_action_tests {
     use super::super::viewmodel_state::{
-        ViewmodelActionInput, ViewmodelActionState, viewmodel_time,
+        ViewmodelActionInput, ViewmodelActionState, inspect_take, viewmodel_time,
     };
 
     fn dur(branch: &str) -> Option<f32> {
         match branch {
             "draw" => Some(1.0),
+            "draw2" => Some(0.875),
+            "lookat01" => Some(4.1),
             "shoot" | "shoot_left" | "shoot_right" | "shoot_leftlast" | "shoot_rightlast" => {
                 Some(0.3)
             }
@@ -36,6 +38,119 @@ mod viewmodel_action_tests {
             now_sec: now,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn packet_intro_progress_selects_the_authored_butterfly_inspection() {
+        let intro = |branch: &str| match branch {
+            "lookat01" => Some(31.0 / 30.0),
+            "lookat02" => Some(43.0 / 30.0),
+            "lookat03" => Some(53.0 / 30.0),
+            _ => None,
+        };
+        for (step, take) in [(991, "lookat01"), (714, "lookat02"), (580, "lookat03")] {
+            assert_eq!(inspect_take(step, 64.0, intro), Some(take));
+        }
+        assert_eq!(inspect_take(1024, 64.0, intro), None);
+        assert_eq!(inspect_take(991, 64.0, |_| None), None);
+    }
+
+    #[test]
+    fn inspection_keeps_the_source_draw_on_its_own_frame_clock() {
+        let input = ViewmodelActionInput {
+            weapon_switch_tick: Some(121_719.0),
+            inspect: Some((121_737.0, "lookat01")),
+            shot: Some(crate::ReplayShot {
+                start_tick: 121_435,
+                fps: 30,
+                pov: None,
+            }),
+            ..at(507, 121_435.0 / 64.0 + 145.0 / 30.0)
+        };
+        let (branch, draw) = ViewmodelActionState::inspection_draw(&input, dur).unwrap();
+        assert_eq!(branch, "draw");
+        let (_, inspect) = ViewmodelActionState::default().advance(&input, dur);
+        assert_eq!(draw, 8.0 / 30.0);
+        assert!((inspect - 4.0 / 30.0).abs() < 1e-5);
+        for frame in 142..=245 {
+            let later = ViewmodelActionInput {
+                tick: 121_435.0 + f64::from(frame) * 64.0 / 30.0,
+                ..input
+            };
+            assert_eq!(
+                ViewmodelActionState::inspection_draw(&later, dur),
+                Some((branch, draw))
+            );
+        }
+        assert_eq!(
+            ViewmodelActionState::inspection_draw(&input, |_| Some(0.25)),
+            None
+        );
+    }
+
+    #[test]
+    fn deployment_take_survives_a_seek_and_an_interrupted_draw() {
+        let mut state = ViewmodelActionState::default();
+        let draw = |age: f64| ViewmodelActionInput {
+            weapon_switch_tick: Some(121_788.0),
+            weapon_draw_alt: true,
+            ..at(515, (121_788.0 + age) / 64.0)
+        };
+        for age in [0.0, 8.0, 52.0, 10.0] {
+            let frame = state.advance(&draw(age), dur);
+            assert_eq!(frame, ("draw2", age as f32 / 64.0));
+            assert_eq!(
+                ViewmodelActionState::default().advance(&draw(age), dur),
+                frame
+            );
+        }
+        assert_eq!(state.advance(&draw(56.0), dur), ("idle", 0.0));
+        let inspecting = ViewmodelActionInput {
+            inspect: Some((121_800.0, "lookat01")),
+            ..draw(16.0)
+        };
+        assert_eq!(
+            ViewmodelActionState::inspection_draw(&inspecting, dur),
+            Some(("draw2", 12.0 / 64.0))
+        );
+        let one_take = |branch: &str| dur(branch).filter(|_| branch != "draw2");
+        assert_eq!(
+            ViewmodelActionState::inspection_draw(&inspecting, one_take),
+            Some(("draw", 12.0 / 64.0))
+        );
+        assert_eq!(state.advance(&draw(8.0), one_take), ("draw", 0.125));
+    }
+
+    #[test]
+    fn inspection_resumes_after_a_cut_and_yields_to_attacks_and_switches() {
+        let mut live = ViewmodelActionState::default();
+        let inspect = |tick: f64| ViewmodelActionInput {
+            weapon_switch_tick: Some(121_427.0),
+            inspect: Some((121_476.0, "lookat01")),
+            shot: Some(crate::ReplayShot {
+                start_tick: 121_567,
+                fps: 30,
+                pov: None,
+            }),
+            ..at(515, tick / 64.0)
+        };
+        for tick in [121_567.0, 121_600.0, 121_580.0] {
+            let input = inspect(tick);
+            let frame = live.advance(&input, dur);
+            assert_eq!(frame, ViewmodelActionState::default().advance(&input, dur));
+            assert_eq!(frame, ("lookat01", ((tick - 121_476. + 1.) / 64.) as f32));
+        }
+        let attack = ViewmodelActionInput {
+            last_fire_tick: Some(121_590.0),
+            ..inspect(121_590.0)
+        };
+        assert_eq!(live.advance(&attack, dur).0, "light_miss");
+        let switched = ViewmodelActionInput {
+            weapon_switch_tick: Some(121_624.0),
+            item: Some(1),
+            ..inspect(121_624.0)
+        };
+        assert_eq!(live.advance(&switched, dur).0, "draw");
     }
 
     #[test]
@@ -280,6 +395,76 @@ mod viewmodel_action_tests {
         assert_eq!(sg.advance(&rel(2.5, 2), dur).0, "reload_loop");
         assert_eq!(sg.advance(&rel(2.7, 3), dur), ("reload_loop", 0.0));
         assert_eq!(sg.advance(&at(35, 2.9), dur), ("reload_end", 0.0));
+    }
+
+    #[test]
+    fn grenade_pin_packets_advance_on_the_first_captured_frame_and_survive_seeks() {
+        let mut state = ViewmodelActionState::default();
+        let clips = |name: &str| {
+            if name == "pullpin" {
+                Some(29. / 30.)
+            } else {
+                dur(name)
+            }
+        };
+        // Incendiary then a quick flash. The release packet is six ticks
+        // before grenade_thrown in both cases.
+        for (frame, pin, edge, expected, frames) in [
+            (43, true, 121_526, "pullpin", 1),
+            (50, true, 121_526, "pullpin", 8),
+            (59, true, 121_526, "pullpin", 17),
+            (60, false, 121_561, "throw_overhand", 1),
+            (61, false, 121_561, "throw_overhand", 2),
+            (94, true, 121_635, "pullpin", 1),
+            (96, true, 121_635, "pullpin", 3),
+            (97, false, 121_640, "throw_overhand", 1),
+            (102, false, 121_640, "throw_overhand", 6),
+            (50, true, 121_526, "pullpin", 8),
+        ] {
+            let input = ViewmodelActionInput {
+                pin_pulled: pin,
+                pin_transition_tick: Some(f64::from(edge)),
+                throw_strength: Some(1.),
+                weapon_switch_tick: Some(if frame < 65 { 121_446. } else { 121_571. }),
+                shot: Some(crate::ReplayShot {
+                    start_tick: 121_435,
+                    fps: 30,
+                    pov: None,
+                }),
+                ..at(
+                    if frame < 65 { 48 } else { 43 },
+                    121_435. / 64. + f64::from(frame) / 30.,
+                )
+            };
+            let pose = state.advance(&input, clips);
+            assert_eq!(pose.0, expected);
+            assert!((pose.1 - frames as f32 / 30.).abs() < 1e-5);
+            assert_eq!(state.advance(&input, clips), pose);
+            assert_eq!(ViewmodelActionState::default().advance(&input, clips), pose);
+        }
+    }
+
+    #[test]
+    fn grenade_ready_starts_during_the_final_pullpin_interval() {
+        let mut state = ViewmodelActionState::default();
+        let action = |age, pulled, strength| ViewmodelActionInput {
+            pin_pulled: pulled,
+            pin_transition_tick: Some(64.),
+            throw_strength: Some(strength),
+            ..at(43, 1. + age)
+        };
+        assert_eq!(state.advance(&action(0.1, true, 1.), dur).0, "pullpin");
+        let (name, age) = state.advance(&action(0.25, true, 0.5), dur);
+        assert_eq!(name, "throwcharge_mid");
+        assert!((age - 0.05).abs() < 1e-5);
+        assert_eq!(
+            state.advance(&action(0.1, false, 0.33), dur).0,
+            "throw_underhand"
+        );
+        assert_eq!(
+            state.advance(&action(0.1, false, 0.34), dur).0,
+            "throw_overhand"
+        );
     }
 
     #[test]

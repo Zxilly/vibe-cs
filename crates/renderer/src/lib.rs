@@ -53,9 +53,10 @@ pub use replay_store::{
 };
 pub use scene::{
     RenderAim, RenderBombState, RenderCameraSample, RenderCharmState, RenderCombatEvent,
-    RenderDroppedWeapon, RenderGloveState, RenderInventoryWeapon, RenderPaintState,
-    RenderPlayerState, RenderPose, RenderPoseFrame, RenderPoseSample, RenderPovPresentation,
-    RenderPropState, RenderStickerState, RenderTracerState, RenderUtilityState, SceneFrameSnapshot,
+    RenderDroppedWeapon, RenderFireCell, RenderFireRay, RenderGloveState, RenderInventoryWeapon,
+    RenderPaintState, RenderPlayerState, RenderPose, RenderPoseFrame, RenderPoseSample,
+    RenderPovPresentation, RenderPropState, RenderStickerState, RenderTracerState,
+    RenderUtilityState, SceneFrameSnapshot,
 };
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-use glam::{Mat4, Vec3};
+use glam::Mat4;
 use wgpu::util::DeviceExt;
 
 use crate::{
@@ -9,17 +9,16 @@ use crate::{
 
 use super::{LOCAL_ATLAS_TILE_COUNT, MAX_OMNI_SHADOW_CASTERS, omni_shadows::OmniShadowSlotState};
 use super::{
-    LOCAL_SHADOW_ATLAS_SIZE, MAX_LOCAL_SHADOW_SLOTS, MAX_SMOKE_SHADOW_CASTERS, MAX_SUN_CASCADES,
-    SHADOW_CASTER_WGSL, SMOKE_SHADOW_TILE_EDGE, STATIC_SUN_LAYERS, SUN_CASCADE_0_SIZE,
-    SUN_CASCADE_SIZES, ShadowPassUniforms, ShadowSystem, ShadowSystemUniforms,
-    create_shadow_sample_bgl,
+    LOCAL_SHADOW_ATLAS_SIZE, MAX_LOCAL_SHADOW_SLOTS, MAX_SUN_CASCADES, SHADOW_CASTER_WGSL,
+    STATIC_SUN_LAYERS, SUN_CASCADE_0_SIZE, SUN_CASCADE_SIZES, ShadowPassUniforms, ShadowSystem,
+    ShadowSystemUniforms, create_shadow_sample_bgl,
     sampling::{ShadowSampleTextures, create_white_sao_view},
     uniforms::{CascadeState, LocalShadowSlotState},
 };
 
 impl ShadowSystem {
     /// Initializes all GPU shadow textures, comparison samplers, depth-only pipelines,
-    /// smoke sphere geometry, and the `@group(3)` shadow sampling bind group.
+    /// and the shared lighting and occlusion group.
     pub fn new(
         gpu: &GpuContext,
         map_batch_bgl: &wgpu::BindGroupLayout,
@@ -146,36 +145,8 @@ impl ShadowSystem {
             ..Default::default()
         });
 
-        // 3b. 48x48x16 Rg8Unorm Voxel-Projected Smoke Sun Shadow Atlas + linear clamp sampler.
-        let smoke_atlas_tex = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("shadow-smoke-voxel-atlas"),
-            size: wgpu::Extent3d {
-                width: SMOKE_SHADOW_TILE_EDGE,
-                height: SMOKE_SHADOW_TILE_EDGE,
-                depth_or_array_layers: MAX_SMOKE_SHADOW_CASTERS as u32,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rg8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::COPY_DST
-                | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-            texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2Array),
-        });
-        let smoke_projector =
-            super::smoke_projection_gpu::SmokeShadowProjector::new(device, &smoke_atlas_tex);
-        let smoke_atlas_view = smoke_atlas_tex.create_view(&wgpu::TextureViewDescriptor {
-            label: Some("shadow-smoke-voxel-atlas-view"),
-            dimension: Some(wgpu::TextureViewDimension::D2Array),
-            base_array_layer: 0,
-            array_layer_count: Some(MAX_SMOKE_SHADOW_CASTERS as u32),
-            ..Default::default()
-        });
-        let smoke_atlas_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("shadow-smoke-voxel-sampler"),
+        let linear_clamp = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("shadow-screen-linear-clamp"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             address_mode_w: wgpu::AddressMode::ClampToEdge,
@@ -197,8 +168,7 @@ impl ShadowSystem {
             sun: sun_depth_array_view,
             local: local_depth_view.clone(),
             comparison: cmp_sampler,
-            smoke: smoke_atlas_view,
-            linear_clamp: smoke_atlas_sampler,
+            linear_clamp,
             static_sun: static_sun_depth_array_view,
         };
         let white_sao = create_white_sao_view(device, &gpu.queue);
@@ -284,6 +254,8 @@ impl ShadowSystem {
             (sun_buf2, sun_bg2),
             (sun_buf3, sun_bg3),
         ] = sun_pass;
+        let (viewmodel_sun_buf, viewmodel_sun_bg) =
+            make_pass_buf_bg("shadow-viewmodel-sun-u", "shadow-viewmodel-sun-bg");
         let (local_bufs, local_bgs): (Vec<_>, Vec<_>) = (0..LOCAL_ATLAS_TILE_COUNT)
             .map(|_| make_pass_buf_bg("shadow-local-pass-u", "shadow-local-pass-bg"))
             .unzip();
@@ -317,6 +289,8 @@ impl ShadowSystem {
             stencil: wgpu::StencilState::default(),
             bias: wgpu::DepthBiasState::default(),
         };
+        let smoke_pipeline =
+            crate::smoke_gpu::create_smoke_sun_pipeline(gpu, &pass_bgl, depth_state.clone());
         let double_sided_primitive = wgpu::PrimitiveState {
             topology: wgpu::PrimitiveTopology::TriangleList,
             strip_index_format: None,
@@ -442,6 +416,8 @@ impl ShadowSystem {
             local_depth_view,
             sun_pass_uniform_bufs: [sun_buf0, sun_buf1, sun_buf2, sun_buf3],
             sun_pass_bgs: [sun_bg0, sun_bg1, sun_bg2, sun_bg3],
+            viewmodel_sun_buf,
+            viewmodel_sun_bg,
             local_pass_uniform_bufs: local_bufs
                 .try_into()
                 .expect("local atlas tile pass buffers"),
@@ -452,13 +428,7 @@ impl ShadowSystem {
             map_cutout_pipeline,
             actor_opaque_pipeline,
             actor_cutout_pipeline,
-            smoke_atlas_tex,
-            smoke_tiles: [None; MAX_SMOKE_SHADOW_CASTERS],
-            smoke_voxel_sun_src: Vec3::ZERO,
-            smoke_voxel_u: Vec3::X,
-            smoke_voxel_v: Vec3::Y,
-            active_smoke_voxel_count: 0,
-            smoke_projector,
+            smoke_pipeline,
             cascades: SUN_CASCADE_SIZES.map(CascadeState::new),
             active_sun_cascades: 0,
             sun_enabled: false,

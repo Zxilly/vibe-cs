@@ -74,7 +74,13 @@ fn fire_gpu_native_scene_copies_opaque_hdr_for_active_heat_haze() {
                         id: Some("test-fire".into()),
                         kind: kind.into(),
                         position: [170.0, 0.0, 0.0],
-                        fire_cells: vec![[170.0, 0.0, 0.0]],
+                        fire_cells: [[170.0, 0.0, 0.0]]
+                            .into_iter()
+                            .map(|position| crate::RenderFireCell {
+                                position,
+                                birth_sec: 0.0,
+                            })
+                            .collect(),
                         radius: 95.0,
                         age_sec: 2.0,
                         alpha: 1.0,
@@ -183,13 +189,115 @@ fn render_flames_without_haze(
             }),
             ..Default::default()
         });
-        session.fire_system.render(&mut pass);
+        session.fire_system.render_field(&mut pass);
     }
     targets.resolve_msaa_hdr(&mut encoder);
+    session.fire_system.encode_sprites(
+        &engine.gpu.device,
+        &mut encoder,
+        &targets.inferno_influence_view,
+        &targets.resolve_hdr_view,
+        [0, 0, edge, edge],
+    );
     read_scene(
         &engine.gpu,
         encoder,
         &targets.resolve_hdr_view,
         targets.sampled_depth_view(),
     )
+}
+
+#[test]
+fn smoke_hides_distant_fire_but_preserves_nearby_fire_and_bloom() {
+    let mut engine = NativeSceneEngine::new_headless(None).expect("headless GPU");
+    let viewport = DEFAULT_VIEWPORT_ID;
+    let smoke = RenderUtilityState {
+        id: Some("cloud".into()),
+        kind: "smoke".into(),
+        position: [420., 0., 55.],
+        radius: 155.,
+        age_sec: 4.,
+        alpha: 1.,
+        ..Default::default()
+    };
+    let flame = |distance| {
+        let position = [distance, 0., 40.];
+        RenderUtilityState {
+            id: Some("fire".into()),
+            kind: "molotov".into(),
+            position,
+            fire_cells: vec![crate::RenderFireCell {
+                position,
+                birth_sec: 0.,
+            }],
+            radius: 95.,
+            age_sec: 2.,
+            alpha: 1.,
+            ..Default::default()
+        }
+    };
+    for samples in supported_samples(&engine.gpu) {
+        let mut settings = quality(samples);
+        settings.bloom_enabled = true;
+        engine.set_quality_for(viewport, settings);
+        let mut render = |utilities| {
+            engine.set_snapshot_for(
+                viewport,
+                SceneFrameSnapshot {
+                    tick: 256.,
+                    tick_rate: 64.,
+                    mode: Some(CameraMode::Camera),
+                    camera_aspect_ratio: Some(1.),
+                    camera_pose: Some(RenderCameraSample {
+                        tick: 256.,
+                        position: [0., 0., 55.],
+                        quaternion: None,
+                        yaw: 0.,
+                        pitch: 0.,
+                        fov: 90.,
+                        has_issue: false,
+                    }),
+                    show_utilities: true,
+                    utilities,
+                    ..Default::default()
+                },
+            );
+            let (encoder, ..) = engine.encode_full_frame_for(viewport, 256, 256, 0.);
+            let targets = engine.sessions[viewport].targets.as_ref().unwrap();
+            let probe = |encoder, view: &wgpu::TextureView| {
+                let pixels = read_scene(&engine.gpu, encoder, view, targets.sampled_depth_view());
+                let n = view.texture().width() as usize;
+                // Restrict both readbacks to the same central rays traversing
+                // the dense part of the cloud, away from the rolling fringe.
+                let center = n * 7 / 16..n * 9 / 16;
+                center
+                    .clone()
+                    .flat_map(|row| &pixels[row * n + center.start..row * n + center.end])
+                    .map(|pixel| pixel.color[0])
+                    .fold(0_f32, f32::max)
+            };
+            let direct = probe(encoder, &targets.resolve_hdr_view);
+            let bloom = probe(
+                engine
+                    .gpu
+                    .device
+                    .create_command_encoder(&Default::default()),
+                &targets.fire_bloom_view,
+            );
+            [direct, bloom]
+        };
+        let far = render(vec![flame(760.)]);
+        let hidden = render(vec![flame(760.), smoke.clone()]);
+        let near = render(vec![flame(150.)]);
+        let visible = render(vec![flame(150.), smoke.clone()]);
+        let cloud = render(vec![smoke.clone()])[0];
+        eprintln!(
+            "{samples}x far {far:?}, behind {hidden:?}, near {near:?}, ahead {visible:?}, cloud {cloud}"
+        );
+        assert!(far[0] > cloud + 1. && far[1] > 1.);
+        assert!(near[0] > cloud + 1. && near[1] > 1.);
+        assert!((hidden[0] - cloud).abs() < 0.05 && hidden[1] < 0.05);
+        assert!(visible[0] > near[0] * 0.9);
+        assert_eq!(visible[1], near[1]);
+    }
 }

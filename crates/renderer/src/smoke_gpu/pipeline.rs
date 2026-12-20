@@ -227,6 +227,38 @@ impl VolumetricSmokeSystem {
             ..Default::default()
         });
 
+        let blue_noise = crate::gpu::upload_blue_noise(gpu, noise_2d);
+        let sun_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("smoke-sun-scene"),
+            layout: &sun_scene_layout(device),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: scene_uniform_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&atlas_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&noise_3d_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&blue_noise),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::Sampler(&linear_clamp),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::Sampler(&linear_repeat),
+                },
+            ],
+        });
+
         Self {
             ray_pipeline,
             resolve_pipeline,
@@ -239,7 +271,9 @@ impl VolumetricSmokeSystem {
             atlas_view,
             light_atlas_tex,
             light_atlas_view,
-            blue_noise: crate::gpu::upload_blue_noise(gpu, noise_2d),
+            blue_noise,
+            sun_group,
+            hole_counts: [0; 2],
             _noise_3d_tex: noise_3d_tex,
             noise_3d_view,
             noise_3d_dims,
@@ -271,11 +305,74 @@ impl VolumetricSmokeSystem {
 /// as `rope.wgsl` / `map_full.wgsl` / `actor_pbr.wgsl` consume it.
 pub(crate) fn smoke_ray_wgsl_source() -> String {
     format!(
-        "{}
-{}",
+        "{}\n{}\n{}\n{}",
+        include_str!("../shaders/smoke_field.wgsl"),
+        include_str!("../shaders/smoke_reveal.wgsl"),
         include_str!("../shaders/smoke_ray.wgsl"),
         crate::shadows_gpu::SHADOW_SAMPLE_WGSL
     )
+}
+
+fn sun_scene_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("smoke-sun-scene-layout"),
+        entries: &[
+            uniform_entry(1),
+            tex_3d_entry(2),
+            tex_3d_entry(3),
+            tex_2d_entry(4, wgpu::TextureSampleType::Float { filterable: false }),
+            sampler_entry(6),
+            sampler_entry(7),
+        ],
+    })
+}
+
+pub(crate) fn create_smoke_sun_pipeline(
+    gpu: &GpuContext,
+    light_layout: &wgpu::BindGroupLayout,
+    depth: wgpu::DepthStencilState,
+) -> wgpu::RenderPipeline {
+    let device = &gpu.device;
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("smoke-volume-depth"),
+        source: wgpu::ShaderSource::Wgsl(
+            concat!(
+                include_str!("../shaders/smoke_field.wgsl"),
+                "\n",
+                include_str!("../shaders/smoke_shadow_project.wgsl"),
+            )
+            .into(),
+        ),
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("smoke-volume-depth-layout"),
+        bind_group_layouts: &[Some(&sun_scene_layout(device)), Some(light_layout)],
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("smoke-volume-depth"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs_sun"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleStrip,
+            ..Default::default()
+        },
+        depth_stencil: Some(depth),
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs_sun"),
+            compilation_options: Default::default(),
+            targets: &[],
+        }),
+        multiview_mask: None,
+        cache: gpu.pipeline_cache.as_ref(),
+    })
 }
 
 fn uniform_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {

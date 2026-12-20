@@ -323,6 +323,20 @@ fn apply_resolved_camera(rig: &mut CameraRig, snap: &SceneFrameSnapshot) {
     // HE blast screen-shake applies to every camera mode.
     let eye = rig.matrices(1.0).eye;
     rig.blast_shake = he_blast_shake_angles(eye, &snap.events, snap.tick, snap.tick_rate);
+    #[cfg(test)]
+    if rig.mode == CameraMode::Pov
+        && let Some(pose) = &snap.camera_pose
+        && std::env::var_os("VIBE_ALIGNMENT_CAM").is_some()
+    {
+        let view = resolve_camera_sample(pose);
+        rig.eye_override = Some(EyeOverride {
+            eye: view.eye,
+            target: view.eye + view.forward * 1024.0,
+            up: view.up,
+            fov_y_deg: view.fov_y_deg,
+        });
+        rig.blast_shake = Vec3::ZERO;
+    }
 }
 
 fn apply_live_camera(rig: &mut CameraRig, snap: &SceneFrameSnapshot) {
@@ -379,28 +393,28 @@ pub fn weapon_name_to_item_def(name: &str) -> Option<u16> {
     let lower = name.to_ascii_lowercase();
     let trimmed = lower.strip_prefix("weapon_").unwrap_or(&lower);
     match trimmed {
-        "deagle" => Some(1),
-        "elite" => Some(2),
-        "fiveseven" => Some(3),
-        "glock" => Some(4),
-        "ak47" => Some(7),
+        "deagle" | "desert eagle" => Some(1),
+        "elite" | "dual berettas" => Some(2),
+        "fiveseven" | "five-seven" => Some(3),
+        "glock" | "glock-18" => Some(4),
+        "ak47" | "ak-47" => Some(7),
         "aug" => Some(8),
         "awp" => Some(9),
         "famas" => Some(10),
         "g3sg1" => Some(11),
         "galilar" => Some(13),
         "m249" => Some(14),
-        "m4a1" => Some(16),
+        "m4a1" | "m4a4" => Some(16),
         "mac10" => Some(17),
         "p90" => Some(19),
-        "mp5sd" => Some(23),
+        "mp5sd" | "mp5-sd" => Some(23),
         "ump45" => Some(24),
         "xm1014" => Some(25),
         "bizon" => Some(26),
         "mag7" => Some(27),
         "negev" => Some(28),
         "sawedoff" => Some(29),
-        "tec9" => Some(30),
+        "tec9" | "tec-9" => Some(30),
         "taser" | "zeus" => Some(31),
         "hkp2000" => Some(32),
         "mp7" => Some(33),
@@ -419,8 +433,8 @@ pub fn weapon_name_to_item_def(name: &str) -> Option<u16> {
         "incgrenade" | "incendiary" => Some(48),
         "c4" => Some(49),
         "knife_t" => Some(59),
-        "m4a1_silencer" => Some(60),
-        "usp_silencer" => Some(61),
+        "m4a1_silencer" | "m4a1-s" => Some(60),
+        "usp_silencer" | "usp-s" => Some(61),
         "cz75a" => Some(63),
         "revolver" => Some(64),
         _ => None,

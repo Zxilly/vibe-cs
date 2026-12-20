@@ -249,12 +249,15 @@ impl NativeSceneEngine {
         let Some(onset) = flash_prime_onset(onset, remaining, session.snapshot.tick, held) else {
             return false;
         };
-        let capture_tick = flash_prime_capture_tick(
+        let Some(capture_tick) = flash_prime_capture_tick(
             onset,
             session.snapshot.tick,
+            session.exposure_view.map(|view| view.tick),
             session.snapshot.tick_rate,
             session.snapshot.shot,
-        );
+        ) else {
+            return false;
+        };
         session.reset_replay_snapshot();
         session.flash_afterimage.request(onset, view_id);
         let snap = session

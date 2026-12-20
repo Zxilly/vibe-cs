@@ -97,8 +97,8 @@ impl VolumetricSmokeSystem {
             if visible.len() >= MAX_SMOKE_CLOUDS {
                 break;
             }
-            // Networked CS2 `smoke_field` keyframes already encode bloom/dissipation density and
-            // `cloud.opacity` carries replay fade (`smokeVolume.ts`).
+            // The first recorded field already spans the propagation volume.
+            // The shader reveals it radially, independently of the end-of-life fade.
             let lifecycle = if fields.is_some() {
                 1.0
             } else {
@@ -206,27 +206,30 @@ impl VolumetricSmokeSystem {
             let world_min = origin_world + aabb_min;
             let world_max = origin_world + aabb_max;
             let dye = cloud.custom_dye.unwrap_or_else(|| cloud.team.dye_rgb());
+            let dissolve = smoke_dissolve(cloud.age_sec, *opacity, has_networked_field);
+            // Reorder the reversed-edge smoothstep shared by the view ray and CPU queries.
+            let reveal = [
+                smoothstep(0.2, 1.0, dissolve),
+                smoothstep(0.0, 0.8, dissolve),
+            ];
 
             self.gpu_clouds[out_idx] = SmokeCloudGpu {
                 origin_slot: [origin_world.x, origin_world.y, origin_world.z, slot as f32],
                 aabb_min: [world_min.x, world_min.y, world_min.z, field_mix],
                 aabb_max: [world_max.x, world_max.y, world_max.z, *opacity],
-                state: [cloud.age_sec, cloud.radius.max(32.0), 1.0, cloud.clock_sec],
+                state: [cloud.age_sec, reveal[0], reveal[1], cloud.clock_sec],
                 dye_color: [dye[0], dye[1], dye[2], 0.4],
                 light_flags: [
                     if has_light_probe { 1.0 } else { 0.0 },
                     if has_networked_field { 1.0 } else { 0.0 },
-                    // Match the edge dissolution to the replay opacity ramp.
-                    // The residual utility marker may outlive all visible smoke.
-                    smoothstep(0.25, 1.0, *opacity),
+                    dissolve,
                     // vfx:855 m5.z tint fade (tint mix = 0.5 * (1 - z)), prior CT/T dye law.
                     dye_fade(cloud.age_sec),
                 ],
             };
             self.active_clouds.push(CpuCloudSlot {
-                id: cloud.id,
+                reveal,
                 slot: slot as u32,
-                origin_source: cloud.origin_source,
                 origin_world,
                 aabb_min: world_min,
                 aabb_max: world_max,
@@ -236,6 +239,9 @@ impl VolumetricSmokeSystem {
                 age_sec: cloud.age_sec,
             });
             self.gpu_cloud_count = (out_idx + 1) as u32;
+        }
+        if self.has_active_smoke() {
+            self.upload_scene(queue);
         }
     }
 
@@ -415,8 +421,11 @@ impl VolumetricSmokeSystem {
 
         let (aabb_min, aabb_max) = if any_vox {
             let half = SMOKE_SPAN * 0.5;
-            let lo = |c: usize| ((c as f32 - 0.5) * SMOKE_CELL_SIZE - half).max(-half);
-            let hi = |c: usize| ((c as f32 + 1.5) * SMOKE_CELL_SIZE - half).min(half);
+            // SmokeVolume bounds enclose both field snapshots, extending two
+            // cells from the first and last occupied indices. Moving these
+            // planes changes the start and jitter of every ray in the volume.
+            let lo = |c: usize| ((c as f32 - 2.0) * SMOKE_CELL_SIZE - half).max(-half);
+            let hi = |c: usize| ((c as f32 + 2.0) * SMOKE_CELL_SIZE - half).min(half);
             // Convert Source Z-up cell bounds (x, y, z) to renderer Y-up (x, z, -y).
             (
                 Vec3::new(lo(min_x), lo(min_z), -hi(max_y)),
@@ -426,14 +435,6 @@ impl VolumetricSmokeSystem {
             (Vec3::ZERO, Vec3::ZERO)
         };
 
-        let expanded_runs = curr_exp.to_vec();
-        let core_runs = if curr_core.is_empty() {
-            expanded_runs.clone()
-        } else {
-            curr_core.to_vec()
-        };
-        let runs_revision = hash_voxel_key(&(cloud_id, voxel_key));
-
         CachedSlotVoxels {
             cloud_id,
             voxel_key,
@@ -441,10 +442,19 @@ impl VolumetricSmokeSystem {
             aabb_max,
             density_grid,
             core_grid,
-            core_runs,
-            expanded_runs,
-            runs_revision,
         }
+    }
+}
+
+pub(super) fn smoke_dissolve(age_sec: f32, opacity: f32, networked: bool) -> f32 {
+    let fade = smoothstep(0.25, 1.0, opacity);
+    if networked {
+        // SmokeConstantBuffer m5.w drives the radial mask. The faster ramp
+        // in m5.y is a separate value and isn't read by the view ray.
+        fade.min(smoothstep(0.1, 2.0, age_sec))
+    } else {
+        // Procedural fields already grow when the voxel runs are generated.
+        fade
     }
 }
 

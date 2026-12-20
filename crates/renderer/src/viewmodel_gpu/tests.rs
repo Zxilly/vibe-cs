@@ -57,7 +57,6 @@ fn compiles_viewmodel_and_renders_pov_overlay_on_vulkan() {
             screen: super::PovScreenState {
                 health: 10,
                 underwater: true,
-                smoke_density: 0.6,
                 time_sec: 2.5,
             },
             ..PovOverlayState::default()
@@ -74,9 +73,10 @@ fn viewmodel_left_hand_bob_sway_scope_fov_and_flash_math_match_cs2() {
         player_id: "p1",
         tick: 100.0,
         tick_rate: 64.0,
-        wall_dt_sec: 0.0,
+        frame_sec: 0.0,
         yaw_deg: 0.0,
         pitch_deg: 0.0,
+        packet_turn_deg: None,
         horizontal_velocity: [250.0, 0.0],
         left_handed: false,
         stride_phase: None,
@@ -87,8 +87,8 @@ fn viewmodel_left_hand_bob_sway_scope_fov_and_flash_math_match_cs2() {
     input.tick = 110.0;
     input.yaw_deg = 20.0;
     let bob = motion.step(&input);
-    assert!(bob.x.abs() > 0.05, "{bob:?}");
-    assert!(bob.yaw_deg > 0.0, "{bob:?}");
+    assert!(bob.offset.x.abs() > 0.05, "{bob:?}");
+    assert!(bob.rotation.y > 0.0, "{bob:?}");
     let rh = build_viewmodel_root_matrix(
         false,
         weapon_kick([2., -1.], 0.5),
@@ -103,6 +103,14 @@ fn viewmodel_left_hand_bob_sway_scope_fov_and_flash_math_match_cs2() {
     );
     assert!(rh.determinant() > 0.99);
     assert!(lh.determinant() < -0.99);
+    // Reflect the entire tangent frame, including the normal map's green axis.
+    // Flipping the triangle winding alone leaves that axis inside out.
+    for (root, handedness) in [(rh, 1.), (lh, -1.)] {
+        let normal = root.transform_vector3(glam::Vec3::Z);
+        let tangent = root.transform_vector3(glam::Vec3::X);
+        let bitangent = root.transform_vector3(glam::Vec3::Y);
+        assert!((normal.cross(tangent) * handedness).abs_diff_eq(bitangent, 1e-5));
+    }
 
     // 2. Scope FOV & zoom transitions match CS2 VData (AWP 40 / 10, SSG08 40 / 15, AUG 45).
     assert_eq!(pov_zoom_fov(ITEM_AWP, 0, None), 90.0);
@@ -170,16 +178,43 @@ fn observer_flash_tracks_packet_rise_and_separate_afterimage_tail() {
 }
 
 #[test]
-fn viewmodel_ibl_shares_the_vrf_world_actor_path() {
+fn observer_flash_holds_the_peak_through_the_first_packet_past_buildup() {
+    // Mirage observer captures at three frame rates. A repeated packet
+    // at 120 Hz holds its phase, while a 30 Hz frame can skip tick seven.
+    for (duration, fps, peak, tail) in [
+        (0.864_060_7, 30, 8.968_75, 11.093_75),
+        (0.864_060_7, 60, 7.093_75, 8.156_25),
+        (0.864_060_7, 120, 7.890_625, 8.421_875),
+        (2.134_139, 30, 8.062_5, 10.187_5),
+        (2.134_139, 30, 7.187_5, 9.312_5),
+    ] {
+        let sample = |age: f64| {
+            pov_flash_alphas(&PovOverlayState {
+                flash_remaining: duration - age.floor() as f32 / 64.,
+                flash_max_alpha: 255.,
+                flash_duration: Some(duration),
+                flash_packet_step_sec: Some(PovOverlayState::flash_packet_step(age, 64., fps)),
+                ..Default::default()
+            })
+        };
+        assert_eq!(sample(peak), (0.6, 0.6), "{fps} fps at tick {peak}");
+        let (white, image) = sample(tail);
+        assert!(white < image && image < 0.6, "{fps} fps at tick {tail}");
+    }
+}
+
+#[test]
+fn viewmodel_ibl_shares_the_world_actor_probe_normalization() {
     // Viewmodel weapons, gloves and knives take the same env-map normalisation and specular occlusion
-    // as third-person actors (VRF lighting.slang:761-805, envmap.slang:83-99): no viewmodel-only gain.
+    // as third-person actors (csgo_weapon PS b7dec050 :1845-1964 and :2022).
     let src = include_str!("../shaders/actor_pbr.wgsl");
     assert!(!src.contains("is_viewmodel && ibl_params.ibl_flags.x > 0.5 && box_count > 0u"));
     assert_eq!(
-        src.matches("env_map_normalization(roughness, captured, probe.rgb)")
+        src.matches("sample_actor_local_ibl(probe_pos, ray, r, env_n, ambient_luma, is_viewmodel)")
             .count(),
         1
     );
+    assert!(!src.contains("sample_actor_local_ibl(world_pos, shade_n,"));
     assert_eq!(
         src.matches("indirect = indirect + env_spec * indirect_ao;")
             .count(),

@@ -222,6 +222,7 @@ fn run_cosmetic_worker(rx: &Receiver<WorkerCmd>, tx: &Sender<WorkerResult>) {
                             wk.nametag,
                             wk.charm.map(vibe_cs_source_assets::CharmCacheKey::to_spec),
                             wk.first_person,
+                            wk.material_group,
                         )
                         .ok(),
                 };

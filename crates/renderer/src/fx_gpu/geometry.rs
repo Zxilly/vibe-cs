@@ -1,5 +1,5 @@
 use glam::Vec3;
-use vibe_cs_source_assets::ParticleProfile;
+use vibe_cs_source_assets::{ParticleBias, ParticleProfile};
 
 use super::{pipeline::FxMeshVertex, types::StaticMeshGpu};
 
@@ -30,6 +30,51 @@ pub fn c4_led_blink_pulse(planted_age_sec: f32, timer_sec: f32) -> f32 {
 pub(super) fn range_sample(range: Option<[f32; 2]>, fallback: [f32; 2], seed: u32) -> f32 {
     let [lo, hi] = range.unwrap_or(fallback);
     lo + (hi - lo) * hash01(seed)
+}
+
+/// The direct operator bias is the value at half time. A signed number
+/// provider parameter uses a different neutral point and is remapped below.
+pub(super) fn particle_bias(x: f32, bias: f32) -> f32 {
+    if bias <= 0. {
+        return 0.;
+    }
+    if bias >= 1. {
+        return 1.;
+    }
+    x / ((1. - x) * (bias.recip() - 2.) + 1.)
+}
+
+pub(super) fn biased_range([lo, hi]: [f32; 2], bias: Option<ParticleBias>, seed: u32) -> f32 {
+    let t = hash01(seed);
+    let fraction = match bias {
+        Some(ParticleBias::Standard(p)) => particle_bias(t, (p + 1.) * 0.5),
+        Some(ParticleBias::Exponential(p)) => {
+            // Negative parameters cover exponents 1..20, positive ones 1..0.
+            let exponent = 1. - p * if p < 0. { 19. } else { 1. };
+            t.powf(exponent)
+        }
+        None => t,
+    };
+    lo + (hi - lo) * fraction
+}
+
+#[test]
+fn particle_operators_and_random_providers_have_distinct_bias_domains() {
+    assert_eq!(particle_bias(0.25, 0.5), 0.25);
+    assert!((particle_bias(0.25, 0.8) - 4. / 7.).abs() < 1e-6);
+    assert!((particle_bias(0.5, 0.85) - 0.85).abs() < 1e-6);
+    for seed in 1..32 {
+        let t = hash01(seed);
+        let sample = |b| biased_range([0., 1.], Some(b), seed);
+        assert_eq!(sample(ParticleBias::Standard(0.)), t);
+        assert!((sample(ParticleBias::Standard(0.6)) - particle_bias(t, 0.8)).abs() < 1e-6);
+        assert!((sample(ParticleBias::Exponential(-3. / 19.)) - t.powi(4)).abs() < 1e-6);
+        assert!((sample(ParticleBias::Exponential(0.5)) - t.sqrt()).abs() < 1e-6);
+        assert_eq!(
+            biased_range([2., 9.], None, seed),
+            range_sample(None, [2., 9.], seed)
+        );
+    }
 }
 
 /// VPCF Hermite knots store slope per unit input, not per segment.
@@ -66,6 +111,18 @@ pub(super) fn vpcf_rgb_to_linear(raw: [f32; 3]) -> [f32; 3] {
         };
         if is_byte { v.powf(2.2) } else { v }
     })
+}
+
+/// Spritecard decodes RGB after packing the final vertex tint to bytes.
+pub(super) fn sprite_color(raw: Vec3) -> Vec3 {
+    Vec3::from_array(raw.to_array().map(|byte| {
+        let x = byte.floor() / 255.;
+        if x <= 0.04045 {
+            x / 12.92
+        } else {
+            ((x + 0.055) / 1.055).powf(2.4)
+        }
+    }))
 }
 
 /// Samples linear HDR RGB from an authored CS2 `.vpcf_c` [`ParticleProfile`] (`m_ColorMin/Max`
@@ -106,11 +163,14 @@ pub(super) fn profile_size_pair(
     fallback_end_mul: f32,
     seed: u32,
 ) -> (f32, f32) {
-    let base = range_sample(profile.and_then(|p| p.radius), fallback_radius, seed)
-        * profile
-            .and_then(|p| p.radius_scale)
-            .unwrap_or(1.0)
-            .clamp(0.25, 4.0);
+    let base = biased_range(
+        profile.and_then(|p| p.radius).unwrap_or(fallback_radius),
+        profile.and_then(|p| p.radius_bias),
+        seed,
+    ) * profile
+        .and_then(|p| p.radius_scale)
+        .unwrap_or(1.0)
+        .clamp(0.25, 4.0);
     if let Some([s0, s1, _]) = profile.and_then(|p| p.growth) {
         ((base * s0).max(0.2), (base * s1).max(0.2))
     } else {
@@ -176,78 +236,71 @@ pub(super) fn ortho_basis(n: Vec3) -> (Vec3, Vec3) {
     (t, b)
 }
 
-pub(super) fn hash01(seed: u32) -> f32 {
+pub(super) fn hash_bits(seed: u32) -> u32 {
     let mut x = seed.wrapping_mul(0x7FEB_352D);
     x ^= x >> 15;
     x = x.wrapping_mul(0x846C_A68B);
-    x ^= x >> 16;
-    (x & 0x00FF_FFFF) as f32 / 16_777_215.0
+    x ^ (x >> 16)
 }
 
-pub(super) fn build_cylinder_mesh(
-    device: &wgpu::Device,
-    sides: u32,
-    r_bottom: f32,
-    r_top: f32,
-    height: f32,
-) -> StaticMeshGpu {
-    use wgpu::util::DeviceExt;
-    let mut verts = Vec::new();
-    let mut indices = Vec::new();
-    let half_h = height * 0.5;
-    for i in 0..sides {
-        let a = (i as f32 / sides as f32) * std::f32::consts::TAU;
-        let (s, c) = a.sin_cos();
-        let n = [c, 0.0, s];
-        verts.push(FxMeshVertex {
-            pos: [c * r_bottom, -half_h, s * r_bottom],
-            normal: n,
-        });
-        verts.push(FxMeshVertex {
-            pos: [c * r_top, half_h, s * r_top],
-            normal: n,
-        });
-    }
-    for i in 0..sides {
-        let i0 = i * 2;
-        let i1 = ((i + 1) % sides) * 2;
-        indices.extend_from_slice(&[i0, i1, i1 + 1, i0, i1 + 1, i0 + 1]);
-    }
-    let top_center = verts.len() as u32;
-    verts.push(FxMeshVertex {
-        pos: [0.0, half_h, 0.0],
-        normal: [0.0, 1.0, 0.0],
-    });
-    let bot_center = verts.len() as u32;
-    verts.push(FxMeshVertex {
-        pos: [0.0, -half_h, 0.0],
-        normal: [0.0, -1.0, 0.0],
-    });
-    for i in 0..sides {
-        let i0 = i * 2;
-        let i1 = ((i + 1) % sides) * 2;
-        indices.extend_from_slice(&[top_center, i0 + 1, i1 + 1]);
-        indices.extend_from_slice(&[bot_center, i1, i0]);
-    }
-    let vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("fx-cyl-vb"),
-        contents: bytemuck::cast_slice(&verts),
-        usage: wgpu::BufferUsages::VERTEX,
-    });
-    let ib = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("fx-cyl-ib"),
-        contents: bytemuck::cast_slice(&indices),
-        usage: wgpu::BufferUsages::INDEX,
-    });
-    StaticMeshGpu {
-        vb,
-        ib,
-        index_count: indices.len() as u32,
-    }
+pub(super) fn hash01(seed: u32) -> f32 {
+    (hash_bits(seed) & 0x00FF_FFFF) as f32 / 16_777_215.0
+}
+
+/// Upload each VMAT once, even when multiple casing models reference it.
+pub(super) fn build_casing_meshes(
+    gpu: &crate::gpu::GpuContext,
+    layout: &wgpu::BindGroupLayout,
+    casings: &vibe_cs_source_assets::NativeCasings,
+) -> Vec<StaticMeshGpu> {
+    let upload = |tex, srgb| {
+        crate::decals_gpu::upload_native_texture_2d(
+            &gpu.device,
+            &gpu.queue,
+            tex,
+            srgb,
+            gpu.has_bc_compression,
+        )
+    };
+    let materials: Vec<_> = casings
+        .materials
+        .iter()
+        .map(|m| {
+            let color = upload(&m.color, true)?;
+            let normal = upload(&m.normal_roughness, false)?;
+            let ao = upload(&m.occlusion, false)?;
+            Some((
+                super::pipeline::mesh_material(&gpu.device, layout, [&color, &normal, &ao]),
+                m.metalness,
+            ))
+        })
+        .collect();
+    casings
+        .models
+        .iter()
+        .map(|model| {
+            let vertices: Vec<_> = model
+                .positions
+                .iter()
+                .enumerate()
+                .map(|(i, &pos)| FxMeshVertex {
+                    pos,
+                    normal: model.normals[i],
+                    uv: model.uvs[i],
+                    tangent: model.tangents[i],
+                })
+                .collect();
+            upload_mesh(
+                &gpu.device,
+                &vertices,
+                model.triangles.as_flattened(),
+                materials[model.material].clone(),
+            )
+        })
+        .collect()
 }
 
 pub(super) fn build_box_mesh(device: &wgpu::Device, half: Vec3) -> StaticMeshGpu {
-    use wgpu::util::DeviceExt;
     let [hx, hy, hz] = half.to_array();
     let faces: [([f32; 3], [[f32; 3]; 4]); 6] = [
         (
@@ -295,23 +348,44 @@ pub(super) fn build_box_mesh(device: &wgpu::Device, half: Vec3) -> StaticMeshGpu
     for (n, corners) in faces {
         let base = verts.len() as u32;
         for p in corners {
-            verts.push(FxMeshVertex { pos: p, normal: n });
+            verts.push(FxMeshVertex {
+                pos: p,
+                normal: n,
+                uv: [0.; 2],
+                tangent: [0.; 4],
+            });
         }
         indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
+    upload_mesh(device, &verts, &indices, None)
+}
+
+fn upload_mesh(
+    device: &wgpu::Device,
+    vertices: &[FxMeshVertex],
+    indices: &[u32],
+    material: Option<(wgpu::BindGroup, f32)>,
+) -> StaticMeshGpu {
+    use wgpu::util::DeviceExt;
     let vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("fx-box-vb"),
-        contents: bytemuck::cast_slice(&verts),
+        label: Some("fx-mesh-vb"),
+        contents: bytemuck::cast_slice(vertices),
         usage: wgpu::BufferUsages::VERTEX,
     });
     let ib = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("fx-box-ib"),
-        contents: bytemuck::cast_slice(&indices),
+        label: Some("fx-mesh-ib"),
+        contents: bytemuck::cast_slice(indices),
         usage: wgpu::BufferUsages::INDEX,
     });
     StaticMeshGpu {
         vb,
         ib,
         index_count: indices.len() as u32,
+        material,
+        radius: vertices
+            .iter()
+            .map(|v| v.pos[1].hypot(v.pos[2]))
+            .fold(0., f32::max),
+        instances: Vec::new(),
     }
 }

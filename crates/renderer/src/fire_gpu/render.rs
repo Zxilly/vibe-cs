@@ -1,22 +1,19 @@
-use bytemuck::Zeroable;
 use glam::{Mat4, Vec3};
 
 use super::{
     GroundFireSystem,
-    gpu_types::{
-        BloomSmokeSlotGpu, FireBatch, FireBloomSmokeUniforms, FireFrameUniforms, FireSpriteVertex,
-        InfernoFieldUniforms,
-    },
+    gpu_types::{FireBatch, FireFrameUniforms, FireSpriteVertex, InfernoFieldUniforms},
     math::lerp,
     types::{
         FIRE_SHEET_COUNT, FireOrientation, FireParticle, FireShaderKind, INFERNO_MAX_SITES,
-        MAX_ACTIVE_FIRE_FIELDS, MAX_BLOOM_SMOKE_SLOTS, MAX_FIRE_QUADS,
+        MAX_ACTIVE_FIRE_FIELDS, MAX_FIRE_QUADS,
     },
 };
 use crate::fx_gpu::FxRenderParams;
 
 impl GroundFireSystem {
-    /// Uploads uniform buffers, projected inferno fields, and fire sprite geometry for `shaders/fire.wgsl`.
+    /// The smoke texture is the current frame's raymarch output. Its contents
+    /// are consumed only by the sprite passes, scheduled after the raymarch.
     #[allow(clippy::too_many_arguments)]
     pub fn prepare(
         &mut self,
@@ -26,33 +23,7 @@ impl GroundFireSystem {
         inv_view_proj: Mat4,
         viewport_rect: [f32; 4],
         scene_depth_view: Option<&wgpu::TextureView>,
-        smoke_noise_3d_view: Option<&wgpu::TextureView>,
-    ) {
-        self.prepare_with_smoke(
-            device,
-            queue,
-            params,
-            inv_view_proj,
-            viewport_rect,
-            scene_depth_view,
-            smoke_noise_3d_view,
-            None,
-        );
-    }
-
-    /// Uploads uniform buffers, smoke-occluded bloom slots (`08e0becc:fireBloomSmoke.ts`),
-    /// projected inferno fields, and fire sprite geometry for `shaders/fire.wgsl`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn prepare_with_smoke(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        params: &FxRenderParams,
-        inv_view_proj: Mat4,
-        viewport_rect: [f32; 4],
-        scene_depth_view: Option<&wgpu::TextureView>,
-        smoke_noise_3d_view: Option<&wgpu::TextureView>,
-        smoke_atlas_3d_view: Option<&wgpu::TextureView>,
+        smoke_moments: Option<&wgpu::TextureView>,
     ) {
         let frame_u = FireFrameUniforms {
             view_proj: params.view_proj.to_cols_array_2d(),
@@ -71,7 +42,7 @@ impl GroundFireSystem {
                 } else {
                     0.0
                 },
-                if self.has_native_sheets { 1.0 } else { 0.0 },
+                if smoke_moments.is_some() { 1.0 } else { 0.0 },
             ],
             viewport_rect,
             clip_plane: params.clip_plane,
@@ -83,48 +54,11 @@ impl GroundFireSystem {
         };
         queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&frame_u));
 
-        let mut bloom_slots = [BloomSmokeSlotGpu::zeroed(); MAX_BLOOM_SMOKE_SLOTS];
-        let active_smoke_slots = if smoke_atlas_3d_view.is_some() {
-            let count = self.bloom_smoke_slots.len().min(MAX_BLOOM_SMOKE_SLOTS);
-            for (i, slot) in self.bloom_smoke_slots.iter().take(count).enumerate() {
-                bloom_slots[i] = BloomSmokeSlotGpu {
-                    origin_opacity: [
-                        slot.origin_world.x,
-                        slot.origin_world.y,
-                        slot.origin_world.z,
-                        slot.opacity,
-                    ],
-                    aabb_min_slot: [
-                        slot.aabb_min.x,
-                        slot.aabb_min.y,
-                        slot.aabb_min.z,
-                        slot.slot as f32,
-                    ],
-                    aabb_max_mix: [
-                        slot.aabb_max.x,
-                        slot.aabb_max.y,
-                        slot.aabb_max.z,
-                        slot.field_mix,
-                    ],
-                };
-            }
-            count as u32
-        } else {
-            0
-        };
-        let bloom_smoke_u = FireBloomSmokeUniforms {
-            counts: [active_smoke_slots, 0, 0, 0],
-            slots: bloom_slots,
-        };
-        queue.write_buffer(&self.bloom_smoke_buf, 0, bytemuck::bytes_of(&bloom_smoke_u));
-
         self.prepared_frame_bg = Some(self.pipelines.create_frame_bg(
             device,
             &self.frame_buf,
-            &self.bloom_smoke_buf,
             scene_depth_view,
-            smoke_noise_3d_view,
-            smoke_atlas_3d_view,
+            smoke_moments,
         ));
 
         // 1) Upload active projected ground inferno fields (`inferno_pc_50_ps`).
@@ -139,20 +73,14 @@ impl GroundFireSystem {
             for (s_idx, &site) in field.sites.iter().take(INFERNO_MAX_SITES).enumerate() {
                 sites[s_idx] = site;
             }
-            let tint = if field.is_incendiary {
-                [0.08, 0.012, 0.004, 1.0]
-            } else {
-                [0.08, 0.026, 0.004, 1.0]
-            };
             let u = InfernoFieldUniforms {
                 sites,
                 params: [
                     field.sites.len() as f32,
                     field.fire_age,
-                    field.strength.max(0.25),
-                    if field.is_incendiary { 1.0 } else { 0.0 },
+                    field.strength,
+                    0.0,
                 ],
-                tint,
                 box_min: [field.box_min.x, field.box_min.y, field.box_min.z, 0.0],
                 box_max: [field.box_max.x, field.box_max.y, field.box_max.z, 0.0],
             };
@@ -177,6 +105,11 @@ impl GroundFireSystem {
                     }
                     if self.cpu_indices.len() / 6 >= MAX_FIRE_QUADS {
                         break;
+                    }
+                    if p.shader_kind == FireShaderKind::ImpactDebris
+                        && p.pos_world.distance_squared(params.eye_pos) > 1700.0 * 1700.0
+                    {
+                        continue;
                     }
                     let mut color = p.color;
                     // Angular near-camera fade matching `968dc392:utilityEffectShaders.ts` lines 688-717.
@@ -238,74 +171,87 @@ impl GroundFireSystem {
         }
     }
 
-    /// Renders all 3 authentic CS2 fire passes:
-    /// 1) Projected Ground Inferno Field (`inferno_pc_50_ps`)
-    /// 2) Additive Fire Core
-    /// 3) Alpha-Blended Molotov Blue-Purple / Incendiary Cyan Perimeter Outline Trails
-    pub fn render<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
+    /// Project the ground field directly on frames without the depth prepass.
+    pub fn render_field<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
         let Some(frame_bg) = &self.prepared_frame_bg else {
             return;
         };
-
-        // Pass 1: Projected Ground Inferno Field onto floor, stairs, and crates.
-        // Uses the precomputed early inferno influence surface (#8) when prepared; otherwise
-        // falls back to direct full-res projection for standalone unit tests.
         if self.active_field_count > 0 {
-            if self.prepared_inferno_upscale_bg.is_some() {
-                self.render_inferno_upscale(pass);
-            } else {
-                pass.set_pipeline(&self.pipelines.field_pipeline);
-                pass.set_bind_group(0, frame_bg, &[]);
-                for i in 0..self.active_field_count {
-                    pass.set_bind_group(1, &self.field_bgs[i], &[]);
-                    pass.draw(0..3, 0..1);
-                }
+            pass.set_pipeline(&self.pipelines.field_pipeline);
+            pass.set_bind_group(0, frame_bg, &[]);
+            for bg in self.field_bgs.iter().take(self.active_field_count) {
+                pass.set_bind_group(1, bg, &[]);
+                pass.draw(0..3, 0..1);
             }
         }
-
-        self.render_sprites(pass);
     }
 
-    /// Renders only the fire sprites (Additive Core + Alpha-Blended Perimeter Outlines),
-    /// assuming the ground inferno influence (#8) has already been upscaled/composited.
-    pub fn render_sprites<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
+    /// Accumulate the mixed-resolution cards once and composite after the
+    /// smoke resolve. Transparent particles never write scene depth.
+    pub fn encode_sprites(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        half: &wgpu::TextureView,
+        hdr: &wgpu::TextureView,
+        [x, y, w, h]: [u32; 4],
+    ) {
         let Some(frame_bg) = &self.prepared_frame_bg else {
             return;
         };
         if self.batches.is_empty() {
             return;
         }
-
-        pass.set_vertex_buffer(0, self.sprite_vb.slice(..));
-        pass.set_index_buffer(self.sprite_ib.slice(..), wgpu::IndexFormat::Uint32);
-
-        // Pass 2 (Additive Core) followed by Pass 3 (Alpha-Blended Perimeter Outlines).
-        let mut bound_outline_pass: Option<bool> = None;
-        for batch in &self.batches {
-            if bound_outline_pass != Some(batch.outline_pass) {
-                if batch.outline_pass {
-                    pass.set_pipeline(&self.pipelines.sprite_outline_alpha);
-                } else {
-                    pass.set_pipeline(&self.pipelines.sprite_core_additive);
-                }
-                pass.set_bind_group(0, frame_bg, &[]);
-                bound_outline_pass = Some(batch.outline_pass);
-            }
-            pass.set_bind_group(1, &self.sheet_bgs[batch.sheet_idx], &[]);
-            pass.draw_indexed(
-                batch.index_start..(batch.index_start + batch.index_count),
-                0,
-                0..1,
+        let pass_desc = |view, load| wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load,
+                store: wgpu::StoreOp::Store,
+            },
+        };
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("fire-sprites-half-res"),
+                color_attachments: &[Some(pass_desc(
+                    half,
+                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                ))],
+                ..Default::default()
+            });
+            pass.set_viewport(0., 0., w.div_ceil(2) as f32, h.div_ceil(2) as f32, 0., 1.);
+            self.draw_batches(
+                &mut pass,
+                &self.pipelines.sprite_core_additive,
+                &self.pipelines.sprite_outline_alpha,
             );
         }
+        let sprites = crate::fx_gpu::create_sheet_bind_group(
+            device,
+            &self.pipelines.sheet_bgl,
+            [half; 3],
+            "fire-sprites-upscale-bg",
+        );
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("fire-sprites-upscale"),
+            color_attachments: &[Some(pass_desc(hdr, wgpu::LoadOp::Load))],
+            ..Default::default()
+        });
+        pass.set_viewport(x as f32, y as f32, w as f32, h as f32, 0., 1.);
+        pass.set_scissor_rect(x, y, w, h);
+        pass.set_pipeline(&self.pipelines.sprite_upscale);
+        pass.set_bind_group(0, frame_bg, &[]);
+        pass.set_bind_group(1, &sprites, &[]);
+        pass.draw(0..3, 0..1);
     }
 
     /// Renders the dedicated CS2 smoke-occluded fire bloom pass (`fs_fire_bloom`) into a
     /// depth-tested HDR render pass (`DEPTH_FORMAT`, `sample_count`). Uses `molotov_radiance.y`
-    /// (warm bloom), `.w` (gas bloom), and `fireBloomSmoke.ts` raymarched smoke transmission so
+    /// (warm bloom), `.w` (gas bloom), and the visible smoke interval so
     /// fire blooms vibrantly in open air without leaking through smoke clouds.
     pub fn render_bloom<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
-        self.draw_bloom_batches(
+        self.draw_batches(
             pass,
             &self.pipelines.sprite_bloom_additive,
             &self.pipelines.sprite_bloom_outline_alpha,
@@ -316,14 +262,14 @@ impl GroundFireSystem {
     /// isolated single-sample HDR bloom buffer without a depth attachment (soft depth occlusion
     /// is evaluated from `scene_depth`).
     pub fn render_bloom_isolated<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
-        self.draw_bloom_batches(
+        self.draw_batches(
             pass,
             &self.pipelines.sprite_bloom_isolated_additive,
             &self.pipelines.sprite_bloom_isolated_outline_alpha,
         );
     }
 
-    fn draw_bloom_batches<'a>(
+    fn draw_batches<'a>(
         &'a self,
         pass: &mut wgpu::RenderPass<'a>,
         additive_pipe: &'a wgpu::RenderPipeline,
@@ -369,8 +315,8 @@ fn append_fire_quad(
     v_params: [f32; 4],
     params: &FxRenderParams,
 ) {
-    let c = p.frame.cropped;
-    let u = p.frame.uncropped;
+    let c = p.frame.color.frame.cropped;
+    let u = p.frame.color.frame.uncropped;
     let span_u = (u[2] - u[0]).max(1e-6);
     let span_v = (u[3] - u[1]).max(1e-6);
     // Exact local corner coordinates in [-1, 1] placing the cropped pixel region inside the uncropped frame.
@@ -389,6 +335,18 @@ fn append_fire_quad(
 
     let base = verts.len() as u32;
     let to_cam = (params.eye_pos - p.pos_world).normalize_or_zero();
+    let mut vertex = |offset: Vec3, uv: [f32; 2], color: [f32; 4]| {
+        let (next, flow_uv) = p.frame.coordinates(uv);
+        let [su, sv] = p.frame.scale;
+        verts.push(FireSpriteVertex {
+            pos: (p.pos_world + offset).to_array(),
+            uv: [uv[0], uv[1], next[0], next[1]],
+            color,
+            params: v_params,
+            flow_uv,
+            animation: [su, sv, p.frame.color.weight],
+        });
+    };
 
     match p.orientation {
         FireOrientation::Billboard => {
@@ -397,14 +355,32 @@ fn append_fire_quad(
             for (lx, ly, uv) in local_corners {
                 // CS2 billboard card rotation in camera plane (matching `utilityEffectShaders.ts:606`).
                 let cx = cr * lx - sr * ly;
-                let cy = sr * lx + cr * ly;
+                // The spark renderer places the card center half a diameter
+                // above its parent point (m_flCenterYOffset = 0.5).
+                let cy = sr * lx
+                    + cr * ly
+                    + if matches!(
+                        p.shader_kind,
+                        FireShaderKind::IncendiarySparks
+                            | FireShaderKind::IncendiaryFlameSparks
+                            | FireShaderKind::CtIgnitionSparks
+                    ) {
+                        1.0
+                    } else {
+                        0.0
+                    };
                 let offset = (params.camera_right * cx + params.camera_up * cy) * radius;
-                verts.push(FireSpriteVertex {
-                    pos: (p.pos_world + offset).to_array(),
-                    uv,
-                    color,
-                    params: v_params,
-                });
+                vertex(offset, uv, color);
+            }
+        }
+        FireOrientation::Surface { normal } => {
+            let tangent = normal.any_orthonormal_vector();
+            let bitangent = normal.cross(tangent);
+            let (sr, cr) = p.roll_rad.sin_cos();
+            for (lx, ly, uv) in local_corners {
+                let offset = tangent * (cr * lx - sr * ly) * p.width
+                    + bitangent * (sr * lx + cr * ly) * p.height;
+                vertex(offset, uv, color);
             }
         }
         FireOrientation::Trail {
@@ -427,22 +403,27 @@ fn append_fire_quad(
             };
             for (lx, ly, uv) in local_corners {
                 let along = ly * 0.5 + 0.5;
+                let mut color = color;
                 let offset = if incendiary {
+                    // Scale V in the uncropped card, keeping the head fixed.
+                    // RenderTrails saturates each endpoint's alpha before
+                    // interpolation (alpha scale 2, tail scale 0.5).
+                    let along = 1.0 - (1.0 - along) / 1.2;
+                    color[3] = lerp(color[3], (color[3] * 2.0).min(1.0), along);
                     let taper = lerp(0.25, 1.0, along);
                     across * (lx * p.width * taper) + axis * ((0.8 - along) * p.height)
                 } else {
                     let taper = lerp(1.0, 0.25, along);
                     across * (lx * p.width * taper) + axis * (along * p.height)
                 };
-                verts.push(FireSpriteVertex {
-                    pos: (p.pos_world + offset).to_array(),
-                    uv,
-                    color,
-                    params: v_params,
-                });
+                vertex(offset, uv, color);
             }
         }
         FireOrientation::WallClimb { normal } => {
+            let mut color = color;
+            if p.shader_kind == FireShaderKind::IncendiaryOutline {
+                color[3] = (color[3] * 2.0).min(1.0);
+            }
             let right = Vec3::Y.cross(normal).normalize_or_zero();
             let right = if right.length_squared() > 0.25 {
                 right
@@ -453,12 +434,7 @@ fn append_fire_quad(
             let half_h = p.height * 0.5;
             for (lx, ly, uv) in local_corners {
                 let offset = right * (lx * half_w) + Vec3::Y * (ly * half_h);
-                verts.push(FireSpriteVertex {
-                    pos: (p.pos_world + offset).to_array(),
-                    uv,
-                    color,
-                    params: v_params,
-                });
+                vertex(offset, uv, color);
             }
         }
     }

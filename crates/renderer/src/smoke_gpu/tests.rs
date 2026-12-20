@@ -8,27 +8,77 @@ use crate::{
 };
 
 #[test]
+fn recorded_smoke_reveal_follows_the_volume_clock() {
+    // Paired m3.x and m5.w values from the quarter and full-resolution
+    // volume draws during the same Mirage B-site smoke expansion.
+    for (age, expected) in [
+        (0., 0.),
+        (0.1, 0.),
+        (0.292_724_6, 0.028_779_29),
+        (0.534_667_97, 0.133_064_23),
+        (0.782_959, 0.294_730_8),
+        (1.179_687_5, 0.601_748_8),
+        (1.425_537_1, 0.781_033_75),
+        (2.131_347_7, 1.),
+    ] {
+        let actual = clouds::smoke_dissolve(age, 1., true);
+        assert!((actual - expected).abs() < 1e-6, "age {age}: {actual}");
+    }
+    assert_eq!(clouds::smoke_dissolve(0.1, 1., false), 1.);
+    assert_eq!(clouds::smoke_dissolve(3., 0.625, true), 0.5);
+}
+
+#[test]
+fn smoke_bullet_tip_scales_with_the_receiver_distance_past_contact() {
+    let mut tunnel = SmokeBulletTunnel {
+        start_world: Vec3::X * 11.0,
+        end_world: Vec3::X * 11.0 - Vec3::Y * 800.0,
+        radius: SMOKE_BULLET_RADIUS,
+        age_sec: 0.,
+        duration_sec: DEFAULT_BULLET_RECLOSE_SEC,
+    };
+    assert_eq!(
+        tunnel.segment_world(),
+        (tunnel.start_world, tunnel.start_world)
+    );
+    // Independent MP7 muzzle-to-wall distances and segment lengths from
+    // the two Mirage volume passes (D3D11 cb5, m9 and m10). The far shot
+    // hits a pawn first, but the wall behind it sets the channel length.
+    for (age, receiver, span) in [
+        (0.013_671_875, 130.078_78, 17.784_37),
+        (0.031_25, 494.071_35, 154.397_37),
+        (0.090_820_31, 536.583, 487.326_37),
+        (0.1, 800., 800.),
+        (0.248_535_16, 494.238_04, 1228.355_6),
+        (0.810_302_73, 708.284_1, 5739.246),
+    ] {
+        tunnel.age_sec = age;
+        tunnel.end_world = tunnel.start_world - Vec3::Y * receiver;
+        let (start, tip) = tunnel.segment_world();
+        assert!(start.abs_diff_eq(tunnel.start_world + Vec3::Y * (10. * age), 1e-5));
+        assert!(tip.abs_diff_eq(start - Vec3::Y * span, 0.002));
+    }
+}
+
+#[test]
 fn smoke_shaders_compile_and_render_voxel_cloud_with_he_and_bullet_holes() {
     let gpu = GpuContext::new(None).expect("headless Vulkan GPU context");
     let shadows = super::tests_csm::test_shadow_system(&gpu);
     let mut sys = VolumetricSmokeSystem::new_procedural(&gpu);
 
-    // 1) Upload a procedural CT smoke cloud and verify density & shadow sphere export.
+    // 1) Upload a procedural CT smoke cloud and verify density and the sun draw.
     let cloud = SmokeCloudInput::procedural(42, [100.0, 200.0, 50.0], 3.0, SmokeTeam::Ct);
     sys.update_clouds(&gpu.queue, &[cloud]);
     assert_eq!(sys.active_cloud_count(), 1);
 
-    let spheres = sys.active_shadow_spheres();
-    assert_eq!(spheres.len(), 1);
-    assert!(spheres[0].radius > 60.0);
-    assert!(spheres[0].density > 0.5);
+    assert_eq!(sys.sun_caster().map(|(_, count)| count), Some(1));
 
     let center_world = source_to_world([100.0, 200.0, 75.0]);
     let before = sys.density_at_world(center_world);
     assert!(before > 0.5, "expected dense smoke core, got {before}");
 
     // 2) Carve an HE blast hole through the center and verify density drops then re-closes (`smokeBlast.ts`: 3.85s).
-    sys.add_he_blast_hole(center_world);
+    sys.add_he_blast_hole(center_world, 0.0);
     sys.step_holes(0.20);
     let carved_he = sys.density_at_world(center_world);
     assert!(
@@ -52,8 +102,9 @@ fn smoke_shaders_compile_and_render_voxel_cloud_with_he_and_bullet_holes() {
     // 3) Carve a bullet ray tunnel and verify cylindrical hole & 1.0s re-close (`smokeBulletChannels.ts`).
     let ray_start = center_world - Vec3::X * 200.0;
     let ray_end = center_world + Vec3::X * 200.0;
-    sys.add_bullet_tunnel(ray_start, ray_end, 20.0, 1.0);
-    sys.step_holes(0.05);
+    sys.add_bullet_tunnel(ray_start, ray_end, 0.05);
+    sys.step_holes(0.0);
+    assert!((sys.bullet_tunnels()[0].age_sec - 0.05).abs() < 1e-6);
     let carved_bullet = sys.density_at_world(center_world);
     assert!(
         carved_bullet < before * 0.2,
@@ -160,6 +211,14 @@ fn smoke_shaders_compile_and_render_voxel_cloud_with_he_and_bullet_holes() {
     );
     gpu.queue.submit(Some(enc.finish()));
     let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+    sys.step_holes(0.2);
+    let (start, tip) = sys.bullet_tunnels()[0].segment_world();
+    assert!(start.abs_diff_eq(ray_start + Vec3::Y * 2.5, 1e-4));
+    assert!(tip.abs_diff_eq(start + (ray_end - ray_start) * 2.5, 1e-4));
+    sys.step_holes(0.74);
+    assert_eq!(sys.bullet_tunnels().len(), 1);
+    sys.step_holes(0.02);
+    assert!(sys.bullet_tunnels().is_empty());
 }
 
 #[test]
@@ -258,7 +317,7 @@ fn smoke_probe_bake_and_128_procedural_noise() {
         "sun visibility mismatch: {pos_sun}"
     );
 
-    // Upload probes to smoke system and verify snapshot + fire bloom slot exports.
+    // Upload probes to smoke system and verify the occupancy snapshot.
     let probes = Arc::new(NativeActorProbes {
         volumes: vec![probe],
         grid: None,
@@ -278,9 +337,7 @@ fn smoke_probe_bake_and_128_procedural_noise() {
     assert_eq!(snap.len(), 1);
     assert_eq!(snap[0].density_grid.len(), SMOKE_GRID_EDGE.pow(3));
     assert_eq!(snap[0].core_grid.len(), SMOKE_GRID_EDGE.pow(3));
-    let bloom_slots = sys.smoke_slots_for_fire_bloom();
-    assert_eq!(bloom_slots.len(), 1);
-    assert_eq!(bloom_slots[0].slot, 0);
+    assert_eq!(snap[0].slot, 0);
 }
 
 #[test]
@@ -319,7 +376,7 @@ fn he_cavity_follows_decompiled_cs2_law() {
     let gpu = GpuContext::new(None).expect("headless Vulkan GPU context");
     let mut sys = VolumetricSmokeSystem::new_procedural(&gpu);
     for i in 0..7 {
-        sys.add_he_blast_hole(Vec3::X * i as f32);
+        sys.add_he_blast_hole(Vec3::X * i as f32, 0.0);
     }
     assert_eq!(sys.blast_holes().len(), 5);
     assert_eq!(sys.blast_holes()[0].position_world, Vec3::X * 2.0);
@@ -409,7 +466,7 @@ fn smoke_ray_uses_the_textured_volume_and_recorded_clock() {
         "let tinted = lit * c.dye_color.rgb;",
         "vec3<f32>(0.5 * (1.0 - c.light_flags.w))",
         "0.85 * mix(0.5, 2.0, acc.w)",
-        "acc += layer * ((1.0 - acc.w) * 0.5);",
+        "acc += layer * ((1.0 - acc.w) * max(weight - 1.0, 0.0));",
         "if (acc.w < 9.9999997e-06)",
         // vfx:517-526 bullet tunnels, vfx:636-648 HE carve.
         "* 0.05) * radius_scale)",
@@ -464,6 +521,7 @@ fn smoke_march_covers_the_clipped_endpoint_after_jitter() {
     assert!(wgsl.contains("const SMOKE_STEP: f32 = 6.0;"));
     assert!(wgsl.contains("let t_start = max(hit.x, 4.0) + jitter"));
     assert!(wgsl.contains("ceil((t_end - t_start) / SMOKE_STEP)"));
-    assert!(wgsl.contains("t = min(t + SMOKE_STEP, t_end);"));
+    assert!(wgsl.contains("segment_length = min(SMOKE_STEP, t_end - t);"));
+    assert!(wgsl.contains("let weight = segment_length * 0.25;"));
     assert!(wgsl.contains("const OPAQUE_STOP_ALPHA: f32 = 0.991;"));
 }

@@ -1,7 +1,13 @@
-use crate::{RenderCombatEvent, RenderTracerState, scene::RenderHitPose};
+use crate::{
+    RenderCombatEvent, RenderTracerState,
+    scene::{RenderHitPose, ScreenHitStyle},
+};
+use glam::{Vec2, Vec3};
 
 use super::{
     Result,
+    cadence::Burst,
+    drops::Drops,
     frames::ReplayFrames,
     wire::{
         Fidelity, MAX_COMBAT_EVENTS, MAX_FIRES, MAX_FIRES_PER_FRAME, MAX_HE, MAX_TRACES, Reader,
@@ -16,14 +22,17 @@ pub(super) struct Combat {
     pub(super) he: Vec<He>,
     pub(super) hurts: Vec<RenderCombatEvent>,
     pub(super) deaths: Vec<RenderCombatEvent>,
+    pub(super) drops: Drops,
 }
 
 #[derive(Debug)]
 pub(super) struct Fire {
     pub(super) tick: u32,
     pub(super) actor: u8,
-    weapon: u16,
+    pub(super) weapon: u16,
     silenced: bool,
+    shot_index: u32,
+    pub(super) ray: Option<crate::RenderFireRay>,
 }
 
 impl Fire {
@@ -34,6 +43,7 @@ impl Fire {
             weapon: None,
             weapon_item_def: Some(u32::from(self.weapon)),
             silenced: self.silenced,
+            ray: self.ray,
         }
     }
 }
@@ -43,7 +53,7 @@ pub(super) struct Trace {
     pub(super) tick: u32,
     pub(super) start: [f32; 3],
     pub(super) end: [f32; 3],
-    pub(super) attribution: Option<super::cadence::Attribution>,
+    pub(super) fire: Option<u32>,
 }
 
 impl Trace {
@@ -70,12 +80,12 @@ impl Trace {
             age_sec: Some(age as f32),
             ..Default::default()
         };
-        if let Some(attribution) = self.attribution {
-            let fire = &fires[attribution.fire as usize];
+        if let Some(index) = self.fire {
+            let fire = &fires[index as usize];
             tracer.player_id = Some(replay.player_id(fire.actor).to_owned());
             tracer.weapon_item_def = Some(u32::from(fire.weapon));
             tracer.silenced = fire.silenced;
-            tracer.shot_index = Some(attribution.shot_index);
+            tracer.shot_index = Some(fire.shot_index);
         }
         tracer
     }
@@ -105,25 +115,30 @@ impl Combat {
         let (fires, fire_frames) = read_fires(reader, replay)?;
         let he = read_he(reader, fidelity)?;
         let mut traces = read_traces(reader, fidelity)?;
+        let mut screen_hits = vec![HitCooldown::default(); replay.roster.len()];
         let hurts = read_events(reader, fidelity, |reader, tick| {
             let victim = actor(reader, replay)?;
             let shooter = attacker(reader, replay)?;
             let victim_id = replay.player_id(victim).to_owned();
             let attacker_id = shooter.map(|id| replay.player_id(id).to_owned());
             let hitgroup = u32::from(reader.u8()?);
+            let damage = f32::from(reader.u16()?);
+            let cooldown =
+                (damage > 0. && hitgroup != 0).then(|| &mut screen_hits[usize::from(victim)]);
             Ok(RenderCombatEvent::Hurt {
                 tick,
                 victim_id,
                 attacker_id,
                 hitgroup,
-                damage: f32::from(reader.u16()?),
+                damage,
                 armor_damage: f32::from(reader.u16()?),
-                hit_pose: hit_pose(replay, tick, victim, shooter),
+                hit_pose: hit_pose(replay, tick, victim, shooter, &traces, cooldown),
                 headshot: hitgroup == 1,
             })
         })?;
+        let mut drops = Drops::default();
         let deaths = read_events(reader, fidelity, |reader, tick| {
-            read_death(reader, replay, tick)
+            read_death(reader, replay, tick, &mut drops)
         })?;
         // Throw strength captured on the player drives the renderer; the sparse throw table
         // has no corresponding snapshot event. Validate it while advancing to the prop table.
@@ -141,6 +156,7 @@ impl Combat {
             he,
             hurts,
             deaths,
+            drops,
         })
     }
 }
@@ -152,6 +168,8 @@ fn hit_pose(
     tick: f64,
     victim: u8,
     shooter: Option<u8>,
+    traces: &[Trace],
+    cooldown: Option<&mut HitCooldown>,
 ) -> Option<RenderHitPose> {
     let frame = replay.frames.get(replay.frame_index(tick))?;
     let sample = |actor| {
@@ -161,19 +179,102 @@ fn hit_pose(
             eye.map_or(player.position, |e| e.position),
             player.duck,
             eye.map_or(player.yaw, |e| e.yaw),
+            eye.map_or(player.pitch, |e| e.pitch),
             eye.map(|e| e.eye_z).or(player.motion.eye_offset_z),
         ))
     };
-    let (victim_position, victim_duck, victim_yaw, _) = sample(victim)?;
+    let (victim_position, victim_duck, victim_yaw, pitch, _) = sample(victim)?;
     let attacker = shooter.and_then(sample);
-    Some(RenderHitPose {
+    let mut pose = RenderHitPose {
         victim_position,
         victim_duck,
         victim_yaw,
         attacker_position: attacker.map(|(position, ..)| position),
         attacker_duck: attacker.map_or(0.0, |(_, duck, ..)| duck),
         attacker_eye_z: attacker.and_then(|(.., eye_z)| eye_z),
-    })
+        blood_trace: None,
+        screen_hit: None,
+    };
+    let hits = super::tick_window(traces, tick, tick, |trace| f64::from(trace.tick));
+    pose.blood_trace = blood_trace(&pose, &traces[hits]);
+    if let (Some(cooldown), Some(from)) = (cooldown, pose.attacker_position) {
+        let [start, end] = pose.blood_trace.unwrap_or([from, victim_position]);
+        let delta = Vec3::from_array(start) - Vec3::from_array(end);
+        pose.screen_hit =
+            Some(cooldown.record(tick / replay.fidelity.tick_rate, delta, victim_yaw, pitch));
+    }
+    Some(pose)
+}
+
+/// Each victim has independent localplayer, localfrontenemy and localrearhit
+/// clocks. A rapid repeat uses only localfrontsimple and restarts all three.
+#[derive(Clone, Default)]
+struct HitCooldown {
+    front: Option<f64>,
+    rear: Option<f64>,
+    directional: Option<f64>,
+    facing: f32,
+}
+
+impl HitCooldown {
+    fn record(&mut self, time: f64, delta: Vec3, yaw: f32, pitch: f32) -> ScreenHitStyle {
+        let (sy, cy) = yaw.to_radians().sin_cos();
+        let (sp, cp) = pitch.to_radians().sin_cos();
+        let forward = Vec2::new(cy, sy);
+        // The dispatch substitutes view-forward Z for the incoming ray's Z
+        // after normalization. Its score can exceed one at a steep pitch.
+        let facing = cp * forward.dot(delta.normalize_or_zero().truncate()) + sp * sp;
+        let ready = |last: Option<f64>| last.is_none_or(|then| time - then > 0.2);
+        if facing > -0.8
+            && facing < 0.9
+            && (ready(self.directional) || (facing - self.facing).abs() > 0.2)
+        {
+            self.directional = Some(time);
+            self.facing = facing;
+            let ray = delta.truncate().normalize_or_zero();
+            let axes = Vec2::new(ray.perp_dot(forward), ray.dot(forward));
+            // The circle-to-square mapping on the unit rim reduces to
+            // clamping both components after scaling by sqrt(2).
+            let edge = (axes * std::f32::consts::SQRT_2).clamp(-Vec2::ONE, Vec2::ONE);
+            ScreenHitStyle::Directional {
+                edge: edge.to_array(),
+                facing,
+            }
+        } else if facing <= -0.8 && ready(self.rear) {
+            self.rear = Some(time);
+            ScreenHitStyle::Rear {
+                above: delta.z > 128. && delta.truncate().length_squared() < 512. * 512.,
+            }
+        } else if facing >= 0.9 && ready(self.front) {
+            self.front = Some(time);
+            ScreenHitStyle::Front
+        } else {
+            self.front = Some(time);
+            self.rear = Some(time);
+            self.directional = Some(time);
+            ScreenHitStyle::Simple
+        }
+    }
+}
+
+// Match both ends. Several players can fire on the same tick, and a wall
+// impact along the same ray does not identify a hit on this victim.
+fn blood_trace(pose: &RenderHitPose, traces: &[Trace]) -> Option<[[f32; 3]; 2]> {
+    let eye = Vec3::from_array(pose.attacker_position?)
+        + Vec3::Z
+            * crate::viewmodel_gpu::solve_pov_eye_height(pose.attacker_duck, pose.attacker_eye_z);
+    let victim = Vec3::from_array(pose.victim_position);
+    traces
+        .iter()
+        .filter_map(|trace| {
+            let start = Vec3::from_array(trace.start).distance_squared(eye);
+            let hit = Vec3::from_array(trace.end) - victim;
+            let lateral = hit.truncate().length_squared();
+            (start <= 24.0 * 24.0 && lateral <= 24.0 * 24.0 && (-8.0..=80.0).contains(&hit.z))
+                .then_some((start + lateral, [trace.start, trace.end]))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, trace)| trace)
 }
 
 fn actor(reader: &mut Reader<'_>, replay: &ReplayFrames) -> Result<u8> {
@@ -203,6 +304,7 @@ fn read_fires(reader: &mut Reader<'_>, replay: &ReplayFrames) -> Result<(Vec<Fir
     let mut previous_tick = replay.fidelity.start_tick;
     let mut fires = Vec::with_capacity(count);
     let mut fire_frames = Vec::with_capacity(count);
+    let mut bursts = vec![Burst::default(); replay.roster.len()];
     let mut frame_index = 0;
     let mut in_frame = 0;
     for _ in 0..count {
@@ -216,10 +318,24 @@ fn read_fires(reader: &mut Reader<'_>, replay: &ReplayFrames) -> Result<(Vec<Fir
         let weapon = reader.u16()?;
         let flags = reader.u8()?;
         require(
-            (1..u16::MAX).contains(&weapon) && flags <= 3,
+            (1..u16::MAX).contains(&weapon) && flags <= 7,
             "weapon fire fields",
         )?;
-        reader.optional(flags & 2 != 0, Reader::handle)?;
+        let entity = reader.optional(flags & 2 != 0, Reader::handle)?;
+        let shot_index =
+            bursts[usize::from(actor)].record(tick, replay.fidelity.tick_rate, weapon, entity);
+        let ray = reader.optional(flags & 4 != 0, |r| {
+            let origin = r.vector(f32::MAX)?;
+            let pitch = r.f32()?;
+            let yaw = r.f32()?;
+            require(pitch.is_finite() && yaw.is_finite(), "weapon fire angles")?;
+            Ok(crate::RenderFireRay {
+                origin,
+                pitch,
+                yaw,
+                shot_index,
+            })
+        })?;
         while replay.frames[frame_index].tick < tick {
             frame_index += 1;
             in_frame = 0;
@@ -231,6 +347,8 @@ fn read_fires(reader: &mut Reader<'_>, replay: &ReplayFrames) -> Result<(Vec<Fir
             actor,
             weapon,
             silenced: flags & 1 != 0,
+            shot_index,
+            ray,
         });
         fire_frames.push(frame_index);
     }
@@ -283,7 +401,7 @@ fn read_traces(reader: &mut Reader<'_>, fidelity: &Fidelity) -> Result<Vec<Trace
                 tick,
                 start,
                 end,
-                attribution: None,
+                fire: None,
             })
         })
         .collect()
@@ -372,17 +490,22 @@ fn read_death(
     reader: &mut Reader<'_>,
     replay: &ReplayFrames,
     tick: f64,
+    drops: &mut Drops,
 ) -> Result<RenderCombatEvent> {
-    let victim_id = replay.player_id(actor(reader, replay)?).to_owned();
+    let victim = actor(reader, replay)?;
+    let victim_id = replay.player_id(victim).to_owned();
     let attacker_id = attacker(reader, replay)?.map(|id| replay.player_id(id).to_owned());
     let item = reader.u16()?;
     let hitgroup = reader.u8()?;
     let _penetrated = reader.u8()?;
     let flags = reader.u8()?;
-    require(item != u16::MAX && flags <= 15, "death event fields")?;
+    require(item != u16::MAX && flags <= 31, "death event fields")?;
     let ragdoll = reader
         .optional(flags & 8 != 0, |r| Ragdoll::read(r, attacker_id.is_some()))?
         .unwrap_or_default();
+    if flags & 16 != 0 {
+        drops.read(reader, replay, victim, tick)?;
+    }
     Ok(RenderCombatEvent::Kill {
         tick,
         victim_id,
@@ -402,7 +525,7 @@ fn read_death(
     })
 }
 
-fn death_weapon(item: u16) -> Option<&'static str> {
+pub(super) fn death_weapon(item: u16) -> Option<&'static str> {
     Some(match item {
         1 => "deagle",
         2 => "elite",
@@ -472,8 +595,75 @@ fn death_weapon(item: u16) -> Option<&'static str> {
     })
 }
 
-impl Fire {
-    pub(super) fn weapon(&self) -> u16 {
-        self.weapon
+#[cfg(test)]
+#[test]
+fn local_hit_dispatch_uses_ray_elevation_and_repeat_cooldowns() {
+    use ScreenHitStyle::{Directional, Front, Rear, Simple};
+    let mut hits = HitCooldown::default();
+    // A steep incoming shot can be nearly straight ahead in yaw yet still
+    // trigger the directional spray at the top, leaving the front clock free.
+    let first = hits.record(0., Vec3::new(150., -63.74, 158.17), -18.92, -30.19);
+    let Directional { edge, facing } = first else {
+        panic!("expected a directional hit, got {first:?}");
+    };
+    assert!((facing - 0.872).abs() < 0.001);
+    assert!((edge[0] - 0.101).abs() < 0.002 && edge[1] == 1.);
+    for (tick, style) in [
+        (11, Front),
+        (21, Simple),
+        (30, Simple),
+        (70, Front),
+        (91, Front),
+    ] {
+        assert_eq!(hits.record(f64::from(tick) / 64., Vec3::X, 0., 0.), style);
     }
+    assert_eq!(hits.record(1.5, -Vec3::X, 0., 0.), Rear { above: false });
+    assert_eq!(hits.record(1.6, -Vec3::X, 0., 0.), Simple);
+    assert_eq!(
+        hits.record(2., Vec3::new(-300., 0., 150.), 0., 0.),
+        Rear { above: true }
+    );
+    assert_eq!(
+        hits.record(2.05, Vec3::Y, 0., 0.),
+        Directional {
+            edge: [-1., 0.],
+            facing: 0.
+        }
+    );
+    // A substantially different direction bypasses the directional clock.
+    assert!(matches!(
+        hits.record(2.1, Vec3::new(1., -1., 0.), 0., 0.),
+        Directional { .. }
+    ));
+    assert_eq!(hits.record(2.15, Vec3::new(1., -1., 0.), 0., 0.), Simple);
+}
+
+#[cfg(test)]
+#[test]
+fn blood_trace_rejects_another_shooter_and_a_wall_behind_the_victim() {
+    let pose = RenderHitPose {
+        victim_position: [110., 20., 0.],
+        victim_duck: 0.,
+        victim_yaw: 0.,
+        attacker_position: Some([0., 20., 0.]),
+        attacker_duck: 0.,
+        attacker_eye_z: Some(64.),
+        blood_trace: None,
+        screen_hit: None,
+    };
+    let trace = |start, end| Trace {
+        tick: 100,
+        start,
+        end,
+        fire: None,
+    };
+    let from = [0., 20., 64.];
+    let to = [102., 35., 48.];
+    let traces = [
+        trace([40., 20., 64.], to),
+        trace(from, [230., 20., 48.]),
+        trace(from, to),
+    ];
+    assert!(blood_trace(&pose, &traces[..2]).is_none());
+    assert_eq!(blood_trace(&pose, &traces), Some([from, to]));
 }

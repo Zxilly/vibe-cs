@@ -12,6 +12,8 @@ use std::{
 use thiserror::Error;
 
 #[cfg(test)]
+pub(crate) mod test_textures;
+#[cfg(test)]
 mod tests;
 mod vulkan_init;
 

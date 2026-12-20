@@ -54,36 +54,7 @@ pub fn sample_map_wind(wind: Option<&NativeWind>, seconds: f32) -> f32 {
     lerp(base, peak, env)
 }
 
-/// Fits an analytic catenary `(q, offset, scale)` to a rope span in Y-up world coordinates.
-#[must_use]
-pub fn rope_catenary(horizontal: f32, rise: f32, slack: f32) -> (f32, f32, f32) {
-    if horizontal < 0.01 || slack <= 0.0 {
-        return (0.0, 0.0, 0.0);
-    }
-    let chord = horizontal.hypot(rise);
-    let arc = chord + horizontal * slack.min(3.0) * 0.014;
-    let ratio = ((arc - rise) * (arc + rise)).max(0.0).sqrt() / horizontal;
-    let mut lo = 0.0f32;
-    let mut hi = 8.0f32;
-    for _ in 0..24 {
-        let q = f32::midpoint(lo, hi);
-        if q.abs() < 1e-6 || q.sinh() / q < ratio {
-            lo = q;
-        } else {
-            hi = q;
-        }
-    }
-    let q = f32::midpoint(lo, hi);
-    let offset = (rise / arc.max(1e-5)).clamp(-0.999_99, 0.999_99).atanh();
-    let scale = if q > 1e-6 {
-        horizontal / (2.0 * q)
-    } else {
-        0.0
-    };
-    (q, offset, scale)
-}
-
-/// GPU catenary rope/cable ribbon mesh and draw uniforms built from [`NativeAmbient`].
+/// GPU cable ribbon mesh and draw uniforms built from [`NativeAmbient`].
 pub struct GpuAmbientRopes {
     pub vertex_buf: wgpu::Buffer,
     pub index_buf: wgpu::Buffer,
@@ -115,16 +86,8 @@ impl GpuAmbientRopes {
         let mut indices = Vec::new();
 
         for seg in &ambient.ropes {
-            let start = source_to_world(seg.start);
-            let end = source_to_world(seg.end);
-            let span = end - start;
-            let len = span.length();
-            if len < 0.001 {
-                continue;
-            }
-            let horiz = span.x.hypot(span.z);
-            let (cat_q, offset, scale) = rope_catenary(horiz, span.y, seg.slack);
-            let subs = usize::from(seg.subdivisions).clamp(1, 64);
+            let points = &seg.particles;
+            let last = points.len() - 1;
             let material = seg.cable_material.unwrap_or_default();
             let tint = Vec3::from_array(ambient_srgb_to_linear(seg.color))
                 * Vec3::from_array(material.albedo_tint);
@@ -133,9 +96,12 @@ impl GpuAmbientRopes {
                 .map(|color| Vec3::from_array(ambient_srgb_to_linear(color)) * tint);
 
             let base_vert = verts.len() as u32;
-            for step in 0..=subs {
-                let frac = step as f32 / subs as f32;
-                let pos = start.lerp(end, frac);
+            for (step, &point) in points.iter().enumerate() {
+                let frac = step as f32 / last as f32;
+                // cables.vfx evaluates the Catmull-Rom endpoints and duplicates
+                // the pins for the missing neighbours of the first/last knot.
+                let prev = source_to_world(points[step.saturating_sub(1)]);
+                let next = source_to_world(points[(step + 1).min(last)]);
                 let r_side = (seg.width * 0.5)
                     * (seg.radius_scales[0][0] * (1.0 - frac) + seg.radius_scales[1][0] * frac);
                 let r_up = (seg.width * 0.5)
@@ -144,15 +110,14 @@ impl GpuAmbientRopes {
 
                 for side in [-1.0f32, 1.0f32] {
                     verts.push(RopeVertex {
-                        pos: pos.to_array(),
-                        span: span.to_array(),
-                        curve: [frac, cat_q, offset, scale],
+                        pos: source_to_world(point).to_array(),
+                        tangent: (next - prev).to_array(),
                         cable: [r_side, r_up],
                         color: pack_rope_vertex_color(albedo, material, side),
                     });
                 }
             }
-            for step in 0..subs as u32 {
+            for step in 0..last as u32 {
                 let i0 = base_vert + step * 2;
                 let i1 = i0 + 1;
                 let i2 = i0 + 2;
@@ -247,9 +212,9 @@ mod tests {
         };
         let albedo = Vec3::new(100.0, 513.0, 2048.0) / 4095.0;
         let mut vertex = RopeVertex::zeroed();
-        let color_attribute = RopeVertex::LAYOUT.attributes[4];
+        let color_attribute = RopeVertex::LAYOUT.attributes[3];
         assert_eq!(color_attribute.format, wgpu::VertexFormat::Float32x4);
-        assert_eq!(color_attribute.shader_location, 4);
+        assert_eq!(color_attribute.shader_location, 3);
         for side in [-1.0, 1.0] {
             vertex.color = pack_rope_vertex_color(albedo, material, side);
             let bytes = bytemuck::bytes_of(&vertex);

@@ -1,30 +1,5 @@
-// Authentic CS2 Molotov & Incendiary Ground Fire Shader (`fire.wgsl`).
-//
-// Faithful native Vulkan WGSL port of CS2's decompiled `particle_spritecard.frag.slang`,
-// `inferno_pc_50_ps`, and smoke-occluded effects bloom (`968dc392:groundFireShader.ts`,
-// `utilityEffectShaders.ts`, `fireBloomSmoke.ts`):
-// - Pass 1 (`vs_field` / `fs_field`): Depth-reconstructed projected ground inferno field
-//   evaluating up to 64 burning flame sites modulated by CS2's 128^3 Worley-Perlin 3D noise.
-// - Pass 2 (`vs_fire` / `fs_fire`): Exact CS2 `fire_gradient` & `outline_gradient` blackbody /
-//   Molotov blackbody perimeter / Incendiary cyan color ramps with sRGB luminance lookup, per-kind
-//   soft depth fade, additive core emission, and premultiplied alpha-blended perimeter trails.
-// - Pass 3 (`vs_fire` / `fs_fire_bloom`): Dedicated CS2 fire bloom pass using `molotov_radiance.y`
-//   (warm bloom) and `.w` (gas bloom), CT ignition bloom gain `16.0`, and `fireBloomSmoke.ts`
-//   volumetric smoke raymarch transmission so fire blooms vibrantly without leaking through smoke.
-
-const INFERNO_MAX_SITES: u32 = 64u;
-const MAX_BLOOM_SMOKE_SLOTS: u32 = 8u;
-const SMOKE_SPAN: f32 = 640.0;
-const SMOKE_SLOT_EDGE: f32 = 34.0;
-const SMOKE_OPTICAL_GAIN: f32 = 6.25; // 50.0 / 8.0 (`smokeField.ts::SMOKE_OPTICAL_GAIN`)
-const BLOOM_SMOKE_STEP_SIZE: f32 = 10.0; // SMOKE_CELL / 2
-const BLOOM_SMOKE_MAX_STEPS: u32 = 113u; // ceil(sqrt(3) * 640 / 10) + 2
-// Same core/fringe extinction as the visible smoke raymarch (`smoke_ray.wgsl` fs_main):
-// `ext = 0.98 * op^2 * (fringe * 0.15 + core * 0.22)`.
-const SMOKE_CORE_EXTINCTION: f32 = 0.22;
-const SMOKE_FRINGE_EXTINCTION: f32 = 0.15;
-const SMOKE_EXTINCTION_SCALE: f32 = 0.98;
-const BLOOM_SMOKE_OPAQUE_DEPTH: f32 = 8.0;
+// Ground inferno material, mixed-resolution fire sprites and isolated bloom.
+// Both sprite passes sample the current volumetric smoke ray at the card depth.
 
 const LUMA: vec3<f32> = vec3<f32>(0.2125, 0.7154, 0.0721);
 const RGB_ALPHA_LUMA: vec3<f32> = vec3<f32>(0.299, 0.587, 0.114);
@@ -41,51 +16,20 @@ const KIND_INCENDIARY_GAS: u32 = 8u;
 const KIND_CT_IGNITION_BURST: u32 = 9u;
 const KIND_CT_IGNITION_SPRAY: u32 = 10u;
 const KIND_SOOT: u32 = 11u;
+const KIND_INCENDIARY_SPARKS: u32 = 12u;
+const KIND_INCENDIARY_SURFACE: u32 = 13u;
+const KIND_CT_IGNITION_SPARKS: u32 = 14u;
+const KIND_INCENDIARY_FLAME_SPARKS: u32 = 15u;
+const KIND_IMPACT_DEBRIS: u32 = 16u;
 
-struct FireFrameUniforms {
-    view_proj: mat4x4<f32>,
-    inv_view_proj: mat4x4<f32>,
-    eye_pos: vec4<f32>,          // xyz = eye world pos, w = time_sec
-    depth_params: vec4<f32>,     // x = z_near, y = z_far, z = soft_depth_enabled, w = has_native_sheets
-    viewport_rect: vec4<f32>,    // x = vp_x, y = vp_y, z = vp_w, w = vp_h
-    clip_plane: vec4<f32>,       // cutaway clip plane
-    molotov_radiance: vec4<f32>, // x = warm_direct, y = warm_bloom, z = gas_direct, w = gas_bloom
-    sprite_sun: vec4<f32>,       // xyz = spritecard per-vertex sun (no N.L)
-    sprite_ambient: vec4<f32>,   // xyz = spritecard isotropic ambient, w = m_flDiffuseAmount
-};
-
-struct BloomSmokeSlotGpu {
-    origin_opacity: vec4<f32>,   // xyz = world origin, w = opacity (< 0 => opaque box sentinel)
-    aabb_min_slot: vec4<f32>,    // xyz = world AABB min, w = atlas_slot (0..7)
-    aabb_max_mix: vec4<f32>,     // xyz = world AABB max, w = field_mix (0..1)
-};
-
-struct FireBloomSmokeUniforms {
-    counts: vec4<u32>,           // x = smoke_slot_count (0..8), yzw = pad
-    slots: array<BloomSmokeSlotGpu, 8>,
-};
-
-struct InfernoFieldUniforms {
-    sites: array<vec4<f32>, 64>, // xyz = world Y-up site pos, w = birth offset sec
-    params: vec4<f32>,           // x = site_count, y = fire_age, z = strength, w = is_incendiary
-    tint: vec4<f32>,             // rgb = molten/scorch tint, w = pad
-    box_min: vec4<f32>,          // xyz = world AABB min
-    box_max: vec4<f32>,          // xyz = world AABB max
-};
-
-@group(0) @binding(0) var<uniform> frame: FireFrameUniforms;
 @group(0) @binding(1) var scene_depth: texture_depth_2d;
-@group(0) @binding(2) var smoke_noise_3d: texture_3d<f32>;
 @group(0) @binding(3) var linear_clamp: sampler;
 @group(0) @binding(4) var linear_repeat: sampler;
-@group(0) @binding(5) var<uniform> bloom_smoke: FireBloomSmokeUniforms;
-@group(0) @binding(6) var smoke_voxel_atlas_3d: texture_3d<f32>;
+@group(0) @binding(5) var smoke_moments: texture_2d<f32>;
 
-// Group 1 binding 0 for field pass:
-@group(1) @binding(0) var<uniform> field_u: InfernoFieldUniforms;
-
-// Group 1 binding 1 for sprite pass (separate pipeline layout):
-@group(1) @binding(1) var sprite_tex: texture_2d<f32>;
+// Each motion atlas has a frame table independent of the color atlas.
+@group(1) @binding(0) var sprite_tex: texture_2d<f32>;
+@group(1) @binding(1) var sprite_flow: texture_2d<f32>;
 
 fn smooth_range(lo: f32, hi: f32, x: f32) -> f32 {
     let denom = hi - lo;
@@ -175,89 +119,35 @@ fn outline_gradient(x: f32, incendiary: bool) -> vec3<f32> {
     return srgb_to_linear(color / 255.0);
 }
 
-fn incendiary_center_gradient(x: f32) -> vec3<f32> {
-    var ramp = mix(vec3<f32>(0.0), vec3<f32>(32.0, 203.0, 183.0), clamp(x / 0.400517, 0.0, 1.0));
+fn incendiary_center_gradient(x: f32, low: vec3<f32>) -> vec3<f32> {
+    var ramp = mix(vec3<f32>(0.0), low, clamp(x / 0.400517, 0.0, 1.0));
     ramp = mix(ramp, vec3<f32>(222.0, 199.0, 109.0), clamp((x - 0.400517) / (0.751938 - 0.400517), 0.0, 1.0));
     ramp = mix(ramp, vec3<f32>(255.0, 255.0, 189.0), clamp((x - 0.751938) / (1.0 - 0.751938), 0.0, 1.0));
     return srgb_to_linear(ramp / 255.0);
 }
 
-// ── Smoke-Occluded Fire Bloom Transmission (`968dc392:fireBloomSmoke.ts::tslFireBloomTransmission`) ──
-
-fn eval_fire_bloom_smoke_transmission(world_pos: vec3<f32>) -> f32 {
-    let count = min(bloom_smoke.counts.x, MAX_BLOOM_SMOKE_SLOTS);
-    if (count == 0u) {
-        return 1.0;
+// Evaluate each half-resolution ray separately before interpolating. The
+// raymarch records entry/exit view depth and actual opacity after holes,
+// turbulence and fading. Inside the interval we approximate optical depth
+// as linear, as for translucent tracers. Outside, use the exact endpoints.
+fn fire_smoke_transmission(full_pixel: vec2f, depth: f32) -> f32 {
+    if (frame.depth_params.w < 0.5) {
+        return 1.;
     }
-
-    var pass_t: f32 = 1.0;
-    let offset = world_pos - frame.eye_pos.xyz;
-    let reach = length(offset);
-    let ray = offset / max(reach, 1e-6);
-    let inv_ray = mix(vec3<f32>(-1.0), vec3<f32>(1.0), step(vec3<f32>(0.0), ray))
-        / max(abs(ray), vec3<f32>(1e-8));
-    let total_z = SMOKE_SLOT_EDGE * f32(MAX_BLOOM_SMOKE_SLOTS);
-
-    for (var slot: u32 = 0u; slot < MAX_BLOOM_SMOKE_SLOTS; slot = slot + 1u) {
-        if (slot >= count || pass_t <= 0.0) {
-            break;
-        }
-        let s = bloom_smoke.slots[slot];
-        let a = (s.aabb_min_slot.xyz - frame.eye_pos.xyz) * inv_ray;
-        let b = (s.aabb_max_mix.xyz - frame.eye_pos.xyz) * inv_ray;
-        let enter = min(a, b);
-        let leave = max(a, b);
-        let first = max(0.0, max(enter.x, max(enter.y, enter.z)));
-        let last = min(reach, min(leave.x, min(leave.y, leave.z)));
-        if (last > first) {
-            let opacity = s.origin_opacity.w;
-            if (opacity < 0.0) {
-                pass_t = 0.0;
-            } else {
-                let span = last - first;
-                let steps = ceil(span / BLOOM_SMOKE_STEP_SIZE);
-                let step_len = span / max(steps, 1.0);
-                var optical_depth: f32 = 0.0;
-                var blocked: bool = false;
-                let phase = clamp(s.aabb_max_mix.w, 0.0, 1.0);
-                let atlas_slot = s.aabb_min_slot.w;
-
-                for (var i: u32 = 0u; i < BLOOM_SMOKE_MAX_STEPS; i = i + 1u) {
-                    let fi = f32(i);
-                    if (fi >= steps) {
-                        break;
-                    }
-                    let dist = first + (fi + 0.5) * step_len;
-                    let p = frame.eye_pos.xyz - s.origin_opacity.xyz + ray * dist;
-                    let uvw = vec3<f32>(p.x, -p.z, p.y) / SMOKE_SPAN + vec3<f32>(0.5);
-                    let inner_xy = (clamp(uvw.xy, vec2<f32>(0.0), vec2<f32>(1.0)) * 32.0 + 1.0) / SMOKE_SLOT_EDGE;
-                    let inner_z = (atlas_slot * SMOKE_SLOT_EDGE + clamp(uvw.z, 0.0, 1.0) * 32.0 + 1.0) / total_z;
-                    let history = textureSampleLevel(
-                        smoke_voxel_atlas_3d,
-                        linear_clamp,
-                        vec3<f32>(inner_xy, inner_z),
-                        0.0,
-                    );
-                    let core = mix(history.z, history.w, phase);
-                    let expanded = mix(history.x, history.y, phase);
-                    let contact = smoothstep(10.0, 40.0, span - (fi + 0.5) * step_len);
-                    let density = min(1.0, mix(core, max(core, expanded), contact) * SMOKE_OPTICAL_GAIN);
-                    optical_depth = optical_depth + density * step_len * 0.22 * opacity * opacity;
-                    if (optical_depth >= BLOOM_SMOKE_OPAQUE_DEPTH) {
-                        blocked = true;
-                        break;
-                    }
-                }
-                if (blocked) {
-                    pass_t = 0.0;
-                } else {
-                    pass_t = pass_t * exp2(-optical_depth);
-                }
-            }
-        }
+    let pixel = full_pixel * 0.5 - 0.5;
+    let base = vec2i(floor(pixel));
+    let limit = vec2i(textureDimensions(smoke_moments)) - 1;
+    let f = fract(pixel);
+    var visibility = 0.;
+    for (var i = 0; i < 4; i++) {
+        let offset = vec2i(i & 1, i >> 1);
+        let m = textureLoad(smoke_moments, clamp(base + offset, vec2i(0), limit), 0);
+        let fraction = saturate((depth - m.z) / max(m.y - m.z, 0.001));
+        let w = select(1. - f, f, offset == vec2i(1));
+        let partial = pow(max(1. - m.w, 1e-4), fraction);
+        visibility += w.x * w.y * select(partial, 1. - m.w, fraction >= 1.);
     }
-
-    return pass_t;
+    return saturate(visibility);
 }
 
 // ── Pass 1: Projected Ground Inferno Field (`inferno_pc_50_ps`) ──
@@ -286,83 +176,36 @@ fn fs_field(in: FieldOut) -> @location(0) vec4<f32> {
     let dims = vec2<i32>(textureDimensions(scene_depth, 0));
     let pix = clamp(vec2<i32>(in.clip_pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
     let depth = textureLoad(scene_depth, pix, 0);
-    if (depth >= 0.9999) {
-        discard;
-    }
-
     let vp_origin = frame.viewport_rect.xy;
     let vp_size = max(frame.viewport_rect.zw, vec2<f32>(1.0));
     let uv = clamp((in.clip_pos.xy - vp_origin) / vp_size, vec2<f32>(0.0), vec2<f32>(1.0));
-    let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-    let world_h = frame.inv_view_proj * vec4<f32>(ndc.x, ndc.y, depth, 1.0);
-    let receiver = world_h.xyz / world_h.w;
-
-    if (dot(receiver, frame.clip_plane.xyz) + frame.clip_plane.w < 0.0) {
-        discard;
-    }
-    if (
-        receiver.x < field_u.box_min.x || receiver.y < field_u.box_min.y || receiver.z < field_u.box_min.z ||
-        receiver.x > field_u.box_max.x || receiver.y > field_u.box_max.y || receiver.z > field_u.box_max.z
-    ) {
-        discard;
-    }
-
-    let site_count = min(u32(field_u.params.x + 0.5), INFERNO_MAX_SITES);
-    let fire_age = field_u.params.y;
-    let strength = field_u.params.z;
-
-    var field_alpha: f32 = 0.0;
-    for (var i: u32 = 0u; i < site_count; i = i + 1u) {
-        let site = field_u.sites[i];
-        let raw_delta = receiver - site.xyz;
-        let delta = vec3<f32>(raw_delta.x, raw_delta.y * 2.0, raw_delta.z);
-        let site_age = fire_age - site.w;
-        let dist_to_field = length(delta) - site_age;
-        if (dist_to_field >= 100.0) {
-            continue;
-        }
-        let weight = smooth_range(100.0, 50.0, dist_to_field)
-            * smooth_range(0.0, 1.0, site_age)
-            * smooth_range(6.5, 5.5, site.w);
-        field_alpha = max(field_alpha, weight);
-    }
-
-    field_alpha = field_alpha * smooth_range(0.0, 0.5, fire_age);
-    if (field_alpha > 0.0) {
-        let noise_z = receiver.y + smooth_range(7.0, 0.0, fire_age) * 100.0;
-        let noise_pos = vec3<f32>(receiver.x, -receiver.z, noise_z);
-        let noise = textureSampleLevel(smoke_noise_3d, linear_repeat, noise_pos * 0.007, 0.0).rg;
-        field_alpha = clamp((noise.y + field_alpha) * field_alpha, 0.0, 1.0)
-            * (0.85 + noise.x * 0.1);
-    }
-    field_alpha = field_alpha * smooth_range(20.0, 6.0, fire_age);
-    if (field_alpha < 0.0001) {
-        discard;
-    }
-
-    return vec4<f32>(field_u.tint.rgb, field_alpha) * strength;
+    return eval_inferno_at_depth(uv, depth);
 }
 
 // ── Pass 2 & 3: CS2 Fire Sprites, Rising Perimeter Outline Trails & Smoke-Occluded Bloom ──
 
 struct FireSpriteVertex {
     @location(0) pos: vec3<f32>,
-    @location(1) uv: vec2<f32>,
+    @location(1) uv: vec4<f32>,
     @location(2) color: vec4<f32>,  // rgb = linear particle tint, a = particle opacity/intensity
-    // x = kind code (0..10)
+    // x = FireShaderKind
     // y = extra (IncendiaryGas alpha ref)
     // z = cover (0.0 additive core, 0.45 premultiplied alpha-blended outline trails)
     // w = depth_fade_width
     @location(3) params: vec4<f32>,
+    @location(4) flow_uv: vec4<f32>,
+    @location(5) animation: vec3<f32>,
 };
 
 struct FireSpriteOut {
     @builtin(position) clip_pos: vec4<f32>,
     @location(0) world_pos: vec3<f32>,
-    @location(1) uv: vec2<f32>,
+    @location(1) uv: vec4<f32>,
     @location(2) color: vec4<f32>,
     @location(3) params: vec4<f32>,
     @location(4) view_depth: f32,
+    @location(5) flow_uv: vec4<f32>,
+    @location(6) @interpolate(flat) animation: vec3<f32>,
 };
 
 @vertex
@@ -374,33 +217,70 @@ fn vs_fire(in: FireSpriteVertex) -> FireSpriteOut {
     out.uv = in.uv;
     out.color = in.color;
     out.params = in.params;
+    out.flow_uv = in.flow_uv;
+    out.animation = in.animation;
     out.view_depth = clip.w;
     return out;
 }
 
 fn sprite_depth_fade(clip_xy: vec2<f32>, view_depth: f32, fade_width: f32) -> f32 {
-    if (frame.depth_params.z < 0.5 || fade_width <= 0.05) {
+    if (frame.depth_params.z < 0.5) {
         return 1.0;
     }
     let dims = vec2<i32>(textureDimensions(scene_depth, 0));
     let pix = clamp(vec2<i32>(clip_xy), vec2<i32>(0), dims - vec2<i32>(1));
     let raw_d = textureLoad(scene_depth, pix, 0);
-    if (raw_d >= 0.9999) {
+    if (raw_d >= 1.0) {
         return 1.0;
     }
     let z_near = max(frame.depth_params.x, 0.5);
     let z_far = max(frame.depth_params.y, z_near + 10.0);
     let surface_z = linearize_depth(raw_d, z_near, z_far);
     let gap = surface_z - max(view_depth, z_near);
+    // The half-size pass has no depth attachment. Solid debris still
+    // needs an opaque depth test when soft intersections are disabled.
+    if (fade_width <= 0.05) {
+        return select(0., 1., gap >= 0.);
+    }
     return smooth_range(0.0, fade_width, gap);
 }
 
+fn sample_fire_card(in: FireSpriteOut, kind: u32, bloom: bool) -> vec4<f32> {
+    let flow_dx = dpdx(in.flow_uv);
+    let flow_dy = dpdy(in.flow_uv);
+    let t = in.animation.z;
+    var a = in.uv.xy;
+    var b = in.uv.zw;
+    // spritecard S_MOTION_VECTORS reads signed displacements from G and A.
+    // The ground filler sparks have no motion input. The center fire disables
+    // it on the effects bloom renderer only.
+    let has_motion = kind != KIND_INCENDIARY_SPARKS && !(bloom && kind == KIND_INCENDIARY_CENTER);
+    if (has_motion && t > 0.0 && any(in.animation.xy != vec2<f32>(0.0))) {
+        let flow_a = textureSampleGrad(sprite_flow, linear_clamp, in.flow_uv.xy, flow_dx.xy, flow_dy.xy).ga;
+        let flow_b = textureSampleGrad(sprite_flow, linear_clamp, in.flow_uv.zw, flow_dx.zw, flow_dy.zw).ga;
+        a -= (flow_a * 2.0 - 1.0) * in.animation.xy * t;
+        b += (flow_b * 2.0 - 1.0) * in.animation.xy * (1.0 - t);
+    }
+    // spritecard samples the authored mip chain after displacing the UVs.
+    let first = textureSample(sprite_tex, linear_clamp, a);
+    let dx = dpdx(b);
+    let dy = dpdy(b);
+    if (t <= 0.0) {
+        return first;
+    }
+    let second = textureSampleGrad(sprite_tex, linear_clamp, b, dx, dy);
+    // Even the spark VPCFs with MaxLuminanceBlendingSequence0 run a lerp.
+    // The compiled shader tests (flags & 65536) == 1, folded away on D3D11.
+    return mix(first, second, t);
+}
+
 fn shade_fire_sprite(in: FireSpriteOut, bloom: bool) -> vec4<f32> {
+    let kind = u32(in.params.x + 0.5);
+    let texel = sample_fire_card(in, kind, bloom);
     if (dot(in.world_pos, frame.clip_plane.xyz) + frame.clip_plane.w < 0.0) {
         discard;
     }
 
-    let kind = u32(in.params.x + 0.5);
     let extra = in.params.y;
     // Bloom keeps soot at full cover so it writes `(0, a)` and occludes flame bloom behind it.
     let bloom_cover = select(select(0.0, 0.5, kind == KIND_INCENDIARY_OUTLINE), 1.0, kind == KIND_SOOT);
@@ -409,39 +289,51 @@ fn shade_fire_sprite(in: FireSpriteOut, bloom: bool) -> vec4<f32> {
     let particle_tint = in.color.rgb;
     let particle_alpha = in.color.a;
 
-    let texel = textureSample(sprite_tex, linear_clamp, in.uv);
-    var depth_xy = in.clip_pos.xy;
-    if (bloom) {
-        let clip = frame.view_proj * vec4<f32>(in.world_pos, 1.0);
-        if (abs(clip.w) > 1e-5) {
-            let ndc = clip.xy / clip.w;
-            let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-            depth_xy = frame.viewport_rect.xy + uv * frame.viewport_rect.zw;
-        }
-    }
-    let dfade = sprite_depth_fade(depth_xy, in.view_depth, fade_width);
+    // BC6H stores coverage in RGB and samples alpha as 1. A replacement
+    // sprite stores its radial mask in alpha, with white RGB even at the edge.
+    let rgb_mask = clamp(dot(texel.rgb, RGB_ALPHA_LUMA), 0.0, 1.0) * texel.a;
+    // The color and bloom passes have different footprints. Reproject the
+    // fragment to the full-resolution depth image in both passes.
+    let clip = frame.view_proj * vec4<f32>(in.world_pos, 1.0);
+    let uv = clip.xy / max(clip.w, 1e-5) * vec2<f32>(0.5, -0.5) + 0.5;
+    let depth_xy = frame.viewport_rect.xy + uv * frame.viewport_rect.zw;
+    let bias = select(0.0, 10.0, kind == KIND_CT_IGNITION_BURST);
+    let dfade = sprite_depth_fade(depth_xy, in.view_depth - bias, fade_width);
 
     var out_col: vec3<f32> = vec3<f32>(0.0);
     var out_str: f32 = 0.0;
     var clamp_weighted: bool = false;
 
     if (kind == KIND_CT_IGNITION_BURST) {
-        let burst_alpha = select(texel.a, dot(texel.rgb, RGB_ALPHA_LUMA), bloom);
+        let burst_alpha = select(texel.a, dot(texel.rgb, RGB_ALPHA_LUMA) * texel.a, bloom);
         if (burst_alpha <= 0.0) {
             discard;
         }
         if (bloom) {
             let bloom_tint = srgb_to_linear(vec3<f32>(248.0, 135.0, 109.0) / 255.0);
-            out_col = texel.rgb * bloom_tint * particle_tint * 16.0;
+            out_col = texel.rgb * bloom_tint * particle_tint * 3.0;
         } else {
             out_col = texel.rgb * particle_tint * 2.0;
         }
         out_str = burst_alpha * dfade;
         clamp_weighted = true;
     } else if (kind == KIND_CT_IGNITION_SPRAY) {
-        out_col = texel.rgb * particle_tint * 8.0;
-        out_str = texel.a * dfade;
+        // spritecard's RGBA lookups use the sRGB luminance of the preceding
+        // layer times its alpha. The second lookup replaces the first in linear light.
+        let ramp = dot(linear_to_srgb(texel.rgb * texel.a), LUMA);
+        let cold = incendiary_center_gradient(ramp, vec3<f32>(32.0, 203.0, 183.0));
+        let warm_ramp = dot(linear_to_srgb(cold * texel.a), LUMA);
+        let warm = incendiary_center_gradient(warm_ramp, vec3<f32>(255.0, select(140.0, 76.0, bloom), 0.0));
+        let scale = srgb_to_linear(vec3<f32>(163.0 / 255.0));
+        out_col = (cold * particle_tint.b + warm * particle_tint.r) * scale * 2.0;
+        out_str = select(texel.a, 0.0, bloom && texel.a < extra) * dfade;
         clamp_weighted = true;
+    } else if (kind == KIND_IMPACT_DEBRIS) {
+        out_col = texel.rgb * particle_tint;
+        out_str = select(texel.a, 0.0, bloom) * dfade;
+    } else if (kind == KIND_CT_IGNITION_SPARKS) {
+        out_col = mix(particle_tint, vec3<f32>(dot(particle_tint, LUMA)), 0.2) * 8.0;
+        out_str = texel.r * texel.a * dfade;
     } else if (kind == KIND_MOLOTOV_GAS) {
         let hot = texel.rgb * particle_tint;
         if (bloom) {
@@ -466,11 +358,30 @@ fn shade_fire_sprite(in: FireSpriteOut, bloom: bool) -> vec4<f32> {
             out_str = min(1.0, tex_alpha * tex_alpha * 2.0) * dfade;
         }
     } else if (kind == KIND_INCENDIARY_OUTLINE) {
-        let tex_alpha = clamp(dot(texel.rgb, RGB_ALPHA_LUMA), 0.0, 1.0);
-        let ramp = dot(linear_to_srgb(max(texel.rgb * tex_alpha, vec3<f32>(0.0))), LUMA);
-        out_col = outline_gradient(ramp, true) * particle_tint;
-        out_str = tex_alpha * dfade;
+        // The first layer derives alpha from RGB. The RGBA lookup then
+        // measures sRGB luminance after applying that layer's alpha.
+        let ramp = dot(linear_to_srgb(texel.rgb * rgb_mask), LUMA);
+        let tint = outline_gradient(ramp, true) * particle_tint;
+        out_col = mix(tint, vec3<f32>(dot(tint, LUMA)), 0.15);
+        out_str = rgb_mask * dfade;
         clamp_weighted = true;
+    } else if (kind == KIND_INCENDIARY_FLAME_SPARKS) {
+        let cold = srgb_to_linear(vec3<f32>(80.0,143.0,220.0) / 255.0);
+        out_col = particle_tint * select(vec3<f32>(12.0), cold * 6.0, bloom);
+        let spark = texel.r * texel.a;
+        out_str = select(0.0, spark, spark > extra) * dfade;
+    } else if (kind == KIND_INCENDIARY_SPARKS) {
+        // RALPHA broadcasts the BC4 red channel to both the color and alpha.
+        let tint = mix(particle_tint, vec3<f32>(dot(particle_tint, LUMA)), select(0.3, 0.0, bloom));
+        out_col = tint * texel.r * 12.0;
+        let spark = texel.r * texel.a;
+        out_str = select(0.0, spark, spark > extra) * dfade;
+    } else if (kind == KIND_INCENDIARY_SURFACE) {
+        // The surface gradient layer is disabled. The authored texture
+        // carries its own color, with self illumination 3 and overbright 2.
+        let hot = texel.rgb * particle_tint;
+        out_col = mix(hot, vec3<f32>(dot(hot, LUMA)), 0.15) * 6.0;
+        out_str = texel.a * dfade;
     } else if (kind == KIND_INCENDIARY_GAS) {
         let hot = texel.rgb * particle_tint;
         let gain = select(3.0, 4.0, bloom);
@@ -478,21 +389,20 @@ fn shade_fire_sprite(in: FireSpriteOut, bloom: bool) -> vec4<f32> {
         out_str = select(0.0, texel.a, texel.a > extra) * dfade;
         clamp_weighted = true;
     } else if (kind == KIND_INCENDIARY_FLAME) {
-        let alpha = clamp(dot(texel.rgb, RGB_ALPHA_LUMA), 0.0, 1.0);
-        let ramp = dot(linear_to_srgb(max(texel.rgb * alpha, vec3<f32>(0.0))), LUMA);
+        let ramp = dot(linear_to_srgb(max(texel.rgb * rgb_mask, vec3<f32>(0.0))), LUMA);
         let hot = texel.rgb * particle_tint * mix(vec3<f32>(1.0), fire_gradient(ramp, true), 0.5);
         let desat = select(0.3, 0.2, bloom);
         let gain = select(3.0, 2.0, bloom);
         out_col = mix(hot, vec3<f32>(dot(hot, LUMA)), desat) * gain;
-        out_str = alpha * dfade;
+        out_str = rgb_mask * dfade;
         clamp_weighted = true;
     } else if (kind == KIND_INCENDIARY_CENTER) {
         let lum = dot(linear_to_srgb(max(texel.rgb * texel.a, vec3<f32>(0.0))), LUMA);
-        let tint = incendiary_center_gradient(lum);
-        let fire = particle_tint * texel.rgb * mix(vec3<f32>(1.0), tint, 0.5);
-        let desat = select(0.1, 0.15, bloom);
+        let tint = incendiary_center_gradient(lum, vec3<f32>(32.0, 203.0, 183.0));
+        let fire = particle_tint * mix(texel.rgb, tint, 0.5);
+        let desat = select(0.25, 0.15, bloom);
         out_col = mix(fire, vec3<f32>(dot(fire, LUMA)), desat) * 3.0;
-        out_str = clamp(dot(texel.rgb, RGB_ALPHA_LUMA), 0.0, 1.0) * dfade;
+        out_str = rgb_mask * dfade;
         clamp_weighted = true;
     } else if (kind == KIND_SOOT) {
         // Dark carbon soot (`molotov_groundfire_endcap_groundsmoke`): `particle_tint` = profile color
@@ -522,9 +432,7 @@ fn shade_fire_sprite(in: FireSpriteOut, bloom: bool) -> vec4<f32> {
     if (clamp_weighted) {
         weighted = clamp(weighted, 0.0, 1.0);
     }
-    if (bloom) {
-        weighted = weighted * eval_fire_bloom_smoke_transmission(in.world_pos);
-    }
+    weighted *= fire_smoke_transmission(depth_xy, in.view_depth);
     if (weighted <= 0.001) {
         discard;
     }
@@ -535,6 +443,39 @@ fn shade_fire_sprite(in: FireSpriteOut, bloom: bool) -> vec4<f32> {
 @fragment
 fn fs_fire(in: FireSpriteOut) -> @location(0) vec4<f32> {
     return shade_fire_sprite(in, false);
+}
+
+// Reconstruct premultiplied light and coverage together. Drop taps behind
+// a foreground edge so the fire in a doorway cannot spill onto its frame.
+@fragment
+fn fs_fire_upscale(in: FieldOut) -> @location(0) vec4<f32> {
+    let full_size = max(frame.viewport_rect.zw, vec2<f32>(1.0));
+    let size = ceil(full_size * 0.5);
+    let uv = (in.clip_pos.xy - frame.viewport_rect.xy) / full_size;
+    let texel = uv * size - 0.5;
+    let base = floor(texel);
+    let blend = fract(texel);
+    let dims = vec2<i32>(textureDimensions(scene_depth, 0));
+    let near = max(frame.depth_params.x, 0.5);
+    let far = max(frame.depth_params.y, near + 10.0);
+    let pixel = clamp(vec2<i32>(in.clip_pos.xy), vec2<i32>(0), dims - 1);
+    let z = linearize_depth(textureLoad(scene_depth, pixel, 0), near, far);
+    var color = vec4<f32>(0.0);
+    var weight = 0.0;
+    for (var i = 0u; i < 4u; i++) {
+        let d = vec2<f32>(f32(i & 1u), f32(i >> 1u));
+        let tap = clamp(base + d, vec2<f32>(0.0), size - 1.0);
+        let tap_xy = frame.viewport_rect.xy + (tap + 0.5) * full_size / size;
+        let coord = clamp(vec2<i32>(tap_xy), vec2<i32>(0), dims - 1);
+        let tap_z = linearize_depth(textureLoad(scene_depth, coord, 0), near, far);
+        let spatial = mix(1.0 - blend, blend, d);
+        let range = max(8.0, 0.03 * z);
+        let visible = select(1.0, 1.0 - smoothstep(range, range * 2.0, tap_z - z), frame.depth_params.z > 0.5);
+        let w = spatial.x * spatial.y * visible;
+        weight += w;
+        color += w * textureLoad(sprite_tex, vec2<i32>(tap), 0);
+    }
+    return color / max(weight, 1e-4);
 }
 
 @fragment

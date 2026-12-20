@@ -14,8 +14,9 @@ use crate::{gpu::GpuContext, pipelines::HDR_FORMAT};
 
 // r_csgo_smoke_overlay_min_dt default (12677a, 1d2e4e0).
 const MIN_DT: f32 = 4.0 / 255.0;
-// SmokeOverlayDataA/B use ImageFormat 0 and are cleared to transparent black.
-const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+// SmokeOverlayDataA/B bind sRGB views on both writes and reads. Low-light
+// steps accumulate in linear space without quantizing them to zero.
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
 #[derive(Debug)]
 pub struct OverlaySmokePass {
@@ -61,19 +62,20 @@ impl OverlaySmokePass {
         self.explosion = false;
     }
 
-    /// Call once per frame, including while exiting smoke. Supply the native
-    /// quarter-resolution SmokeDepth (signed Y), SmokeColor, and a one-shot
-    /// HE event already qualified for this view. Returns whether A/B swapped.
+    /// Update the quarter-resolution history from the ray pass's half-resolution
+    /// occlusion depths and premultiplied color, including while exiting the cloud.
     pub fn update(
         &mut self,
         gpu: &GpuContext,
         encoder: &mut wgpu::CommandEncoder,
-        smoke_depth: &wgpu::TextureView,
+        moments: &wgpu::TextureView,
         smoke_color: &wgpu::TextureView,
         dt_seconds: f32,
         he_explosion: bool,
     ) -> bool {
-        let size = smoke_depth.texture().size();
+        let mut size = moments.texture().size();
+        size.width = size.width.div_ceil(2);
+        size.height = size.height.div_ceil(2);
         if self
             .history
             .as_ref()
@@ -97,7 +99,7 @@ impl OverlaySmokePass {
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("smoke-overlay-tick"),
-                contents: bytemuck::bytes_of(&[dt, f32::from(self.explosion)]),
+                contents: bytemuck::bytes_of(&[dt, f32::from(self.explosion), 0.0, 0.0]),
                 usage: wgpu::BufferUsages::UNIFORM,
             });
         let group = overlay_group(
@@ -105,7 +107,7 @@ impl OverlaySmokePass {
             &self.update,
             [
                 (0, TextureView(&history[0])),
-                (1, TextureView(smoke_depth)),
+                (1, TextureView(moments)),
                 (2, TextureView(smoke_color)),
                 (3, tick.as_entire_binding()),
             ],

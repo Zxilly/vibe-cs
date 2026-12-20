@@ -9,7 +9,8 @@ use super::surface_features::{
     DETAIL_MODE_MOD2X, apply_surface_features, pack_detail, pack_self_illum, srgb_to_linear,
 };
 use super::{
-    ActorPbrMaterialUniforms, FLAG_HAS_DETAIL, FLAG_HAS_RIM_MASK, FLAG_HAS_SELF_ILLUM, FLAG_IS_HAIR,
+    ActorPbrMaterialUniforms, FLAG_HAS_DETAIL, FLAG_HAS_RIM_MASK, FLAG_HAS_SELF_ILLUM,
+    FLAG_IS_HAIR, FLAG_TWO_SIDED,
 };
 
 const ACTOR_PBR: &str = include_str!("../shaders/actor_pbr.wgsl");
@@ -86,6 +87,8 @@ fn feature_flags_are_distinct_and_mirrored_in_wgsl() {
     assert_eq!(FLAG_HAS_SELF_ILLUM, FLAG_IS_HAIR << 1);
     assert_eq!(FLAG_HAS_DETAIL, FLAG_IS_HAIR << 2);
     assert_eq!(FLAG_HAS_RIM_MASK, FLAG_IS_HAIR << 3);
+    assert_eq!(FLAG_TWO_SIDED, FLAG_IS_HAIR << 4);
+    assert!(ACTOR_PBR.contains(&format!("const FLAG_TWO_SIDED: u32 = {FLAG_TWO_SIDED}u;")));
     assert!(ACTOR_PBR.contains(&format!(
         "const FLAG_HAS_SELF_ILLUM: u32 = {FLAG_HAS_SELF_ILLUM}u;"
     )));

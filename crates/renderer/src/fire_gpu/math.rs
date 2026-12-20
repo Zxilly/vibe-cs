@@ -153,6 +153,13 @@ impl FireRng {
         }
     }
 
+    // PF_BIAS_TYPE_STANDARD stores zero at the midpoint of its signed range.
+    pub(super) fn biased(&mut self, amount: f32) -> f32 {
+        let bias = 1.0_f32.midpoint(amount);
+        let u = self.next();
+        u / (1.0 + (1.0 / bias - 2.0) * (1.0 - u))
+    }
+
     pub(super) fn next(&mut self) -> f32 {
         self.state = self.state.wrapping_add(0x6D2B_79F5);
         let mut t = self.state;

@@ -10,6 +10,7 @@ mod ik_tests;
 mod layers;
 mod manager;
 mod math;
+mod pistol;
 mod pose_eval;
 mod rig;
 mod skinning;
@@ -24,9 +25,12 @@ pub use self::ik::{
     FOOT_IK_PROBE_RANGE, LimbChain, apply_two_bone_ik, plant_feet_on_ground, solve_two_bone,
 };
 pub use self::manager::{PlayerAnimManager, PlayerAnimState};
+pub(crate) use self::math::compose_skeleton;
 pub use self::math::decompose_8way_direction;
+pub(crate) use self::pose_eval::airborne_root_offset;
 pub use self::rig::AnimRig;
 pub use self::skinning::dropped_weapon_world_matrix;
+pub(crate) use self::skinning::map_agent_bones;
 pub use self::types::{
     ActiveWeaponTracks, DualGripSplit, EmittedClipEvent, EvaluatedPlayerPose, FlinchDirection,
     FlinchSample, FlinchZone, PlayerActionKind, PlayerActionSample, PlayerAnimInput,
@@ -113,8 +117,9 @@ pub const fn third_person_fire_action(item: Option<u16>) -> WeaponActionKind {
 /// How long a timed third-person action stays eligible after its trigger tick. One-shot branch
 /// clips (deploy, throw, slash) are additionally cut by their own clip duration.
 #[must_use]
-pub const fn third_person_action_window_sec(kind: &WeaponActionKind) -> f32 {
+pub const fn third_person_action_window_sec(kind: &WeaponActionKind, item: Option<u16>) -> f32 {
     match kind {
+        WeaponActionKind::Fire if is_bolt_action_weapon(item) => 1.5,
         WeaponActionKind::Fire | WeaponActionKind::DualFire { .. } => 0.45,
         WeaponActionKind::Reload
         | WeaponActionKind::ReloadEmpty
@@ -131,8 +136,12 @@ pub const fn third_person_action_window_sec(kind: &WeaponActionKind) -> f32 {
 pub fn is_shell_event(event: &NativeClipEvent) -> bool {
     event
         .strings
-        .get("m_attachmentPoint0")
-        .is_some_and(|v| v == "shell_eject")
+        .get("m_config")
+        .is_some_and(|v| matches!(v.as_str(), "shell_eject" | "shell_eject2"))
+        || event
+            .strings
+            .get("m_attachmentPoint0")
+            .is_some_and(|v| v == "shell_eject")
         || event.name.to_ascii_lowercase().contains("shell")
 }
 

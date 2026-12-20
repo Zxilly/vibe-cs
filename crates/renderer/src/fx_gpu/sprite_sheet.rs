@@ -1,6 +1,7 @@
 use glam::Vec3;
 use vibe_cs_source_assets::{
-    NativeSpriteFrame, NativeSpriteSequence, NativeSpriteSheet, NativeTexture,
+    MotionScale, NativeSpriteFrame, NativeSpriteMotion, NativeSpriteSequence, NativeSpriteSheet,
+    NativeTexture,
 };
 
 use super::pipeline::FxSpriteVertex;
@@ -12,7 +13,13 @@ pub struct GpuSpriteSheet {
     pub bind_group: wgpu::BindGroup,
     pub frames: Vec<[f32; 4]>,
     pub sequences: Vec<NativeSpriteSequence>,
+    motion: Option<MotionAtlas>,
     pub has_native_texture: bool,
+}
+
+struct MotionAtlas {
+    sequences: Vec<NativeSpriteSequence>,
+    uv_scale: [f32; 2],
 }
 
 impl std::fmt::Debug for GpuSpriteSheet {
@@ -26,6 +33,23 @@ impl std::fmt::Debug for GpuSpriteSheet {
 }
 
 impl GpuSpriteSheet {
+    /// Base image and a second filtered texture for per-sheet effects.
+    pub(crate) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("fx-sheet-bgl"),
+            entries: &[0, 1, 2].map(|binding| wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }),
+        })
+    }
+
     /// Uploads a [`NativeSpriteSheet`] as sRGB (preserving full per-sequence metadata and cropped/uncropped rects).
     pub fn from_native(
         gpu: &GpuContext,
@@ -44,6 +68,29 @@ impl GpuSpriteSheet {
         srgb: bool,
         label: &str,
     ) -> Self {
+        Self::from_native_with_layer(gpu, sheet_bgl, sheet, srgb, None, label)
+    }
+
+    pub(crate) fn from_native_with_layer(
+        gpu: &GpuContext,
+        sheet_bgl: &wgpu::BindGroupLayout,
+        sheet: &NativeSpriteSheet,
+        srgb: bool,
+        second: Option<&wgpu::TextureView>,
+        label: &str,
+    ) -> Self {
+        Self::from_native_with_layers(gpu, sheet_bgl, sheet, srgb, second, None, label)
+    }
+
+    pub(crate) fn from_native_with_layers(
+        gpu: &GpuContext,
+        sheet_bgl: &wgpu::BindGroupLayout,
+        sheet: &NativeSpriteSheet,
+        srgb: bool,
+        second: Option<&wgpu::TextureView>,
+        layer: Option<&wgpu::TextureView>,
+        label: &str,
+    ) -> Self {
         let uploaded = upload_native_texture_2d(
             &gpu.device,
             &gpu.queue,
@@ -51,17 +98,17 @@ impl GpuSpriteSheet {
             srgb,
             gpu.has_bc_compression,
         );
-        let has_native_texture = uploaded.is_some();
-        if !has_native_texture {
+        let Some(view) = uploaded else {
             tracing::warn!(
                 label,
                 encoding = ?sheet.texture.encoding,
                 mips = sheet.texture.mips.len(),
                 "failed to upload CS2 sprite sheet texture; falling back to procedural radial dot"
             );
-        }
-        let view =
-            uploaded.unwrap_or_else(|| make_soft_radial_texture(&gpu.device, &gpu.queue, 32));
+            // The radial sprite covers one full frame. Atlas UVs would sample only
+            // a small, often nearly uniform patch of the replacement texture.
+            return Self::procedural(gpu, sheet_bgl, label);
+        };
         let frames: Vec<[f32; 4]> = sheet
             .sequences
             .iter()
@@ -77,13 +124,90 @@ impl GpuSpriteSheet {
         } else {
             sheet.sequences.clone()
         };
-        let bind_group = create_sheet_bind_group(&gpu.device, sheet_bgl, &view, label);
+        let bind_group = create_sheet_bind_group(
+            &gpu.device,
+            sheet_bgl,
+            [&view, second.unwrap_or(&view), layer.unwrap_or(&view)],
+            label,
+        );
         Self {
             view,
             bind_group,
             frames,
             sequences,
-            has_native_texture,
+            motion: None,
+            has_native_texture: true,
+        }
+    }
+
+    pub(super) fn with_motion(
+        gpu: &GpuContext,
+        layout: &wgpu::BindGroupLayout,
+        base: &NativeSpriteSheet,
+        flow: &NativeSpriteMotion,
+        label: &str,
+    ) -> Self {
+        Self::with_motion_and_layer(gpu, layout, base, flow, None, label)
+    }
+
+    pub(super) fn with_motion_and_layer(
+        gpu: &GpuContext,
+        layout: &wgpu::BindGroupLayout,
+        base: &NativeSpriteSheet,
+        flow: &NativeSpriteMotion,
+        layer: Option<&wgpu::TextureView>,
+        label: &str,
+    ) -> Self {
+        let view = upload_native_texture_2d(
+            &gpu.device,
+            &gpu.queue,
+            &flow.sheet.texture,
+            false,
+            gpu.has_bc_compression,
+        );
+        let mut sheet = Self::from_native_with_layers(
+            gpu,
+            layout,
+            base,
+            true,
+            view.as_ref(),
+            layer,
+            label,
+        );
+        if sheet.has_native_texture && view.is_some() {
+            sheet.motion = Some(MotionAtlas {
+                sequences: flow.sheet.sequences.clone(),
+                uv_scale: flow.uv_scale,
+            });
+        }
+        sheet
+    }
+
+    /// Find the motion by color sequence id. The sequence order, timings
+    /// and atlas packing of the two textures need not match.
+    pub(super) fn apply_motion(
+        &self,
+        quad: &mut [FxSpriteVertex; 4],
+        seed: u32,
+        progress: f32,
+        scale: MotionScale,
+    ) {
+        let Some(motion) = &self.motion else { return };
+        let id = self.sequences[seed as usize % self.sequences.len()].id;
+        let Some(seq) = motion_sequence(&motion.sequences, id) else {
+            return;
+        };
+        let rects = motion_rects(seq, progress);
+        let scale = match scale {
+            MotionScale::Texture => motion.uv_scale,
+            MotionScale::Texels([x, y]) => [
+                x / self.view.texture().width() as f32,
+                y / self.view.texture().height() as f32,
+            ],
+        };
+        for v in quad {
+            v.motion_uv = motion_uv(rects, v.card_uv);
+            v.motion_scale = scale;
         }
     }
 
@@ -97,7 +221,7 @@ impl GpuSpriteSheet {
         Self::from_texture_with_srgb(gpu, sheet_bgl, tex, true, label)
     }
 
-    /// Uploads a single-frame [`NativeTexture`] with explicit sRGB/linear sampling (linear for CS2 `spark.vtex_c` tracers).
+    /// Uploads a single-frame [`NativeTexture`] with explicit sRGB/linear sampling.
     pub fn from_texture_with_srgb(
         gpu: &GpuContext,
         sheet_bgl: &wgpu::BindGroupLayout,
@@ -107,44 +231,75 @@ impl GpuSpriteSheet {
     ) -> Self {
         let uploaded =
             upload_native_texture_2d(&gpu.device, &gpu.queue, tex, srgb, gpu.has_bc_compression);
+        Self::single_frame(gpu, sheet_bgl, uploaded, None, label)
+    }
+
+    pub(super) fn single_frame(
+        gpu: &GpuContext,
+        sheet_bgl: &wgpu::BindGroupLayout,
+        uploaded: Option<wgpu::TextureView>,
+        second: Option<&wgpu::TextureView>,
+        label: &str,
+    ) -> Self {
+        Self::single_frame_with_layer(gpu, sheet_bgl, uploaded, second, None, label)
+    }
+
+    pub(super) fn single_frame_with_layer(
+        gpu: &GpuContext,
+        sheet_bgl: &wgpu::BindGroupLayout,
+        uploaded: Option<wgpu::TextureView>,
+        second: Option<&wgpu::TextureView>,
+        layer: Option<&wgpu::TextureView>,
+        label: &str,
+    ) -> Self {
         let has_native_texture = uploaded.is_some();
         let view =
             uploaded.unwrap_or_else(|| make_soft_radial_texture(&gpu.device, &gpu.queue, 32));
-        let bind_group = create_sheet_bind_group(&gpu.device, sheet_bgl, &view, label);
+        let bind_group = create_sheet_bind_group(
+            &gpu.device,
+            sheet_bgl,
+            [&view, second.unwrap_or(&view), layer.unwrap_or(&view)],
+            label,
+        );
         Self {
             view,
             bind_group,
             frames: vec![[0.0, 0.0, 1.0, 1.0]],
             sequences: vec![default_sprite_sequence()],
+            motion: None,
             has_native_texture,
         }
     }
 
     /// Creates a procedural radial fallback sprite sheet (used in headless tests).
     pub fn procedural(gpu: &GpuContext, sheet_bgl: &wgpu::BindGroupLayout, label: &str) -> Self {
-        let view = make_soft_radial_texture(&gpu.device, &gpu.queue, 32);
-        let bind_group = create_sheet_bind_group(&gpu.device, sheet_bgl, &view, label);
-        Self {
-            view,
-            bind_group,
-            frames: vec![[0.0, 0.0, 1.0, 1.0]],
-            sequences: vec![default_sprite_sequence()],
-            has_native_texture: false,
-        }
+        Self::single_frame(gpu, sheet_bgl, None, None, label)
     }
 
-    /// Samples the normalized UV rect `[u0, v0, u1, v1]` at normalized playback progress `t in [0, 1]`
-    /// inside a single deterministically selected sequence (preventing multi-sequence sheet strobing).
-    #[must_use]
-    pub fn uv_at_seq(&self, seq_seed: u32, t: f32) -> [f32; 4] {
-        if self.sequences.is_empty() {
-            return self.uv_at(t);
+    /// Choose the same sequence throughout the lifetime of one particle.
+    pub(super) fn sample_card(&self, seed: u32, t: f32, blend: bool) -> CardSample {
+        if blend && !self.sequences.is_empty() {
+            let seq = &self.sequences[seed as usize % self.sequences.len()];
+            if !seq.frames.is_empty() {
+                return sample_blended_card(seq, t);
+            }
         }
-        let seq = &self.sequences[seq_seed as usize % self.sequences.len()];
-        if seq.frames.is_empty() {
-            return self.uv_at(t);
+        CardSample::still(self.frame_at_seq(seed, t))
+    }
+
+    pub(super) fn frame_at_seq(&self, seq_seed: u32, t: f32) -> NativeSpriteFrame {
+        if !self.sequences.is_empty() {
+            let seq = &self.sequences[seq_seed as usize % self.sequences.len()];
+            if !seq.frames.is_empty() {
+                return sample_sequence_frame(seq, t);
+            }
         }
-        sample_sequence_frame(seq, t).cropped
+        let uv = self.uv_at(t);
+        NativeSpriteFrame {
+            duration: 1.,
+            cropped: uv,
+            uncropped: uv,
+        }
     }
 
     /// Samples the normalized UV rect `[u0, v0, u1, v1]` at normalized playback progress `t in [0, 1]`.
@@ -177,23 +332,138 @@ impl GpuSpriteSheet {
     }
 }
 
-/// Samples a timed frame inside a [`NativeSpriteSequence`] using weighted frame durations
-/// (matching `968dc392:fireSheetAnimation.ts:fireFrameAt`).
-#[must_use]
-pub fn sample_sequence_frame(seq: &NativeSpriteSequence, progress: f32) -> NativeSpriteFrame {
+pub(crate) fn motion_sequence(
+    sequences: &[NativeSpriteSequence],
+    id: u32,
+) -> Option<&NativeSpriteSequence> {
+    sequences
+        .iter()
+        .find(|s| s.id == id)
+        .or_else(|| sequences.iter().find(|s| s.id == 0))
+}
+
+pub(crate) fn motion_rects(seq: &NativeSpriteSequence, progress: f32) -> [[f32; 4]; 2] {
+    let flow = sample_blended_card(seq, progress);
+    [flow.frame.uncropped, flow.next]
+}
+
+pub(crate) fn motion_uv(rects: [[f32; 4]; 2], [x, y]: [f32; 2]) -> [f32; 4] {
+    let [first, next] =
+        rects.map(|[u, v, right, bottom]| [u + (right - u) * x, v + (bottom - v) * y]);
+    [first[0], first[1], next[0], next[1]]
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct CardSample {
+    pub frame: NativeSpriteFrame,
+    pub(crate) next: [f32; 4],
+    pub(crate) weight: f32,
+}
+
+impl CardSample {
+    pub(crate) fn still(frame: NativeSpriteFrame) -> Self {
+        Self {
+            next: frame.uncropped,
+            frame,
+            weight: 0.,
+        }
+    }
+
+    pub(super) fn set_next(&self, vertex: &mut FxSpriteVertex, layer: usize) {
+        let [x, y] = vertex.card_uv;
+        let [u, v, right, bottom] = self.next;
+        let encode = |n: f32| (n * f32::from(u16::MAX)).round() as u16;
+        vertex.next_uv[layer] = [encode(u + x * (right - u)), encode(v + y * (bottom - v))];
+        vertex.frame_blend[layer] = encode(self.weight);
+    }
+}
+
+/// One pair of timed frames shares a single card. Their packed atlas origins
+/// are unrelated, so combine the bounds in the coordinate system of the art.
+pub(crate) fn sample_blended_card(seq: &NativeSpriteSequence, progress: f32) -> CardSample {
+    let (index, weight) = sequence_key(seq, progress);
+    let mut frame = seq.frames[index].clone();
+    let next = seq.frames.get(index + 1).unwrap_or_else(|| {
+        if seq.clamp {
+            &seq.frames[index]
+        } else {
+            &seq.frames[0]
+        }
+    });
+    if weight == 0. || frame.uncropped == next.uncropped {
+        return CardSample::still(frame);
+    }
+    for i in 0..4 {
+        let axis = i % 2;
+        let a = frame.uncropped;
+        let b = next.uncropped;
+        let s = (next.cropped[i] - b[axis]) / (b[axis + 2] - b[axis]);
+        let bound = a[axis] + s * (a[axis + 2] - a[axis]);
+        frame.cropped[i] = if i < 2 {
+            frame.cropped[i].min(bound)
+        } else {
+            frame.cropped[i].max(bound)
+        };
+    }
+    CardSample {
+        frame,
+        next: next.uncropped,
+        weight,
+    }
+}
+
+/// Map atlas crops back into the original card. RenderTrails narrows only
+/// across U. Its two ends stay at the authored positions, with V reversed
+/// by the muzzle beam and spark graphs.
+pub(super) fn fit_sprite_quad(
+    quad: &mut [FxSpriteVertex; 4],
+    sample: &CardSample,
+    trail_taper: Option<f32>,
+) {
+    let [u0, v0, u1, v1] = sample.frame.uncropped;
+    let [bl, br, tr, tl] = (*quad).map(|v| Vec3::from_array(v.pos));
+    for (i, vertex) in quad.iter_mut().enumerate() {
+        let x = (vertex.uv[0] - u0) / (u1 - u0);
+        let y = if let Some(taper) = trail_taper {
+            let tail = i < 2;
+            vertex.uv[1] = if tail { v0 } else { v1 };
+            vertex.card_uv = [x, if tail { 0. } else { 1. }];
+            // The fragment divides U by the interpolated half-width.
+            // Its absolute scale cancels, so only the ratio is needed.
+            vertex.params[1] = 10.;
+            vertex.params[2] = if tail { taper } else { 1. };
+            vertex.card_uv[1]
+        } else {
+            let v = (vertex.uv[1] - v0) / (v1 - v0);
+            vertex.card_uv = [x, v];
+            1. - v
+        };
+        sample.set_next(vertex, 0);
+        vertex.pos = bl.lerp(br, x).lerp(tl.lerp(tr, x), y).to_array();
+    }
+}
+
+fn sequence_key(seq: &NativeSpriteSequence, progress: f32) -> (usize, f32) {
     let total = if seq.total_time > 0.0 {
         seq.total_time
     } else {
         seq.frames.iter().map(|f| f.duration.max(0.0)).sum::<f32>()
     };
     let mut time = progress.clamp(0.0, 1.0) * total;
-    for frame in &seq.frames {
+    for (i, frame) in seq.frames.iter().enumerate() {
         if time < frame.duration {
-            return frame.clone();
+            return (i, time / frame.duration);
         }
         time -= frame.duration;
     }
-    seq.frames.last().cloned().unwrap_or(NativeSpriteFrame {
+    (seq.frames.len().saturating_sub(1), 0.)
+}
+
+/// Samples a timed frame inside a [`NativeSpriteSequence`] using weighted frame durations.
+#[must_use]
+pub fn sample_sequence_frame(seq: &NativeSpriteSequence, progress: f32) -> NativeSpriteFrame {
+    let (i, _) = sequence_key(seq, progress);
+    seq.frames.get(i).cloned().unwrap_or(NativeSpriteFrame {
         duration: 1.0,
         cropped: [0.0, 0.0, 1.0, 1.0],
         uncropped: [0.0, 0.0, 1.0, 1.0],
@@ -213,19 +483,20 @@ fn default_sprite_sequence() -> NativeSpriteSequence {
     }
 }
 
-pub(crate) fn create_sheet_bind_group(
+pub(crate) fn create_sheet_bind_group<const N: usize>(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
-    view: &wgpu::TextureView,
+    views: [&wgpu::TextureView; N],
     label: &str,
 ) -> wgpu::BindGroup {
+    let entries: [_; N] = std::array::from_fn(|i| wgpu::BindGroupEntry {
+        binding: i as u32,
+        resource: wgpu::BindingResource::TextureView(views[i]),
+    });
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some(label),
         layout,
-        entries: &[wgpu::BindGroupEntry {
-            binding: 0,
-            resource: wgpu::BindingResource::TextureView(view),
-        }],
+        entries: &entries,
     })
 }
 
@@ -308,6 +579,11 @@ pub fn append_billboard_quad(
         verts.push(FxSpriteVertex {
             pos: p.to_array(),
             uv,
+            card_uv: [0.; 2],
+            next_uv: [[0; 2]; 2],
+            frame_blend: [0; 2],
+            motion_uv: [0.; 4],
+            motion_scale: [0.; 2],
             color,
             params,
         });
@@ -339,6 +615,11 @@ pub fn append_oriented_quad(
         verts.push(FxSpriteVertex {
             pos: p.to_array(),
             uv,
+            card_uv: [0.; 2],
+            next_uv: [[0; 2]; 2],
+            frame_blend: [0; 2],
+            motion_uv: [0.; 4],
+            motion_scale: [0.; 2],
             color,
             params,
         });
@@ -358,7 +639,7 @@ pub fn append_tapered_ribbon_quad(
     half_w: f32,
     tail_scale: f32,
     uv_rect: [f32; 4],
-    color: [f32; 4],
+    [tail_color, head_color]: [[f32; 4]; 2],
     params: [f32; 4],
 ) {
     let along = head - tail;
@@ -384,15 +665,20 @@ pub fn append_tapered_ribbon_quad(
     let [u0, v0, u1, v1] = uv_rect;
     // Match `combatEffects.ts`: tail at `v1` (y=-1 -> corner.y=1), head at `v0` (y=+1 -> corner.y=0).
     let corners = [
-        (tail - side * w_tail, [u0, v1]),
-        (tail + side * w_tail, [u1, v1]),
-        (head + side * w_head, [u1, v0]),
-        (head - side * w_head, [u0, v0]),
+        (tail - side * w_tail, [u0, v1], tail_color),
+        (tail + side * w_tail, [u1, v1], tail_color),
+        (head + side * w_head, [u1, v0], head_color),
+        (head - side * w_head, [u0, v0], head_color),
     ];
-    for (p, uv) in corners {
+    for (p, uv, color) in corners {
         verts.push(FxSpriteVertex {
             pos: p.to_array(),
             uv,
+            card_uv: [0.; 2],
+            next_uv: [[0; 2]; 2],
+            frame_blend: [0; 2],
+            motion_uv: [0.; 4],
+            motion_scale: [0.; 2],
             color,
             params,
         });
@@ -438,9 +724,131 @@ pub fn append_barrel_aligned_quad(
         verts.push(FxSpriteVertex {
             pos: p.to_array(),
             uv,
+            card_uv: [0.; 2],
+            next_uv: [[0; 2]; 2],
+            frame_blend: [0; 2],
+            motion_uv: [0.; 4],
+            motion_scale: [0.; 2],
             color,
             params,
         });
     }
     indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+}
+
+#[test]
+fn muzzle_frames_crossfade_in_card_space_before_the_bloom_layer() {
+    let mut seq = NativeSpriteSequence {
+        id: 0,
+        clamp: true,
+        total_time: 4.,
+        frames: vec![
+            NativeSpriteFrame {
+                duration: 3.,
+                cropped: [0.125, 0.125, 0.375, 0.375],
+                uncropped: [0., 0., 0.5, 0.5],
+            },
+            NativeSpriteFrame {
+                duration: 1.,
+                cropped: [0.5, 0.75, 0.75, 1.],
+                uncropped: [0.5, 0.5, 1., 1.],
+            },
+        ],
+    };
+    let card = sample_blended_card(&seq, 0.25);
+    assert_eq!(card.frame.cropped, [0., 0.125, 0.375, 0.5]);
+    let mut verts = Vec::new();
+    append_billboard_quad(
+        &mut verts,
+        &mut Vec::new(),
+        Vec3::ZERO,
+        Vec3::X,
+        Vec3::Y,
+        2.,
+        2.,
+        0.,
+        card.frame.cropped,
+        [1.; 4],
+        [0.; 4],
+    );
+    let quad = verts.first_chunk_mut().unwrap();
+    fit_sprite_quad(quad, &card, None);
+    assert_eq!(quad[0].pos, [-2., -2., 0.]);
+    assert_eq!(quad[2].pos, [1., 1., 0.]);
+    assert_eq!(quad[0].next_uv[0], [32768, u16::MAX]);
+    assert_eq!(quad[2].next_uv[0], [57343, 40959]);
+    assert_eq!(quad[0].frame_blend, [21845, 0]);
+    assert_eq!(sample_blended_card(&seq, 0.875).weight, 0.);
+    seq.clamp = false;
+    let steam = sample_blended_card(&seq, 0.875);
+    super::muzzle_bloom::place_steam(quad, &steam);
+    assert_eq!(quad[0].frame_blend, [21845, 32768]);
+    assert_eq!(quad[0].card_uv, [0.5, 1.]);
+    assert_eq!(quad[0].next_uv[1], [0, 32768]);
+}
+
+#[test]
+fn muzzle_crop_preserves_rotated_centers_and_reversed_beam_taper() {
+    let frame = NativeSpriteFrame {
+        duration: 1.,
+        cropped: [0.25, 0.25, 0.5, 0.625],
+        uncropped: [0.125, 0.125, 0.625, 0.625],
+    };
+    let mut verts = Vec::new();
+    let mut indices = Vec::new();
+    append_billboard_quad(
+        &mut verts,
+        &mut indices,
+        Vec3::ZERO,
+        Vec3::X,
+        Vec3::Y,
+        4.,
+        4.,
+        std::f32::consts::FRAC_PI_2,
+        frame.cropped,
+        [1.; 4],
+        [0.; 4],
+    );
+    let quad = verts.first_chunk_mut().unwrap();
+    let card = CardSample::still(frame);
+    fit_sprite_quad(quad, &card, None);
+    assert!(Vec3::from_array(quad[0].pos).abs_diff_eq(Vec3::new(4., -2., 0.), 1e-5));
+    assert!(Vec3::from_array(quad[2].pos).abs_diff_eq(Vec3::new(-2., 2., 0.), 1e-5));
+    assert_eq!(quad[0].uv, [0.25, 0.625]);
+    assert_eq!(quad[2].uv, [0.5, 0.25]);
+    assert_eq!(quad[0].card_uv, [0.25, 1.]);
+    assert_eq!(quad[2].card_uv, [0.75, 0.25]);
+
+    verts.clear();
+    indices.clear();
+    append_tapered_ribbon_quad(
+        &mut verts,
+        &mut indices,
+        Vec3::ZERO,
+        Vec3::Y * 8.,
+        Vec3::Z * 10.,
+        2.,
+        3.,
+        [0.25, 0.625, 0.5, 0.25],
+        [[1., 0., 0., 1.], [0., 0., 1., 1.]],
+        [0.; 4],
+    );
+    let quad = verts.first_chunk_mut().unwrap();
+    fit_sprite_quad(quad, &card, Some(3.));
+    assert_eq!(quad[0].pos, [-3., 0., 0.]);
+    assert_eq!(quad[2].pos, [1., 8., 0.]);
+    assert_eq!(quad[0].uv, [0.25, 0.125]);
+    assert_eq!(quad[2].uv, [0.5, 0.625]);
+    assert_eq!(quad[0].color, [1., 0., 0., 1.]);
+    assert_eq!(quad[2].color, [0., 0., 1., 1.]);
+    // At y = 4 the geometrical centre has barycentrics 1/3, 1/6, 1/2
+    // on the first triangle. Unweighted U would be 5/12, off centre.
+    let mut u = 0.;
+    let mut w = 0.;
+    for (v, b) in quad.iter().zip([1. / 3., 1. / 6., 0.5]) {
+        assert_eq!(v.params[1], 10.);
+        u += v.uv[0] * b * v.params[2];
+        w += b * v.params[2];
+    }
+    assert!((u / w - 0.375).abs() < 1e-6);
 }

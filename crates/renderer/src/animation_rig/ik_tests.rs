@@ -162,7 +162,7 @@ fn foot_ik_drops_pelvis_to_lower_foot_and_lifts_higher_foot_on_stairs() {
     let mut player_world = SOURCE_TO_WORLD_MAT;
     // Source +Y (left) maps to renderer -Z: left foot on the lower stair, right foot one step up.
     let ground = |column: Vec3| Some(if column.z < 0.0 { -6.0 } else { 2.0 });
-    plant_feet(&legs, &mut world, &mut player_world, 0.0, ground);
+    plant_feet(&legs, &mut world, &mut player_world, 0.0, 0.0, ground);
 
     assert!(
         (player_world.w_axis.y + 6.0).abs() < EPS,
@@ -189,7 +189,7 @@ fn flat_render_mesh_offset_keeps_the_recorded_hull_height() {
     let before = world.clone();
     let mut player_world = SOURCE_TO_WORLD_MAT;
     for height in [88.0, 90.5] {
-        let pelvis = plant_feet(&legs, &mut world, &mut player_world, 89.0625, |_| {
+        let pelvis = plant_feet(&legs, &mut world, &mut player_world, 89.0625, 0., |_| {
             Some(height)
         });
         assert_eq!(pelvis, 0.0);
@@ -199,12 +199,30 @@ fn flat_render_mesh_offset_keeps_the_recorded_hull_height() {
 }
 
 #[test]
+fn rising_hull_follows_recorded_view_lag_once_between_the_boot_and_hull() {
+    let (parents, index, original) = leg_skeleton();
+    let legs = legs(&parents, &index);
+    // The hull has reached the step while both feet are still below it.
+    let ground = |column: Vec3| Some(if column.z < 0.0 { -10.0 } else { -8.5 });
+    for (view_step, expected) in [(0., -1.5), (-6.8, -6.8), (-14., -10.), (3., -1.5)] {
+        let mut player_world = SOURCE_TO_WORLD_MAT;
+        let mut world = original.clone();
+        let pelvis = plant_feet(&legs, &mut world, &mut player_world, 0., view_step, ground);
+        assert!((pelvis - expected).abs() < EPS);
+        assert!((player_world.w_axis.y - expected).abs() < EPS);
+        let ankle = |name: &str| player_world.transform_point3(pos(world[index[name]])).y;
+        assert!((ankle("ankle_l") - expected - 3.).abs() < EPS);
+        assert!((ankle("ankle_r") - expected - 4.5).abs() < EPS);
+    }
+}
+
+#[test]
 fn foot_ik_ignores_misses_and_out_of_range_hits() {
     let (parents, index, mut world) = leg_skeleton();
     let legs = legs(&parents, &index);
     let before = world.clone();
     let mut player_world = SOURCE_TO_WORLD_MAT;
-    plant_feet(&legs, &mut world, &mut player_world, 0.0, |c| {
+    plant_feet(&legs, &mut world, &mut player_world, 0.0, -8., |c| {
         (c.z < 0.0).then_some(-90.0)
     });
     assert!(player_world.abs_diff_eq(SOURCE_TO_WORLD_MAT, 1e-6));
@@ -222,7 +240,7 @@ fn foot_ik_reports_applied_pelvis_offset_for_ragdoll_handoff() {
     let legs = legs(&parents, &index);
     let mut player_world = SOURCE_TO_WORLD_MAT;
     let ground = |column: Vec3| Some(if column.z < 0.0 { -6.0 } else { 2.0 });
-    let pelvis = plant_feet(&legs, &mut world, &mut player_world, 0.0, ground);
+    let pelvis = plant_feet(&legs, &mut world, &mut player_world, 0.0, 0.0, ground);
     assert!((pelvis + 6.0).abs() < EPS, "reported pelvis drop: {pelvis}");
     assert!(
         (player_world.w_axis.y - pelvis).abs() < EPS,
@@ -230,7 +248,7 @@ fn foot_ik_reports_applied_pelvis_offset_for_ragdoll_handoff() {
     );
 
     let mut untouched = SOURCE_TO_WORLD_MAT;
-    let none = plant_feet(&[None, None], &mut world, &mut untouched, 0.0, |_| {
+    let none = plant_feet(&[None, None], &mut world, &mut untouched, 0.0, 0.0, |_| {
         Some(-6.0)
     });
     assert!(none.abs() < EPS && untouched.abs_diff_eq(SOURCE_TO_WORLD_MAT, 1e-6));

@@ -8,33 +8,11 @@ use wgpu::util::DeviceExt;
 use super::*;
 use crate::{
     actor_cosmetics_gpu::{ActorPbrFrameUniforms, ActorPbrPipelines, GpuCosmeticModel},
-    gpu::GpuContext,
+    gpu::{
+        GpuContext,
+        test_textures::{read_texture, texture},
+    },
 };
-
-fn texture(
-    gpu: &GpuContext,
-    label: &str,
-    [width, height]: [u32; 2],
-    sample_count: u32,
-    format: wgpu::TextureFormat,
-    usage: wgpu::TextureUsages,
-) -> wgpu::Texture {
-    gpu.device.create_texture(&wgpu::TextureDescriptor {
-        label: Some(label),
-        size: wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage,
-        view_formats: &[],
-        texture_binding_view_dimension: None,
-    })
-}
 
 fn sampled_target() -> wgpu::TextureUsages {
     wgpu::TextureUsages::TEXTURE_BINDING
@@ -61,47 +39,6 @@ fn checkerboard(width: u32, height: u32, actor: impl Fn(u32, u32) -> bool) -> Ve
     scene
 }
 
-fn read_texture<T: Pod>(gpu: &GpuContext, texture: &wgpu::Texture) -> Vec<T> {
-    let size = texture.size();
-    let row = size.width * std::mem::size_of::<T>() as u32;
-    assert_eq!(
-        row % wgpu::COPY_BYTES_PER_ROW_ALIGNMENT,
-        0,
-        "readback row must be aligned"
-    );
-    let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("visibility-readback"),
-        size: u64::from(row * size.height),
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-    let mut enc = gpu
-        .device
-        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-    enc.copy_texture_to_buffer(
-        texture.as_image_copy(),
-        wgpu::TexelCopyBufferInfo {
-            buffer: &buffer,
-            layout: wgpu::TexelCopyBufferLayout {
-                bytes_per_row: Some(row),
-                ..Default::default()
-            },
-        },
-        size,
-    );
-    gpu.queue.submit(Some(enc.finish()));
-    buffer
-        .slice(..)
-        .map_async(wgpu::MapMode::Read, |result| result.unwrap());
-    gpu.device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .unwrap();
-    let data = buffer.slice(..).get_mapped_range().unwrap();
-    let mut out = vec![T::zeroed(); (size.width * size.height) as usize];
-    bytemuck::cast_slice_mut::<T, u8>(&mut out).copy_from_slice(&data);
-    out
-}
-
 fn f16_to_f32(bits: u16) -> f32 {
     let exponent = i32::from((bits >> 10) & 0x1f);
     let mantissa = f32::from(bits & 0x3ff);
@@ -122,6 +59,7 @@ fn player_quad() -> NativeSkinnedModel {
     ];
     NativeSkinnedModel {
         ao_capsules: Vec::new(),
+        twist_constraints: Vec::new(),
         role: NativeModelRole::ThirdPerson,
         model_path: "characters/models/test/player_quad.vmdl".to_owned(),
         rig: None,
@@ -189,6 +127,7 @@ fn player_quad() -> NativeSkinnedModel {
         }],
         textures: Vec::new(),
         attach_inv_bind: identity_3x4,
+        thrown_bones: Vec::new(),
     }
 }
 

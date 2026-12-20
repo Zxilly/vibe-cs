@@ -8,7 +8,10 @@ use rapier3d::prelude::{
     ColliderBuilder, PairFilterContext, PhysicsHooks, PhysicsWorld, SolverFlags, Vector,
 };
 
-use super::{RAGDOLL_SECONDS, RagdollBodyPose, RagdollLaunch, RagdollPhysicsSpec, SettledCorpse};
+use super::{
+    RAGDOLL_SECONDS, RagdollBodyPose, RagdollLaunch, RagdollPhysicsSpec, RagdollSurfaceQuery,
+    SettledCorpse,
+};
 
 /// Horizontal reach of a body toppling flat from its launch pose.
 const FALL_REACH: f32 = 80.0;
@@ -21,25 +24,58 @@ pub(super) fn material(collider: ColliderBuilder) -> ColliderBuilder {
     collider.friction(FRICTION).restitution(RESTITUTION)
 }
 
-pub(super) fn insert_map(
+/// Keep the launch area in its own query so that distant terrain cannot
+/// displace nearby faces from the map BVH's capped triangle selection.
+pub(super) struct LowerMap<'a> {
+    surface: &'a dyn RagdollSurfaceQuery,
+    min: Vec3,
+    max: Vec3,
+}
+
+impl LowerMap<'_> {
+    pub(super) fn reached(&self, frame: &[RagdollBodyPose]) -> bool {
+        // Load the next layer as soon as a body enters the launch area's margin.
+        frame
+            .iter()
+            .any(|pose| pose.position.z < self.max.z + DROP_MARGIN)
+    }
+
+    pub(super) fn collider(self) -> Option<ColliderBuilder> {
+        let mut triangles = self
+            .surface
+            .local_triangles(self.min.to_array(), self.max.to_array());
+        // The upper query already includes faces that straddle the boundary.
+        triangles.retain(|triangle| triangle.iter().all(|vertex| vertex[2] < self.max.z));
+        trimesh(triangles)
+    }
+}
+
+pub(super) fn insert_map<'a>(
     world: &mut PhysicsWorld,
-    launch: &RagdollLaunch<'_>,
+    launch: &RagdollLaunch<'a>,
     frame: &[RagdollBodyPose],
-) {
+    velocity: Vec3,
+) -> Option<LowerMap<'a>> {
     let mut min = frame[0].position;
     let mut max = min;
     for pose in frame {
         min = min.min(pose.position);
         max = max.max(pose.position);
     }
-    let velocity = Vec3::from_array(launch.velocity);
     let sweep = velocity * RAGDOLL_SECONDS;
     let reach = Vec3::new(FALL_REACH, FALL_REACH, 0.0);
     min = min.with_z(min.z.min(launch.ground_z) - DROP_MARGIN) + sweep.min(Vec3::ZERO) - reach;
     max += sweep.max(Vec3::ZERO) + reach + Vec3::Z * HEADROOM;
+    // A horizontal launch can clear a ledge and accelerate down for the entire bake.
+    let mut lower = launch.surface.map(|surface| LowerMap {
+        surface,
+        min: min + Vec3::Z * (0.5 * world.gravity.z * RAGDOLL_SECONDS.powi(2)),
+        max: max.with_z(min.z),
+    });
     let geometry = launch
         .surface
-        .and_then(|surface| trimesh(surface.local_triangles(min.to_array(), max.to_array())));
+        .and_then(|surface| trimesh(surface.local_triangles(min.to_array(), max.to_array())))
+        .or_else(|| lower.take().and_then(LowerMap::collider));
     let collider = geometry.unwrap_or_else(|| {
         let [x, y, _] = launch.positions[super::node::PELVIS];
         let z = launch.positions[super::node::ANKLE_L][2]
@@ -53,6 +89,7 @@ pub(super) fn insert_map(
         ColliderBuilder::halfspace(Unit::new_unchecked(Vector::Z)).translation(Vector::Z * floor)
     });
     world.insert_collider(material(collider), None);
+    lower
 }
 
 /// Welds bit-identical vertices in first-seen order so adjacent triangles share edges.

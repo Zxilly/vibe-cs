@@ -10,6 +10,88 @@ use super::{
 };
 use crate::decals_gpu::{SurfaceMaterialKind, WorldCollisionBvh};
 
+impl RigidBodyProp {
+    /// Each emitter starts its own 60 Hz clock. Keep collisions on that grid
+    /// and present the fractional step, even when exporting above 60 fps.
+    pub(super) fn advance(&mut self, dt: f32, bvh: Option<&WorldCollisionBvh>) {
+        let steps = |age: f32| (age * CASING_SIM_HZ + 1e-4).floor() as u32;
+        let from = steps(self.age);
+        self.age += dt;
+        if let Some((pos, rot)) = self.fixed_pose.take() {
+            self.pos = pos;
+            self.rot = rot;
+        }
+        let to = steps(self.age);
+        for _ in from..to {
+            if self.settled {
+                return;
+            }
+            self.step_fixed(bvh);
+        }
+        let fraction = self.age * CASING_SIM_HZ - to as f32;
+        if !self.settled && fraction > 0. {
+            // Interpolate towards the collision-resolved pose. Predicting
+            // from velocity alone would carry the brass through a wall.
+            let mut next = self.clone();
+            next.step_fixed(bvh);
+            self.fixed_pose = Some((self.pos, self.rot));
+            self.pos = self.pos.lerp(next.pos, fraction);
+            self.rot = self.rot.slerp(next.rot, fraction);
+        }
+    }
+
+    fn step_fixed(&mut self, bvh: Option<&WorldCollisionBvh>) {
+        let dt = 1. / CASING_SIM_HZ;
+        self.vel.y -= self.gravity * dt;
+        self.vel *= 1. - self.drag * dt;
+        let next_pos = self.pos + self.vel * dt;
+
+        if let Some(bvh) = bvh {
+            let delta = next_pos - self.pos;
+            let dist = delta.length();
+            if dist > 1e-4 {
+                let dir = delta / dist;
+                if let Some(hit) = bvh.raycast(self.pos, dir, dist + self.radius) {
+                    let is_floor = hit.normal.y >= 0.65;
+                    let rest = if is_floor { 0.38 } else { 0.48 };
+                    let friction = if is_floor { 0.42 } else { 0.28 };
+                    let spin_damp = if is_floor { 0.68 } else { 0.80 };
+
+                    let vn = self.vel.dot(hit.normal);
+                    if vn < 0.0 {
+                        let v_normal = hit.normal * vn;
+                        let v_tan = self.vel - v_normal;
+                        self.vel = v_tan * (1.0 - friction) - v_normal * rest;
+                        self.ang_vel *= spin_damp;
+                        self.bounces += 1;
+                    }
+                    self.pos = hit.point + hit.normal * (self.radius + 0.15);
+                    if is_floor && (self.bounces >= 3 || self.vel.length_squared() < 100.0) {
+                        self.vel = Vec3::ZERO;
+                        self.ang_vel = Vec3::ZERO;
+                        self.settled = true;
+                    }
+                } else {
+                    self.pos = next_pos;
+                }
+            }
+        } else {
+            self.pos = next_pos;
+        }
+
+        // Integrate angular velocity.
+        let ang_speed = self.ang_vel.length();
+        if ang_speed > 1e-3 {
+            let dq = Quat::from_axis_angle(self.ang_vel / ang_speed, ang_speed * dt);
+            self.rot = (dq * self.rot).normalize();
+            // RotateVector keeps a casing's sampled spin constant in flight.
+            if self.casing.is_none() {
+                self.ang_vel *= 0.992;
+            }
+        }
+    }
+}
+
 impl CombatFxSystem {
     pub(super) fn spawn_dropped_mag(&mut self, ev: &MagDropEvent) {
         if self.casings_and_mags.len() >= 120 {
@@ -27,7 +109,10 @@ impl CombatFxSystem {
         };
         self.casings_and_mags.push(RigidBodyProp {
             pos: ev.position_world,
+            fixed_pose: None,
             vel: ev.velocity_world,
+            gravity: CASING_GRAVITY,
+            drag: 0.,
             rot: Quat::from_euler(
                 glam::EulerRot::XYZ,
                 hash01(ev.seed) * std::f32::consts::TAU,
@@ -49,7 +134,7 @@ impl CombatFxSystem {
             color: [0.16, 0.17, 0.19, 1.0],
             metalness: 0.65,
             roughness: 0.48,
-            is_mag: true,
+            casing: None,
         });
     }
 
@@ -177,108 +262,58 @@ impl CombatFxSystem {
 
     /// Fixed-timestep 60Hz rigid-body physics for shell casings & dropped magazines.
     pub(super) fn step_casings_60hz(&mut self, dt: f32, bvh: Option<&WorldCollisionBvh>) {
-        let fixed_dt = 1.0 / CASING_SIM_HZ;
-        self.casing_accum = (self.casing_accum + dt).min(0.15);
-        while self.casing_accum >= fixed_dt {
-            self.casing_accum -= fixed_dt;
-            for body in &mut self.casings_and_mags {
-                body.age += fixed_dt;
-                if body.settled {
-                    continue;
-                }
-                body.vel.y -= CASING_GRAVITY * fixed_dt;
-                let next_pos = body.pos + body.vel * fixed_dt;
-
-                if let Some(bvh) = bvh {
-                    let delta = next_pos - body.pos;
-                    let dist = delta.length();
-                    if dist > 1e-4 {
-                        let dir = delta / dist;
-                        if let Some(hit) = bvh.raycast(body.pos, dir, dist + body.radius) {
-                            let is_floor = hit.normal.y >= 0.65;
-                            let rest = if is_floor { 0.38 } else { 0.48 };
-                            let friction = if is_floor { 0.42 } else { 0.28 };
-                            let spin_damp = if is_floor { 0.68 } else { 0.80 };
-
-                            let vn = body.vel.dot(hit.normal);
-                            if vn < 0.0 {
-                                let v_normal = hit.normal * vn;
-                                let v_tan = body.vel - v_normal;
-                                body.vel = v_tan * (1.0 - friction) - v_normal * rest;
-                                body.ang_vel *= spin_damp;
-                                body.bounces += 1;
-                            }
-                            body.pos = hit.point + hit.normal * (body.radius + 0.15);
-                            if is_floor && (body.bounces >= 3 || body.vel.length_squared() < 100.0)
-                            {
-                                body.vel = Vec3::ZERO;
-                                body.ang_vel = Vec3::ZERO;
-                                body.settled = true;
-                            }
-                        } else {
-                            body.pos = next_pos;
-                        }
-                    }
-                } else {
-                    body.pos = next_pos;
-                }
-
-                // Integrate angular velocity.
-                let ang_speed = body.ang_vel.length();
-                if ang_speed > 1e-3 {
-                    let dq = Quat::from_axis_angle(body.ang_vel / ang_speed, ang_speed * fixed_dt);
-                    body.rot = (dq * body.rot).normalize();
-                    body.ang_vel *= 0.992;
-                }
-            }
+        for body in &mut self.casings_and_mags {
+            body.advance(dt.min(0.15), bvh);
         }
         self.casings_and_mags.retain(|b| b.age < b.life);
     }
+}
 
-    /// Fixed-timestep 90Hz rigid-body physics for breakable prop debris shards.
-    pub(super) fn step_debris_90hz(&mut self, dt: f32, bvh: Option<&WorldCollisionBvh>) {
+impl DebrisShard {
+    /// Integrate whole 90 Hz steps from each shard's own emission time.
+    pub(super) fn advance(&mut self, dt: f32, bvh: Option<&WorldCollisionBvh>) {
         let fixed_dt = 1.0 / DEBRIS_SIM_HZ;
-        self.debris_accum = (self.debris_accum + dt).min(0.15);
-        while self.debris_accum >= fixed_dt {
-            self.debris_accum -= fixed_dt;
-            for shard in &mut self.debris_shards {
-                shard.age += fixed_dt;
-                // Per-shard gravity: world `sv_gravity` (props) or authored `.vpcf_c` `m_Gravity`.
-                shard.vel.y -= shard.gravity * fixed_dt;
-                let next_pos = shard.pos + shard.vel * fixed_dt;
-                let radius = shard.scale.y.max(0.8);
+        let steps = |age: f32| (age * DEBRIS_SIM_HZ + 1e-4).floor() as u32;
+        let from = steps(self.age);
+        self.age += dt;
+        if self.age >= self.life {
+            return;
+        }
+        for _ in from..steps(self.age) {
+            // Per-shard gravity: world `sv_gravity` (props) or authored `.vpcf_c` `m_Gravity`.
+            self.vel.y -= self.gravity * fixed_dt;
+            let next_pos = self.pos + self.vel * fixed_dt;
+            let radius = self.scale.y.max(0.8);
 
-                if let Some(bvh) = bvh {
-                    let delta = next_pos - shard.pos;
-                    let dist = delta.length();
-                    if dist > 1e-4 {
-                        let dir = delta / dist;
-                        if let Some(hit) = bvh.raycast(shard.pos, dir, dist + radius) {
-                            let vn = shard.vel.dot(hit.normal);
-                            if vn < 0.0 {
-                                let v_normal = hit.normal * vn;
-                                let v_tan = shard.vel - v_normal;
-                                shard.vel = v_tan * 0.62 - v_normal * 0.34;
-                                shard.ang_vel *= 0.65;
-                                shard.bounces += 1;
-                            }
-                            shard.pos = hit.point + hit.normal * (radius + 0.15);
-                        } else {
-                            shard.pos = next_pos;
+            if let Some(bvh) = bvh {
+                let delta = next_pos - self.pos;
+                let dist = delta.length();
+                if dist > 1e-4 {
+                    let dir = delta / dist;
+                    if let Some(hit) = bvh.raycast(self.pos, dir, dist + radius) {
+                        let vn = self.vel.dot(hit.normal);
+                        if vn < 0.0 {
+                            let v_normal = hit.normal * vn;
+                            let v_tan = self.vel - v_normal;
+                            self.vel = v_tan * 0.62 - v_normal * 0.34;
+                            self.ang_vel *= 0.65;
+                            self.bounces += 1;
                         }
+                        self.pos = hit.point + hit.normal * (radius + 0.15);
+                    } else {
+                        self.pos = next_pos;
                     }
-                } else {
-                    shard.pos = next_pos;
                 }
+            } else {
+                self.pos = next_pos;
+            }
 
-                let ang_speed = shard.ang_vel.length();
-                if ang_speed > 1e-3 {
-                    let dq = Quat::from_axis_angle(shard.ang_vel / ang_speed, ang_speed * fixed_dt);
-                    shard.rot = (dq * shard.rot).normalize();
-                    shard.ang_vel *= 0.994;
-                }
+            let ang_speed = self.ang_vel.length();
+            if ang_speed > 1e-3 {
+                let dq = Quat::from_axis_angle(self.ang_vel / ang_speed, ang_speed * fixed_dt);
+                self.rot = (dq * self.rot).normalize();
+                self.ang_vel *= 0.994;
             }
         }
-        self.debris_shards.retain(|s| s.age < s.life);
     }
 }

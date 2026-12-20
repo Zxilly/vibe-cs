@@ -34,8 +34,6 @@ pub const SMOKE_HE_FEATHER_RADIUS: f32 = 240.0;
 pub const SMOKE_HE_INFLUENCE_RADIUS: f32 = 250.0;
 /// Official HE residual density (w9a_smoke_volume_vrf.vfx:683 `mix(density * 0.02, density, keep)`).
 pub const SMOKE_HE_RESIDUAL_DENSITY: f32 = 0.02;
-/// Age below which a bullet tunnel is treated as fresh on networked clouds.
-pub const SMOKE_FIELD_TUNNEL_SYNC_SEC: f32 = 0.25;
 /// Official HE shader window: `w9a_smoke_volume_vrf.vfx:638` `1 - smoothstep(0.0, 7.0, dt)`.
 pub(super) const SMOKE_HE_SHADER_WINDOW_SEC: f32 = 7.0;
 
@@ -242,6 +240,7 @@ impl SmokeBlastHole {
 #[derive(Debug, Clone, Copy)]
 pub struct SmokeBulletTunnel {
     pub start_world: Vec3,
+    /// World receiver on the eye ray, reached by the head after 100 ms.
     pub end_world: Vec3,
     pub radius: f32,
     pub age_sec: f32,
@@ -249,6 +248,9 @@ pub struct SmokeBulletTunnel {
 }
 
 impl SmokeBulletTunnel {
+    /// Keep the same history on a replay seek as during continuous playback.
+    pub(crate) const MAX_AGE_SEC: f64 = DEFAULT_BULLET_RECLOSE_SEC as f64;
+
     /// Normalized channel age `age / lifetime` in `[0.0, 1.0]` (`smokeBulletChannels.ts` `start.w`).
     #[must_use]
     pub fn age_fraction(&self) -> f32 {
@@ -267,24 +269,24 @@ impl SmokeBulletTunnel {
         1.0 - smoothstep(0.0, 1.0, self.age_fraction())
     }
 
-    /// Whether the networked 32^3 occupancy field may not yet contain this tunnel's edit.
+    /// Advect both ends of the cavity as it closes. Sampling the original
+    /// shot at its replay age also keeps seeks and playback in agreement.
     #[must_use]
-    pub fn is_fresh(&self) -> bool {
-        self.age_sec < SMOKE_FIELD_TUNNEL_SYNC_SEC
+    pub(crate) fn segment_world(&self) -> (Vec3, Vec3) {
+        // In the volume constants, m10.xyz - m9.xyz is the *full*
+        // muzzle-to-receiver vector scaled by 10 * m9.w. It continues
+        // past the receiver, while both ends rise at 10 units/s. The
+        // shader feathers the final 100 units of this moving segment.
+        const RISE_SPEED: f32 = 10.;
+        const RECEIVER_TIME_SEC: f32 = 0.1;
+        let age = self.age_sec.max(0.);
+        let start = self.start_world + Vec3::Y * (RISE_SPEED * age);
+        let flight = (self.end_world - self.start_world) * (age / RECEIVER_TIME_SEC);
+        (start, start + flight)
     }
 }
 
-/// Shadow-caster sphere exported for `shadows_gpu` so active smokes attenuate sunlight.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct SmokeShadowSphere {
-    pub center_world: Vec3,
-    pub radius: f32,
-    pub density: f32,
-    pub opacity: f32,
-}
-
-/// CPU voxel snapshot of one active volumetric smoke cloud for `shadows_gpu` (48x48x2ch atlas)
-/// and diagnostics.
+/// CPU voxel snapshot of one active volumetric smoke cloud.
 #[derive(Debug, Clone)]
 pub struct SmokeVoxelSnapshot {
     pub slot: u32,
@@ -299,18 +301,6 @@ pub struct SmokeVoxelSnapshot {
     pub density_grid: Vec<u8>,
     /// Flat 32³ current core density bytes (Source Z-up index `x + 32*(y + 32*z)`).
     pub core_grid: Vec<u8>,
-}
-
-/// Compact active smoke slot descriptor consumed by `fire_gpu` for smoke-occluded fire bloom
-/// (`968dc392:fireBloomSmoke.ts`).
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct SmokeBloomSlot {
-    pub origin_world: Vec3,
-    pub slot: u32,
-    pub aabb_min: Vec3,
-    pub aabb_max: Vec3,
-    pub opacity: f32,
-    pub field_mix: f32,
 }
 
 /// Per-frame camera & lighting inputs for volumetric smoke rendering.
@@ -376,7 +366,7 @@ pub(super) struct SmokeBlastHoleGpu {
 pub(super) struct SmokeBulletTunnelGpu {
     pub(super) start_radius: [f32; 4],
     pub(super) end_strength: [f32; 4],
-    /// `x` = fresh flag (1 = carve even on clouds carrying a networked occupancy field).
+    /// `y` = channel radius, `z` = radiance enabled.
     pub(super) params: [f32; 4],
 }
 
@@ -403,19 +393,14 @@ pub(super) struct CachedSlotVoxels {
     pub(super) aabb_max: Vec3,
     /// Flat 32³ current expanded density bytes for fast CPU queries (`density_at_world`).
     pub(super) density_grid: Vec<u8>,
-    /// Flat 32³ current core density bytes for shadow atlas & fire bloom queries.
+    /// Current core density bytes for CPU queries.
     pub(super) core_grid: Vec<u8>,
-    /// Current core/expanded sparse runs kept ready for `shadows_gpu` with zero per-frame re-encoding.
-    pub(super) core_runs: Vec<SmokeVoxelRun>,
-    pub(super) expanded_runs: Vec<SmokeVoxelRun>,
-    pub(super) runs_revision: u64,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct CpuCloudSlot {
-    pub(super) id: u64,
+    pub(super) reveal: [f32; 2],
     pub(super) slot: u32,
-    pub(super) origin_source: [f32; 3],
     pub(super) origin_world: Vec3,
     pub(super) aabb_min: Vec3,
     pub(super) aabb_max: Vec3,

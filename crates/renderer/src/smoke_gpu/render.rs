@@ -11,36 +11,8 @@ use super::{
 use crate::pipelines::HDR_FORMAT;
 
 impl VolumetricSmokeSystem {
-    /// Renders half-resolution volumetric raymarching (`smoke_ray.wgsl`) followed by full-res
-    /// depth-aware bilateral resolve & composite (`smoke_resolve.wgsl`) onto `hdr_target_view`.
-    /// `shadow_bg` is the live `ShadowSystem` `@group(3)` bind group (sun CSM on the smoke volume).
-    #[allow(clippy::too_many_arguments)]
-    pub fn render(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        params: &SmokeRenderParams,
-        scene_depth_view: &wgpu::TextureView,
-        hdr_target_view: &wgpu::TextureView,
-        shadow_bg: &wgpu::BindGroup,
-    ) {
-        if self.gpu_cloud_count == 0 || params.full_width == 0 || params.full_height == 0 {
-            return;
-        }
-        self.ensure_targets(device, params.full_width, params.full_height);
-        self.frame_index = self.frame_index.wrapping_add(1);
-        let half_width = self
-            .targets
-            .as_ref()
-            .expect("half-res targets initialized")
-            .half_width;
-        let half_height = self
-            .targets
-            .as_ref()
-            .expect("half-res targets initialized")
-            .half_height;
-
+    /// Publish a single snapshot for both the sun depth pass and the later view rays.
+    pub(super) fn upload_scene(&mut self, queue: &wgpu::Queue) {
         let mut blasts = [SmokeBlastHoleGpu::zeroed(); MAX_SMOKE_BLAST_HOLES];
         let mut blast_count = 0usize;
         for hole in &self.blast_holes {
@@ -73,25 +45,75 @@ impl VolumetricSmokeSystem {
             if age_frac >= 1.0 {
                 continue;
             }
-            let delta = tun.end_world - tun.start_world;
+            let (start, tip) = tun.segment_world();
+            let delta = tip - start;
             let len_sq = delta.length_squared();
             if len_sq < 1e-4 {
                 continue;
             }
             bullets[bullet_count] = SmokeBulletTunnelGpu {
-                start_radius: [
-                    tun.start_world.x,
-                    tun.start_world.y,
-                    tun.start_world.z,
-                    age_frac,
-                ],
+                start_radius: [start.x, start.y, start.z, age_frac],
                 end_strength: [delta.x, delta.y, delta.z, 1.0 / len_sq],
                 // vfx:534 `m10.w > 0`: muzzle/tracer glow flag. Every tunnel is pushed by a live gunshot
                 // (`add_bullet_tunnel`), so the flag is set for all of them.
-                params: [if tun.is_fresh() { 1.0 } else { 0.0 }, tun.radius, 1.0, 0.0],
+                params: [0.0, tun.radius, 1.0, 0.0],
             };
             bullet_count += 1;
         }
+
+        let scene_u = SmokeSceneBuffer {
+            clouds: self.gpu_clouds,
+            blasts,
+            bullets,
+        };
+        queue.write_buffer(&self.scene_uniform_buf, 0, bytemuck::bytes_of(&scene_u));
+        self.hole_counts = [blast_count as u32, bullet_count as u32];
+    }
+
+    /// Reserve this frame's ray output before binding translucent particles.
+    /// Rendering fills the same texture before these particles are drawn.
+    pub(crate) fn prepare_moments(
+        &mut self,
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+    ) -> Option<&wgpu::TextureView> {
+        if self.gpu_cloud_count == 0 {
+            return None;
+        }
+        self.ensure_targets(device, width, height);
+        self.active_moments()
+    }
+
+    /// Renders half-resolution volumetric raymarching (`smoke_ray.wgsl`) followed by full-res
+    /// depth-aware bilateral resolve & composite (`smoke_resolve.wgsl`) onto `hdr_target_view`.
+    /// `shadow_bg` is the live `ShadowSystem` `@group(3)` bind group (sun CSM on the smoke volume).
+    #[allow(clippy::too_many_arguments)]
+    pub fn render(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        params: &SmokeRenderParams,
+        scene_depth_view: &wgpu::TextureView,
+        hdr_target_view: &wgpu::TextureView,
+        shadow_bg: &wgpu::BindGroup,
+    ) {
+        if self.gpu_cloud_count == 0 || params.full_width == 0 || params.full_height == 0 {
+            return;
+        }
+        self.ensure_targets(device, params.full_width, params.full_height);
+        self.frame_index = self.frame_index.wrapping_add(1);
+        let half_width = self
+            .targets
+            .as_ref()
+            .expect("half-res targets initialized")
+            .half_width;
+        let half_height = self
+            .targets
+            .as_ref()
+            .expect("half-res targets initialized")
+            .half_height;
 
         let frame_u = SmokeFrameUniforms {
             inv_view_proj: params.inv_view_proj.to_cols_array_2d(),
@@ -127,8 +149,8 @@ impl VolumetricSmokeSystem {
             ],
             counts: [
                 self.gpu_cloud_count,
-                blast_count as u32,
-                bullet_count as u32,
+                self.hole_counts[0],
+                self.hole_counts[1],
                 self.frame_index,
             ],
             full_dims: [
@@ -146,11 +168,6 @@ impl VolumetricSmokeSystem {
                 0,
             ],
         };
-        let scene_u = SmokeSceneBuffer {
-            clouds: self.gpu_clouds,
-            blasts,
-            bullets,
-        };
         let resolve_u = ResolveUniforms {
             dims: [
                 params.full_width as f32,
@@ -162,7 +179,6 @@ impl VolumetricSmokeSystem {
         };
 
         queue.write_buffer(&self.frame_uniform_buf, 0, bytemuck::bytes_of(&frame_u));
-        queue.write_buffer(&self.scene_uniform_buf, 0, bytemuck::bytes_of(&scene_u));
         queue.write_buffer(&self.resolve_uniform_buf, 0, bytemuck::bytes_of(&resolve_u));
 
         let targets = self.targets.as_mut().expect("half-res targets initialized");

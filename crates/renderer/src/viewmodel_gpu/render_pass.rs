@@ -7,17 +7,19 @@ use crate::{
     actor_cosmetics_gpu::{
         ActorPbrFrameUniforms, ActorPbrPipelines, CharmSwingSolver, GpuCosmeticModel,
     },
+    animation_rig::{compose_skeleton, map_agent_bones},
     camera::{perspective_rh, source_horizontal_to_vertical_fov_deg},
     gpu::GpuContext,
 };
 
 use super::helpers::{
-    compose_skeleton, draw_model_color, find_secondary, map_model_bones, resolve_molotov_wick_eye,
+    blend_local, draw_model_color, find_secondary, inspection_timing, resolve_molotov_wick_eye,
     rifle_sight_shift, sample_track_frame, sample_viewmodel_skeleton,
 };
 use super::{
-    CLASSIC_VIEWMODEL_PROFILE, ITEM_MOLOTOV, SOURCE_TO_EYE_MAT, VIEWMODEL_FAR, VIEWMODEL_NEAR,
-    Vec4, ViewmodelBobAndSway, ViewmodelFrameInput, ViewmodelProfile, ViewmodelRenderer,
+    CLASSIC_VIEWMODEL_PROFILE, GRENADE_READY_BLEND_SEC, ITEM_MOLOTOV, SOURCE_TO_EYE_MAT,
+    VIEWMODEL_FAR, VIEWMODEL_NEAR, Vec4, ViewmodelBobAndSway, ViewmodelFrameInput,
+    ViewmodelProfile, ViewmodelRenderer,
 };
 
 impl ViewmodelRenderer {
@@ -67,30 +69,88 @@ impl ViewmodelRenderer {
                 .and_then(|name| kit.action_clip(name))
         });
 
-        let mut vm_local = sample_viewmodel_skeleton(
-            vm_skel.bind.as_slice(),
-            active_track,
-            input.action_age_sec,
-            idle_track,
-            input.idle_age_sec,
-        );
+        // A draw may still be moving when inspection begins. Evaluate both
+        // clips from packet time, including the weapon's secondary skeleton.
+        let inspecting = input.action_branch.starts_with("lookat");
+        let charging = input.action_branch.starts_with("throwcharge_");
+        let (action_age, outgoing) = if charging {
+            // viewmodel_grenade transitions from the moving end of pullpin
+            // into the ready pose over 0.2 seconds, even on a cold seek.
+            let age = input.action_age_sec;
+            let outgoing = weapon_entry
+                .filter(|_| age < GRENADE_READY_BLEND_SEC)
+                .and_then(|weapon| weapon.viewmodel_actions.get("pullpin"))
+                .and_then(|name| kit.action_clip(name))
+                .map(|from| {
+                    let at = (from.duration - GRENADE_READY_BLEND_SEC + age).max(0.);
+                    (from, at, age / GRENADE_READY_BLEND_SEC)
+                });
+            // Ready uses CNmAnimationPoseNode at frame zero for each strength.
+            (0., outgoing)
+        } else if inspecting {
+            let draw = input.inspection_draw.and_then(|(branch, age)| {
+                Some((
+                    kit.action_clip(weapon_entry?.viewmodel_actions.get(branch)?)?,
+                    age,
+                ))
+            });
+            let (age, weight) = inspection_timing(input.weapon_item, draw, input.action_age_sec);
+            let outgoing = weight.and_then(|weight| {
+                if let Some((source, start_age)) = draw {
+                    Some((source, start_age + input.action_age_sec, weight))
+                } else {
+                    let idle = idle_track?;
+                    Some((idle, input.idle_age_sec.rem_euclid(idle.duration), weight))
+                }
+            });
+            (age, outgoing)
+        } else {
+            (input.action_age_sec, None)
+        };
+        let sample_viewmodel = |age: f32| {
+            let mut vm_local = sample_viewmodel_skeleton(
+                vm_skel.bind.as_slice(),
+                active_track,
+                age,
+                idle_track,
+                input.idle_age_sec - (action_age - age),
+            );
+            if let Some((source, source_age, weight)) = outgoing {
+                let from = sample_viewmodel_skeleton(
+                    &vm_skel.bind,
+                    Some(source),
+                    source_age,
+                    idle_track,
+                    input.idle_age_sec,
+                );
+                blend_local(&mut vm_local, &from, weight);
+            }
 
-        // Apply AUG/SG553 ironsight shift and short branch crossfade (eliminates 1-frame pops).
-        if input.ironsight > 0.01
-            && let Some(shift) = input.weapon_item.and_then(rifle_sight_shift)
-        {
-            for (i, parent) in vm_skel.parents.iter().enumerate() {
-                if parent.is_none() {
-                    for (dst, s) in vm_local[i].translation.iter_mut().zip(shift) {
-                        *dst += s * input.ironsight;
+            // The weapon and its attachment must share the same ironsight shift.
+            if input.ironsight > 0.01
+                && let Some(shift) = input.weapon_item.and_then(rifle_sight_shift)
+            {
+                for (i, parent) in vm_skel.parents.iter().enumerate() {
+                    if parent.is_none() {
+                        for (dst, s) in vm_local[i].translation.iter_mut().zip(shift) {
+                            *dst += s * input.ironsight;
+                        }
                     }
                 }
             }
-        }
+            vm_local
+        };
+        let mut vm_local = sample_viewmodel(action_age);
         let (item, branch) = (input.weapon_item, input.action_branch);
         // Gunfire is already animated from the idle pose by the shot clip.
         // A branch fade here suppresses the first kick only on continuous playback.
-        let blend_sec = if branch.starts_with("shoot") {
+        // The grenade graph cuts directly into Attack, Pullpin and Throw.
+        let blend_sec = if branch.starts_with("shoot")
+            || inspecting
+            || charging
+            || branch == "pullpin"
+            || branch.starts_with("throw_")
+        {
             0.
         } else {
             kit.transition_durations.viewmodel_branch
@@ -103,12 +163,15 @@ impl ViewmodelRenderer {
         // Build arms skinning matrices in eye space.
         self.bone_scratch.clear();
         self.arms_base_slot = 0;
-        let arms_world = map_model_bones(
-            &arms.bone_names,
+        let arms_world = map_agent_bones(
             &arms.bone_parents,
             &arms.bone_bind,
-            &vm_skel.names,
-            &vm_world,
+            &arms.twist_constraints,
+            |i| {
+                vm_skel
+                    .bone(&arms.bone_names[i])
+                    .and_then(|j| vm_world.get(j).copied())
+            },
         );
         for (mw, inv) in arms_world.iter().zip(&arms.inverse_binds) {
             self.bone_scratch
@@ -126,42 +189,55 @@ impl ViewmodelRenderer {
                 .and_then(|(rig_id, _)| vm_skel.secondary_mounts.get(&rig_id).copied())
                 .or_else(|| vm_skel.bone("wpn"))
                 .unwrap_or(0);
-            let mount_m = vm_world.get(mount_idx).copied().unwrap_or(Mat4::IDENTITY);
-            let wpn_root_eye = root_eye * mount_m * wpn.attach_inv_bind;
+            let weapon_root = |skeleton: &[Mat4]| {
+                let mount = skeleton.get(mount_idx).copied().unwrap_or(Mat4::IDENTITY);
+                root_eye * mount * wpn.attach_inv_bind
+            };
+            let wpn_root_eye = weapon_root(&vm_world);
 
-            let mut wpn_local = wpn.bone_bind.clone();
-            if let Some((rig_id, rig_skel)) = wpn_rig_pair {
-                let sec = active_track
-                    .and_then(|t| find_secondary(t, rig_id))
-                    .or_else(|| idle_track.and_then(|t| find_secondary(t, rig_id)));
-                if let Some(sec_track) = sec {
-                    let phase = if sec_track.duration > 1e-4 {
-                        (input.action_age_sec / sec_track.duration).clamp(0.0, 1.0)
-                    } else {
-                        0.0
-                    };
-                    let sampled = sample_track_frame(&sec_track.frames, phase);
-                    for (i, b_name) in wpn.bone_names.iter().enumerate() {
-                        if let Some(r_idx) = rig_skel.bone(b_name)
-                            && let (Some(&sb), Some(&sp)) =
-                                (rig_skel.bind.get(r_idx), sampled.get(r_idx))
+            let sample_weapon = |age: f32| {
+                let mut wpn_local = wpn.bone_bind.clone();
+                if let Some((rig_id, rig_skel)) = wpn_rig_pair {
+                    let sec = active_track
+                        .and_then(|t| find_secondary(t, rig_id))
+                        .or_else(|| idle_track.and_then(|t| find_secondary(t, rig_id)));
+                    if let Some(sec_track) = sec {
+                        let phase = if sec_track.duration > 1e-4 {
+                            (age / sec_track.duration).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        let mut sampled = sample_track_frame(&sec_track.frames, phase);
+                        if let Some((source, source_age, weight)) = outgoing
+                            && let Some(from) = find_secondary(source, rig_id)
                         {
-                            for axis in 0..3 {
-                                wpn_local[i].translation[axis] +=
-                                    sp.translation[axis] - sb.translation[axis];
+                            let prior =
+                                sample_track_frame(&from.frames, source_age / from.duration);
+                            blend_local(&mut sampled, &prior, weight);
+                        }
+                        for (i, b_name) in wpn.bone_names.iter().enumerate() {
+                            if let Some(r_idx) = rig_skel.bone(b_name)
+                                && let (Some(&sb), Some(&sp)) =
+                                    (rig_skel.bind.get(r_idx), sampled.get(r_idx))
+                            {
+                                for axis in 0..3 {
+                                    wpn_local[i].translation[axis] +=
+                                        sp.translation[axis] - sb.translation[axis];
+                                }
+                                let q_dst = Quat::from_array(wpn.bone_bind[i].rotation).normalize();
+                                let q_src_b = Quat::from_array(sb.rotation).normalize();
+                                let q_src_p = Quat::from_array(sp.rotation).normalize();
+                                wpn_local[i].rotation = ((q_dst * q_src_b.conjugate()) * q_src_p)
+                                    .normalize()
+                                    .to_array();
                             }
-                            let q_dst = Quat::from_array(wpn.bone_bind[i].rotation).normalize();
-                            let q_src_b = Quat::from_array(sb.rotation).normalize();
-                            let q_src_p = Quat::from_array(sp.rotation).normalize();
-                            wpn_local[i].rotation = ((q_dst * q_src_b.conjugate()) * q_src_p)
-                                .normalize()
-                                .to_array();
                         }
                     }
                 }
-            }
 
-            let mut wpn_world = compose_skeleton(&wpn.bone_parents, &wpn_local);
+                compose_skeleton(&wpn.bone_parents, &wpn_local)
+            };
+            let mut wpn_world = sample_weapon(action_age);
 
             // Apply `vibe_charm_swing` spring physics if present on this weapon.
             if let Some(charm) = &wpn.charm_swing {
@@ -177,11 +253,36 @@ impl ViewmodelRenderer {
                 }
             }
 
-            self.muzzle_attachment_eye =
-                wpn.world_attachment_matrix("muzzle_flash", &wpn_world, wpn_root_eye);
-            self.shell_eject_attachment_eye = wpn
-                .world_attachment_matrix("weapon_eject", &wpn_world, wpn_root_eye)
-                .or_else(|| wpn.world_attachment_matrix("shell_eject", &wpn_world, wpn_root_eye));
+            // FPS-independent socket poses for the initial flash and the
+            // delayed casing. Skinning and charm simulation stay on the visible pose.
+            let socket_pose = |age| {
+                let vm = compose_skeleton(&vm_skel.parents, &sample_viewmodel(age));
+                (sample_weapon(age), weapon_root(&vm))
+            };
+            let muzzle = if input
+                .casing
+                .is_some_and(|event| event.attachment == "shell_eject2")
+            {
+                "muzzle_flash2"
+            } else {
+                "muzzle_flash"
+            };
+            self.muzzle_attachment_eye = if let Some(age) = input.muzzle_pose_age {
+                let (bones, root) = socket_pose(age);
+                wpn.world_attachment_matrix(muzzle, &bones, root)
+            } else {
+                wpn.world_attachment_matrix(muzzle, &wpn_world, wpn_root_eye)
+            };
+            let eject_port = |bones: &[Mat4], root| {
+                wpn.world_attachment_matrix(input.casing?.attachment, bones, root)
+                    .or_else(|| wpn.world_attachment_matrix("weapon_eject", bones, root))
+            };
+            self.shell_eject_attachment_eye = if let Some(age) = input.eject_pose_age {
+                let (bones, root) = socket_pose(age);
+                eject_port(&bones, root)
+            } else {
+                eject_port(&wpn_world, wpn_root_eye)
+            };
             if input.weapon_item == Some(ITEM_MOLOTOV) {
                 self.molotov_wick_attachment_eye =
                     Some(resolve_molotov_wick_eye(wpn, &wpn_world, wpn_root_eye));
@@ -203,6 +304,7 @@ impl ViewmodelRenderer {
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
+            self.shadow_skin_bg = None;
             self.prev_skin_buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("viewmodel-prev-skin-bones"),
                 size: byte_size,
@@ -254,7 +356,9 @@ impl ViewmodelRenderer {
         let frame_uniforms = ActorPbrFrameUniforms {
             view_proj: proj.to_cols_array_2d(),
             viewmodel_to_world: vm_to_world_rot.to_cols_array_2d(),
-            eye_pos: [eye_world.x, eye_world.y, eye_world.z, 1.0],
+            eye_pos: eye_world
+                .extend(if self.left_handed { -1.0 } else { 1.0 })
+                .to_array(),
             sun_dir: [
                 input.sun_dir_world.x,
                 input.sun_dir_world.y,

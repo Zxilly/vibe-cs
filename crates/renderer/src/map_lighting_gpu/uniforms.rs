@@ -278,8 +278,7 @@ pub struct SkyEffectUniforms {
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct RopeVertex {
     pub pos: [f32; 3],
-    pub span: [f32; 3],
-    pub curve: [f32; 4],
+    pub tangent: [f32; 3],
     pub cable: [f32; 2],
     pub color: [f32; 4],
 }
@@ -300,19 +299,14 @@ impl RopeVertex {
                 shader_location: 1,
             },
             wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x4,
+                format: wgpu::VertexFormat::Float32x2,
                 offset: 24,
                 shader_location: 2,
             },
             wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x2,
-                offset: 40,
-                shader_location: 3,
-            },
-            wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Float32x4,
-                offset: 48,
-                shader_location: 4,
+                offset: 32,
+                shader_location: 3,
             },
         ],
     };

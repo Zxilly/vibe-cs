@@ -1,28 +1,17 @@
-//! Authentic CS2 Molotov & Incendiary Ground Fire System (`GroundFireSystem`).
+//! Projected inferno fields, ignition bursts, ground fire sprites and smoke.
 //!
-//! Faithful native Vulkan `wgpu` port of CS2's inferno pipeline (`968dc392`):
-//! - Preserves per-sequence `SHEET` metadata (`id`, `total_time`, weighted frame `duration`,
-//!   `cropped`/`uncropped` UV framing) and filters sequences by `seq.id` matching CS2's authored
-//!   `.vpcf_c` graphs.
-//! - Renders in 3 authentic passes via `shaders/fire.wgsl`:
-//!   1. **Projected Ground Inferno Field** (`inferno_pc_50_ps`): reconstructs opaque floor/stair/crate
-//!      world positions from `scene_depth` + `inv_view_proj`, evaluates up to 64 active flame sites,
-//!      modulates with CS2's 128³ Worley-Perlin `smoke_noise_3d`, and scorches/glows the ground.
-//!   2. **Additive Fire Core**: `fire_gradient` blackbody & `incendiary_center_gradient` teal-cyan
-//!      flames (`MolotovMain`, `MolotovCenter`, `MolotovWarm`, `MolotovGas`, `IncendiaryFlame`,
-//!      `IncendiaryCenter`, `IncendiaryGas`, `CtIgnitionBurst`, `CtIgnitionSpray`).
-//!   3. **Alpha-Blended Perimeter Outline Trails**: outward-tilted rising flame ribbons rendered
-//!      with premultiplied alpha (`One`, `OneMinusSrcAlpha`, `cover = 0.45`) AFTER the additive core,
-//!      running CS2's exact `outline_gradient` (Molotov black -> deep red -> crimson ->
-//!      orange -> gold -> cream; Incendiary cyan -> sulfur gold -> pale gold).
-//! - Smoke bloom interaction via `SmokeBloomSlot`. Dynamic point lights are intentionally not emitted (removed in 171de6cc; guarded by `tests.rs`).
+//! The field and particle emitters share recorded site positions and birth
+//! times. The floor pass reconstructs the receiving surface from scene depth.
+//! The sprite passes add flame light, then blend the perimeter and soot.
 
+mod animation;
 mod emit_incendiary;
 mod emit_molotov;
 mod emit_perimeter;
 mod emit_soot;
 mod gpu_types;
 mod heat_haze;
+mod incendiary_fill;
 mod inferno_influence;
 mod math;
 mod pipeline;
@@ -35,25 +24,23 @@ mod tests;
 #[cfg(test)]
 mod tests_soot;
 
-use vibe_cs_source_assets::{NativeFireTemplate, NativeUtilitySprites};
+use vibe_cs_source_assets::{NativeFireTemplate, NativeSpriteMotion, NativeUtilitySprites};
 
 use crate::{
-    fx_gpu::{DynamicPointLight, GpuSpriteSheet},
+    decals_gpu::upload_native_texture_2d,
+    fx_gpu::{DynamicPointLight, GpuSpriteSheet, create_sheet_bind_group},
     gpu::GpuContext,
-    smoke_gpu::SmokeBloomSlot,
 };
 
-use gpu_types::{
-    FireBatch, FireBloomSmokeUniforms, FireFrameUniforms, FireSpriteVertex, InfernoFieldUniforms,
-};
+use gpu_types::{FireBatch, FireFrameUniforms, FireSpriteVertex, InfernoFieldUniforms};
 use heat_haze::FireHeatHaze;
 use inferno_influence::InfernoInfluencePipelines;
 use pipeline::FirePipelines;
 use types::{
-    ActiveFireField, FIRE_SHEET_COUNT, FireSequencePool, MAX_ACTIVE_FIRE_FIELDS,
-    MAX_BLOOM_SMOKE_SLOTS, MAX_FIRE_QUADS,
+    ActiveFireField, FIRE_SHEET_COUNT, FireSequencePool, MAX_ACTIVE_FIRE_FIELDS, MAX_FIRE_QUADS,
 };
 
+pub use animation::FireFrame;
 pub use types::{
     FireKind, FireOrientation, FireParticle, FireShaderKind, FireSheetId, GroundFireInput,
 };
@@ -71,7 +58,6 @@ pub struct GroundFireSystem {
     has_native_sheets: bool,
 
     frame_buf: wgpu::Buffer,
-    bloom_smoke_buf: wgpu::Buffer,
     field_bufs: Vec<wgpu::Buffer>,
     field_bgs: Vec<wgpu::BindGroup>,
     active_field_count: usize,
@@ -79,7 +65,6 @@ pub struct GroundFireSystem {
     sprite_ib: wgpu::Buffer,
 
     active_fields: Vec<ActiveFireField>,
-    bloom_smoke_slots: Vec<SmokeBloomSlot>,
     particles: Vec<FireParticle>,
     point_lights: Vec<DynamicPointLight>,
     cpu_verts: Vec<FireSpriteVertex>,
@@ -104,35 +89,18 @@ impl std::fmt::Debug for GroundFireSystem {
 impl GroundFireSystem {
     /// Creates a `GroundFireSystem` using real CS2 fire sprite sheets and SNAP fire templates.
     pub fn new(gpu: &GpuContext, sprites: &NativeUtilitySprites, sample_count: u32) -> Self {
-        let pipelines = FirePipelines::new(gpu, sample_count);
-        // Temporary dummy layout for `GpuSpriteSheet::from_native_with_srgb` compatibility;
-        // `GroundFireSystem` binds via `pipelines.sheet_bgl` (`@binding(1)`).
-        let dummy_bgl = gpu
-            .device
-            .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("fire-sheet-compat-bgl"),
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                }],
-            });
+        let pipelines = FirePipelines::new(gpu, sample_count, Some(&sprites.fire_noise));
         let sheets = vec![
             GpuSpriteSheet::from_native_with_srgb(
                 gpu,
-                &dummy_bgl,
+                &pipelines.sheet_bgl,
                 &sprites.fire,
                 true,
                 "fire-main",
             ),
             GpuSpriteSheet::from_native_with_srgb(
                 gpu,
-                &dummy_bgl,
+                &pipelines.sheet_bgl,
                 &sprites.molotov_outline,
                 true,
                 "fire-molo-outline",
@@ -140,31 +108,50 @@ impl GroundFireSystem {
             // `incendiary_outline` (`fire_small_sim_a_v02.vtex_c`) is HDR BC6H linear (`srgb = false`).
             GpuSpriteSheet::from_native_with_srgb(
                 gpu,
-                &dummy_bgl,
+                &pipelines.sheet_bgl,
                 &sprites.incendiary_outline,
                 false,
                 "fire-inc-outline",
             ),
             GpuSpriteSheet::from_native_with_srgb(
                 gpu,
-                &dummy_bgl,
+                &pipelines.sheet_bgl,
                 &sprites.molotov_center,
                 true,
                 "fire-molo-center",
             ),
             GpuSpriteSheet::from_native_with_srgb(
                 gpu,
-                &dummy_bgl,
+                &pipelines.sheet_bgl,
                 &sprites.incendiary_gas,
                 true,
                 "fire-inc-gas",
             ),
             GpuSpriteSheet::from_native_with_srgb(
                 gpu,
-                &dummy_bgl,
+                &pipelines.sheet_bgl,
                 &sprites.ct_ignition_burst,
                 true,
                 "fire-ct-burst",
+            ),
+            GpuSpriteSheet::from_native_with_srgb(
+                gpu,
+                &pipelines.sheet_bgl,
+                &sprites.incendiary_sparks,
+                false,
+                "fire-inc-sparks",
+            ),
+            GpuSpriteSheet::from_native(
+                gpu,
+                &pipelines.sheet_bgl,
+                &sprites.incendiary_surface,
+                "fire-inc-surface",
+            ),
+            GpuSpriteSheet::from_native(
+                gpu,
+                &pipelines.sheet_bgl,
+                &sprites.impact_flecks,
+                "fire-impact-flecks",
             ),
         ];
 
@@ -182,8 +169,7 @@ impl GroundFireSystem {
             gpu,
             pipelines,
             &sheets,
-            Some(sprites.fire_edge.clone()),
-            Some(sprites.fire_filler.clone()),
+            Some(sprites),
             molotov_radiance,
             has_native_sheets,
         )
@@ -191,73 +177,113 @@ impl GroundFireSystem {
 
     /// Creates a procedural fallback `GroundFireSystem` (for headless tests or no-VPK fallback).
     pub fn new_procedural(gpu: &GpuContext, sample_count: u32) -> Self {
-        let pipelines = FirePipelines::new(gpu, sample_count);
-        let dummy_bgl = gpu
-            .device
-            .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("fire-proc-compat-bgl"),
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                }],
-            });
+        let pipelines = FirePipelines::new(gpu, sample_count, None);
         let sheets: Vec<GpuSpriteSheet> = (0..FIRE_SHEET_COUNT)
             .map(|i| {
-                let mut s = GpuSpriteSheet::procedural(gpu, &dummy_bgl, &format!("fire-proc-{i}"));
+                let mut s = GpuSpriteSheet::procedural(
+                    gpu,
+                    &pipelines.sheet_bgl,
+                    &format!("fire-proc-{i}"),
+                );
                 s.has_native_texture = false;
                 s
             })
             .collect();
-        Self::from_parts(
-            gpu,
-            pipelines,
-            &sheets,
-            None,
-            None,
-            [6.0, 4.0, 3.0, 4.0],
-            false,
-        )
+        Self::from_parts(gpu, pipelines, &sheets, None, [6.0, 4.0, 3.0, 4.0], false)
     }
 
     fn from_parts(
         gpu: &GpuContext,
         pipelines: FirePipelines,
         sheets: &[GpuSpriteSheet],
-        edge_template: Option<NativeFireTemplate>,
-        filler_template: Option<NativeFireTemplate>,
+        sprites: Option<&NativeUtilitySprites>,
         molotov_radiance: [f32; 4],
         has_native_sheets: bool,
     ) -> Self {
         let device = &gpu.device;
 
-        // Filter sequences by CS2 `seq.id` matching `968dc392:groundFireSprites.ts` `FIRE_SHEET_MAX_ID`.
+        let edge_template = sprites.map(|s| s.fire_edge.clone());
+        let filler_template = sprites.map(|s| s.fire_filler.clone());
+        let motion: [Option<&NativeSpriteMotion>; FIRE_SHEET_COUNT] = match sprites {
+            Some(s) => [
+                Some(&s.fire_motion),
+                Some(&s.fire_motion),
+                Some(&s.incendiary_outline_motion),
+                Some(&s.molotov_center_motion),
+                Some(&s.incendiary_gas_motion),
+                Some(&s.ct_ignition_burst_motion),
+                Some(&s.incendiary_sparks_motion),
+                None,
+                None,
+            ],
+            None => [None; FIRE_SHEET_COUNT],
+        };
+        let flow_views: [Option<wgpu::TextureView>; FIRE_SHEET_COUNT] = std::array::from_fn(|i| {
+            // The desaturated perimeter and main fire share fire_small_sim_b_mv.
+            if i == FireSheetId::MolotovOutline as usize || !sheets[i].has_native_texture {
+                return None;
+            }
+            upload_native_texture_2d(
+                device,
+                &gpu.queue,
+                &motion[i]?.sheet.texture,
+                false,
+                gpu.has_bc_compression,
+            )
+        });
+        let flow_view = |i| {
+            let index = if i == FireSheetId::MolotovOutline as usize {
+                FireSheetId::MainFire as usize
+            } else {
+                i
+            };
+            flow_views[index].as_ref()
+        };
+        let sequences = |id: FireSheetId, max_id| {
+            let i = id as usize;
+            let flow = motion[i].filter(|_| flow_view(i).is_some() && sheets[i].has_native_texture);
+            sheets[i]
+                .filtered_sequences(max_id)
+                .into_iter()
+                .map(|seq| animation::FireSequence::new(seq, flow))
+                .collect::<Vec<_>>()
+        };
+        let flecks = &sheets[FireSheetId::ImpactFlecks as usize];
         let seq_pool = FireSequencePool {
-            main: sheets[FireSheetId::MainFire as usize].filtered_sequences(Some(2)),
-            molotov_warm: sheets[FireSheetId::MainFire as usize].filtered_sequences(Some(7)),
-            molotov_center: sheets[FireSheetId::MolotovCenter as usize].filtered_sequences(Some(3)),
-            molotov_outline: sheets[FireSheetId::MolotovOutline as usize]
-                .filtered_sequences(Some(3)),
-            incendiary_outline: sheets[FireSheetId::IncendiaryOutline as usize]
-                .filtered_sequences(Some(3)),
-            incendiary_center: sheets[FireSheetId::IncendiaryOutline as usize]
-                .filtered_sequences(Some(5)),
-            incendiary_fire: sheets[FireSheetId::IncendiaryOutline as usize]
-                .filtered_sequences(None),
-            incendiary_gas: sheets[FireSheetId::IncendiaryGas as usize].filtered_sequences(None),
-            ct_ignition_burst: sheets[FireSheetId::CtIgnitionBurst as usize]
-                .filtered_sequences(Some(7)),
+            main: sequences(FireSheetId::MainFire, Some(2)),
+            molotov_warm: sequences(FireSheetId::MainFire, Some(7)),
+            molotov_center: sequences(FireSheetId::MolotovCenter, Some(3)),
+            molotov_outline: sequences(FireSheetId::MolotovOutline, Some(3)),
+            incendiary_outline: sequences(FireSheetId::IncendiaryOutline, Some(3)),
+            incendiary_center: sequences(FireSheetId::IncendiaryOutline, Some(5)),
+            incendiary_fire: sequences(FireSheetId::IncendiaryOutline, None),
+            incendiary_gas: sequences(FireSheetId::IncendiaryGas, None),
+            ct_ignition_burst: sequences(FireSheetId::CtIgnitionBurst, Some(7)),
+            incendiary_sparks: sequences(FireSheetId::IncendiarySparks, Some(3)),
+            incendiary_surface: sequences(FireSheetId::IncendiarySurface, Some(3)),
+            impact_flecks: flecks
+                .filtered_sequences(Some(39))
+                .into_iter()
+                .filter(|s| s.id >= 15 || !flecks.has_native_texture)
+                .map(|s| animation::FireSequence::new(s, None))
+                .collect(),
         };
 
         let sheet_bgs: Vec<wgpu::BindGroup> = sheets
             .iter()
             .enumerate()
-            .map(|(i, s)| pipelines.create_sheet_bg(device, &s.view, &format!("fire-sheet-bg-{i}")))
+            .map(|(i, sheet)| {
+                if let Some(flow) = flow_view(i) {
+                    create_sheet_bind_group(
+                        device,
+                        &pipelines.sheet_bgl,
+                        [&sheet.view, flow, &sheet.view],
+                        &format!("fire-sheet-bg-{i}"),
+                    )
+                } else {
+                    sheet.bind_group.clone()
+                }
+            })
             .collect();
 
         let frame_buf = device.create_buffer(&wgpu::BufferDescriptor {
@@ -266,13 +292,6 @@ impl GroundFireSystem {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let bloom_smoke_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("fire-bloom-smoke-uniforms"),
-            size: std::mem::size_of::<FireBloomSmokeUniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
         let mut field_bufs = Vec::with_capacity(MAX_ACTIVE_FIRE_FIELDS);
         let mut field_bgs = Vec::with_capacity(MAX_ACTIVE_FIRE_FIELDS);
         for i in 0..MAX_ACTIVE_FIRE_FIELDS {
@@ -286,7 +305,7 @@ impl GroundFireSystem {
                 label: Some(&format!("fire-field-bg-{i}")),
                 layout: &pipelines.field_bgl,
                 entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
+                    binding: 2,
                     resource: buf.as_entire_binding(),
                 }],
             });
@@ -322,14 +341,12 @@ impl GroundFireSystem {
             molotov_radiance,
             has_native_sheets,
             frame_buf,
-            bloom_smoke_buf,
             field_bufs,
             field_bgs,
             active_field_count: 0,
             sprite_vb,
             sprite_ib,
             active_fields: Vec::with_capacity(MAX_ACTIVE_FIRE_FIELDS),
-            bloom_smoke_slots: Vec::with_capacity(MAX_BLOOM_SMOKE_SLOTS),
             particles: Vec::with_capacity(768),
             point_lights: Vec::with_capacity(16),
             cpu_verts: Vec::with_capacity(3072),
@@ -356,14 +373,5 @@ impl GroundFireSystem {
     #[must_use]
     pub fn has_native_sheets(&self) -> bool {
         self.has_native_sheets
-    }
-
-    /// Sets active volumetric smoke slots used to attenuate fire bloom transmission
-    /// (`968dc392:fireBloomSmoke.ts`). Automatically populated by [`Self::update`] when a
-    /// [`VolumetricSmokeSystem`] is provided.
-    pub fn set_bloom_smoke_slots(&mut self, slots: &[SmokeBloomSlot]) {
-        self.bloom_smoke_slots.clear();
-        self.bloom_smoke_slots
-            .extend(slots.iter().take(MAX_BLOOM_SMOKE_SLOTS).copied());
     }
 }

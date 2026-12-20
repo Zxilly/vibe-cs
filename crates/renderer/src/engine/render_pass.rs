@@ -11,7 +11,7 @@ use crate::{
     post_gpu::{OpaqueRefractPass, SaoLayer, SkyOccluderPass},
     shadows_gpu::ShadowCosmeticDraw,
     smoke_gpu::{ParticleShadowInputs, ParticleShadowSystem},
-    viewmodel_gpu::{FirstPersonLegsParams, FirstPersonLegsPass},
+    viewmodel_gpu::FirstPersonLegsPass,
     volumetric_fog_gpu::VolumetricFogPass,
     water_hooks_gpu::WaterHooksPass,
 };
@@ -174,7 +174,6 @@ impl NativeSceneEngine {
                     encoder,
                     &targets.depth_view,
                     samples > 1,
-                    Some(session.smoke_system.noise_3d_view()),
                     &targets.inferno_influence_view,
                     (ix, iy, i_w, i_h),
                 );
@@ -241,22 +240,17 @@ impl NativeSceneEngine {
             if !legs.is_empty() {
                 let pipeline = world.legs.get_or_init(|| {
                     FirstPersonLegsPass::new(
-                        device,
-                        queue,
-                        &self.pipelines.actor_pbr.frame_bgl,
+                        &self.gpu,
+                        &self.pipelines.actor_pbr,
                         samples,
+                        session.smoke_system.blue_noise_view(),
                     )
                 });
-                pipeline.render_prepass(
+                pipeline.render(
                     &mut pass,
-                    queue,
-                    &FirstPersonLegsParams {
-                        eye_pos: cam.eye.to_array(),
-                        cam_forward: cam.forward.to_array(),
-                        legs_fade: inputs.legs_fade,
-                        disable_distortion: inputs.disable_legs_distortion,
-                    },
                     &self.actor_frame_bg,
+                    probes,
+                    opaque_lighting_bg,
                     legs,
                 );
             }
@@ -491,7 +485,9 @@ impl NativeSceneEngine {
 
             // Depth-writing combat FX meshes (casings, mags, grenades, debris) belong to the
             // opaque pass so downstream translucent passes can attach scene depth read-only.
-            session.combat_fx.render_opaque_meshes(&mut pass);
+            session
+                .combat_fx
+                .render_opaque_meshes(&mut pass, probes, opaque_lighting_bg);
 
             // #22 Dynamic world opaque decals (bullet holes, blood, scorches) AFTER character forward (#20).
             session.decals.render_opaque(&mut pass);

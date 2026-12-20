@@ -2,19 +2,24 @@ use glam::Vec3;
 
 use super::{
     CombatFxSystem,
-    geometry::{
-        hash01, ortho_basis, profile_drag, profile_gravity_y, profile_light, profile_rgb,
-        range_sample, vpcf_drag, vpcf_rgb_to_linear,
-    },
-    he_blast::{blood_vpcf, burst},
+    geometry::{hash01, ortho_basis, profile_light, profile_rgb, range_sample, vpcf_rgb_to_linear},
     types::{
-        ActiveParticle, DynamicPointLight, GrenadeDetonateEvent, GrenadeKind, HurtEvent, KillEvent,
-        SheetId,
+        ActiveParticle, DynamicPointLight, GrenadeDetonateEvent, GrenadeKind, HE_LENS_MODE,
+        HE_LENS_OFFSET, HurtEvent, SheetId,
     },
 };
 
 impl CombatFxSystem {
     pub(super) fn spawn_hurt_fx(&mut self, ev: &HurtEvent) {
+        if ev.helmet_dink {
+            super::helmet::sample(
+                &mut self.sampled_particles,
+                &self.profiles,
+                ev,
+                self.capture_frame_sec,
+            );
+            return;
+        }
         let dir = ev.shot_dir_world.normalize_or_zero();
         let dir = if dir.length_squared() > 0.5 {
             dir
@@ -22,88 +27,18 @@ impl CombatFxSystem {
             Vec3::Y
         };
         let (t, b) = ortho_basis(dir);
+        let first = self.sampled_particles.len();
+        self.sample_blood_spray(ev, dir, t, b);
 
-        // Blood drops driven by `particles/blood_impact/blood_impact_drops1.vpcf_c` (count, life,
-        // radius x `m_flRadiusScale`, alpha, color, gravity, drag). The graph authors no velocity,
-        // so the shot-direction cone speeds below stay renderer-chosen.
-        let blood = self.profiles.get("bloodDrops");
-        let radius_scale = blood
-            .and_then(|p| p.radius_scale)
-            .unwrap_or(blood_vpcf::RADIUS_SCALE);
-        let fallback_rgb = vpcf_rgb_to_linear(blood_vpcf::COLOR);
-        for i in 0..burst(blood, blood_vpcf::COUNT) {
-            let s = ev.seed.wrapping_add(i * 37);
-            let vel = dir * (48.0 + hash01(s) * 62.0)
-                + t * ((hash01(s ^ 3) - 0.5) * 34.0)
-                + b * ((hash01(s ^ 5) - 0.5) * 34.0);
-            let size = range_sample(blood.and_then(|p| p.radius), blood_vpcf::RADIUS, s ^ 0x0D)
-                * radius_scale;
-            let rgb = profile_rgb(blood, fallback_rgb, s ^ 0x0F);
-            let alpha = range_sample(blood.and_then(|p| p.alpha), blood_vpcf::ALPHA, s ^ 0x11);
-            self.particles.push(ActiveParticle {
-                pos: ev.victim_pos_world,
-                vel,
-                gravity: profile_gravity_y(blood, -blood_vpcf::GRAVITY_Z),
-                drag: profile_drag(blood, vpcf_drag(blood_vpcf::DRAG)),
-                age: 0.0,
-                life: range_sample(blood.and_then(|p| p.life), blood_vpcf::LIFE, s ^ 7),
-                size_start: size,
-                size_end: size,
-                roll: hash01(s ^ 9) * std::f32::consts::TAU,
-                spin: (hash01(s ^ 0x0B) - 0.5) * 4.0,
-                color: [rgb[0], rgb[1], rgb[2], alpha],
-                sheet: SheetId::BloodSpray,
-                additive: false,
-                mode: 0.0,
-                lit_factor: 0.85,
-                soft_depth: 8.0,
-                seq_seed: s,
-                ..Default::default()
-            });
+        self.sample_blood_trails(ev, dir, t, b);
+        for particle in &mut self.sampled_particles[first..] {
+            if particle.mode == super::blood::BLOOD_MIST_MODE || particle.ribbon_tail.is_some() {
+                for (k, channel) in particle.color[..3].iter_mut().enumerate() {
+                    *channel *= ev.probe_tint[k];
+                }
+            }
+            particle.integrate_motion(ev.age_sec);
         }
-
-        // Headshot mist burst + metallic helmet dink sparks!
-        if ev.headshot {
-            self.particles.push(ActiveParticle {
-                pos: ev.victim_pos_world,
-                vel: dir * 24.0 + Vec3::Y * 14.0,
-                gravity: 60.0,
-                drag: 3.0,
-                life: 0.15,
-                size_start: 8.0,
-                size_end: 22.0,
-                roll: hash01(ev.seed ^ 0xAA) * std::f32::consts::TAU,
-                spin: 1.5,
-                color: [0.72, 0.04, 0.03, 0.86],
-                sheet: SheetId::Headshot,
-                lit_factor: 0.75,
-                soft_depth: 8.0,
-                seq_seed: ev.seed ^ 0xAA,
-                ..Default::default()
-            });
-        }
-        if ev.helmet_dink {
-            self.spawn_sparks(
-                ev.victim_pos_world,
-                -dir,
-                t,
-                b,
-                7,
-                [4.2, 3.2, 1.5],
-                ev.seed ^ 0xD14C,
-            );
-        }
-    }
-
-    pub(super) fn spawn_kill_fx(&mut self, ev: &KillEvent) {
-        self.spawn_hurt_fx(&HurtEvent {
-            victim_pos_world: ev.victim_pos_world,
-            shot_dir_world: ev.shot_dir_world,
-            damage: 100.0,
-            headshot: ev.headshot,
-            helmet_dink: false,
-            seed: ev.seed,
-        });
     }
 
     pub(super) fn spawn_grenade_detonate_fx(&mut self, ev: &GrenadeDetonateEvent) {
@@ -147,22 +82,25 @@ impl CombatFxSystem {
                     ..Default::default()
                 });
                 let lens_p = self.profiles.get("heLens");
-                let lens_life =
-                    range_sample(lens_p.and_then(|p| p.life), [0.18, 0.26], ev.seed ^ 0x19);
-                let lens_r = range_sample(
-                    lens_p.and_then(|p| p.radius),
-                    [110.0, 180.0],
-                    ev.seed ^ 0x1D,
-                );
+                let lens_life = range_sample(lens_p.and_then(|p| p.life), [0.1; 2], ev.seed ^ 0x19);
+                let lens_r =
+                    range_sample(lens_p.and_then(|p| p.radius), [1000.; 2], ev.seed ^ 0x1D);
+                let fade =
+                    range_sample(lens_p.and_then(|p| p.fade_out), [0.75, 1.], ev.seed ^ 0x1B);
+                let [r, g, b] =
+                    profile_rgb(lens_p, vpcf_rgb_to_linear([255., 188., 154.]), ev.seed);
+                let alpha = range_sample(lens_p.and_then(|p| p.alpha), [0.75; 2], ev.seed ^ 0x1C);
                 self.particles.push(ActiveParticle {
-                    pos: ev.position_world + Vec3::Y * 18.0,
+                    pos: ev.position_world + HE_LENS_OFFSET,
                     life: lens_life,
                     size_start: lens_r,
-                    size_end: lens_r * 2.1,
-                    color: [4.2, 2.2, 0.85, 0.9],
+                    size_end: lens_r,
+                    color: [r, g, b, alpha],
+                    mode: HE_LENS_MODE,
                     sheet: SheetId::HeLens,
                     additive: true,
-                    soft_depth: 12.0,
+                    fade_out_sec: Some(lens_life * fade),
+                    bloom_ratio: lens_p.and_then(|p| p.bloom_overbright).unwrap_or(2.0),
                     ..Default::default()
                 });
                 let core_p = self.profiles.get("heCore");

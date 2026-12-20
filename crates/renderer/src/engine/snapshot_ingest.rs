@@ -74,6 +74,7 @@ impl NativeSceneEngine {
             player.weapon_nametag.as_deref(),
             player.weapon_charm.as_ref(),
             first_person,
+            Some(&player.team),
         );
         for weapon in &player.inventory {
             let _ = self.resolve_weapon_model(
@@ -85,6 +86,7 @@ impl NativeSceneEngine {
                 weapon.nametag.as_deref(),
                 weapon.charm.as_ref(),
                 first_person,
+                Some(&player.team),
             );
         }
     }

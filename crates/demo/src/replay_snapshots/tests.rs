@@ -220,6 +220,23 @@ fn mirage_combat_packets_at_palace() {
     );
     let death = sample.combat.death.last().unwrap();
     assert_eq!(death.hitgroup, Some(1));
+    let [drop, he] = death.dropped_weapons.as_slice() else {
+        panic!("expected one M4A4 and one HE despite the repeated grenade slot");
+    };
+    assert_eq!((he.weapon_item, he.weapon_entity), (44, 6_684_738));
+    assert_eq!(he.end_tick, None);
+    assert_eq!(he.samples[0].tick, death.tick);
+    assert_eq!(he.samples[0].position, [-500.3125, -1324.8438, -118.4375]);
+    assert_eq!(he.samples.last().unwrap().tick, 47800);
+    assert_eq!((drop.weapon_item, drop.weapon_entity), (16, 10_043_655));
+    assert_eq!(drop.end_tick, None);
+    assert_eq!(drop.samples[0].tick, death.tick);
+    assert_eq!(drop.samples[0].position, [-494.6875, -1322.625, -114.84375]);
+    assert_eq!(
+        drop.samples[0].angles,
+        [3.701_019_3, 162.316_83, 0.504_684_45]
+    );
+    assert_eq!(drop.samples.last().unwrap().tick, 47800);
     let json = serde_json::to_vec(death).unwrap();
     assert_eq!(
         serde_json::from_slice::<vibe_cs_domain::ReplayDeathEvent>(&json).unwrap(),
@@ -361,7 +378,8 @@ fn inferno_recorded_pose_matches_packet_phase() {
         Some(vibe_cs_domain::ReplayAim {
             yaw: 32768,
             pitch: 32577,
-            weapon_drop: 146
+            weapon_drop: 146,
+            crouch: 0,
         })
     );
     assert!(pose(73722).fire.is_none());
@@ -376,7 +394,8 @@ fn inferno_recorded_pose_matches_packet_phase() {
         Some(vibe_cs_domain::ReplayAim {
             yaw: 32768,
             pitch: 32399,
-            weapon_drop: 197
+            weapon_drop: 197,
+            crouch: 0,
         })
     );
     let fire = pose(73802).fire.as_ref().unwrap();

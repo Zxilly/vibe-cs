@@ -109,6 +109,8 @@ struct Projectile<'a> {
     start_tick: u64,
     end_tick: u64,
     position: [f64; 3],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    angles: Option<[f32; 3]>,
     active: bool,
     radius: Option<f64>,
     masks_vision: bool,
@@ -214,8 +216,12 @@ fn write_pose<S: Serializer>(
     (
         Samples(&pose.samples),
         pose.velocity,
-        pose.aim.map(|a| (a.yaw, a.pitch, a.weapon_drop)),
+        pose.body_yaw,
+        pose.aim.map(|a| (a.yaw, a.pitch, a.weapon_drop, a.crouch)),
+        Samples(&pose.upper_body),
         pose.fire.as_ref().map(pack),
+        Samples(&pose.jump),
+        Samples(&pose.flinch),
     )
         .serialize(serializer)
 }
@@ -227,10 +233,15 @@ fn read_pose<'a, 'de, D: Deserializer<'de>>(
     type Packed = (
         BoundedList<Sample, REPLAY_MAX_POSE_SAMPLES>,
         Option<[f32; 3]>,
-        Option<(u16, u16, u8)>,
+        Option<f32>,
+        Option<(u16, u16, u8, u8)>,
+        BoundedList<Sample, REPLAY_MAX_POSE_SAMPLES>,
         Option<Sample>,
+        BoundedList<Sample, REPLAY_MAX_POSE_SAMPLES>,
+        BoundedList<Sample, REPLAY_MAX_POSE_SAMPLES>,
     );
-    let (samples, velocity, aim, fire) = Packed::deserialize(deserializer)?;
+    let (samples, velocity, body_yaw, aim, upper_body, fire, jump, flinch) =
+        Packed::deserialize(deserializer)?;
     let unpack = |(clip, phase, weight)| ReplayPoseSample {
         clip,
         phase,
@@ -238,11 +249,16 @@ fn read_pose<'a, 'de, D: Deserializer<'de>>(
     };
     let pose = ReplayPose {
         samples: samples.0.into_iter().map(unpack).collect(),
+        upper_body: upper_body.0.into_iter().map(unpack).collect(),
+        jump: jump.0.into_iter().map(unpack).collect(),
+        flinch: flinch.0.into_iter().map(unpack).collect(),
         velocity,
-        aim: aim.map(|(yaw, pitch, weapon_drop)| crate::ReplayAim {
+        body_yaw,
+        aim: aim.map(|(yaw, pitch, weapon_drop, crouch)| crate::ReplayAim {
             yaw,
             pitch,
             weapon_drop,
+            crouch,
         }),
         fire: fire.map(unpack),
     };
@@ -388,6 +404,7 @@ impl<'a> Projectile<'a> {
             start_tick: value.start_tick,
             end_tick: value.end_tick,
             position: value.position,
+            angles: value.angles,
             active: value.active,
             radius: value.radius,
             masks_vision: value.masks_vision,
@@ -406,6 +423,7 @@ impl<'a> Projectile<'a> {
             start_tick: self.start_tick,
             end_tick: self.end_tick,
             position: self.position,
+            angles: self.angles,
             active: self.active,
             radius: self.radius,
             masks_vision: self.masks_vision,

@@ -13,7 +13,7 @@ use source2_demo::prelude::{
 use vibe_cs_domain::{REPLAY_VIEW_TICKS, ReplayEyeSample, ReplayKickSample};
 
 use super::PlayerSnapshot;
-use crate::entity_fields::{exact_handle, reconstruct_cell_position, unsigned, vector3};
+use crate::entity_fields::{exact_handle, precise_angle, skeleton_position, unsigned, vector3};
 
 mod punch;
 mod stride;
@@ -50,11 +50,77 @@ struct ActiveWeapon {
     pawn: u32,
     handle: u32,
     switched: Option<u64>,
+    animation: WeaponAnimation,
     stride: stride::Stride,
 }
 
+/// The inspect button is usually released during the intro. The weapon's
+/// gameplay state persists through the loop (1000) and the outro (1001).
+#[derive(Default)]
+struct WeaponAnimation {
+    previous: Option<(u64, f32)>,
+    active: Option<(u64, u16)>,
+}
+
+impl WeaponAnimation {
+    // A hand change can redeploy the same knife one packet after switching
+    // weapons. Require the deploy and hand-change clocks to agree exactly.
+    fn hand_redeploy(
+        &self,
+        tick: u64,
+        state: Option<u64>,
+        timestamp: Option<f32>,
+        hand_change: Option<f32>,
+    ) -> bool {
+        let (Some((last, old)), Some(time)) = (self.previous, timestamp) else {
+            return false;
+        };
+        state == Some(11) && last + 1 == tick && old != time && hand_change == Some(time)
+    }
+
+    fn observe(
+        &mut self,
+        tick: u64,
+        state: Option<u64>,
+        timestamp: Option<f32>,
+        intro_step: impl FnOnce() -> Option<u16>,
+    ) -> Option<(u64, u16)> {
+        let previous = self.previous;
+        self.previous = timestamp.map(|time| (tick, time));
+        match (state, previous, timestamp) {
+            (Some(1000), Some((last, old)), Some(time)) if time != old && last + 1 == tick => {
+                self.active = intro_step()
+                    .filter(|&step| step > 0)
+                    .map(|step| (tick, step));
+            }
+            (Some(1000), Some((_, old)), Some(time)) if time == old => {}
+            (Some(1001), _, _) => {}
+            _ => self.active = None,
+        }
+        self.active
+            .filter(|(start, _)| u16::try_from(tick - start).is_ok())
+    }
+}
+
+// The first networkAnimTiming triplet is the sync event index and a
+// little-endian UNORM16 fraction of that event. On the first inspect tick
+// this is one tick of the selected clip's WPN_INSPECT_INTRO.
+fn inspect_intro_step(pawn: &Entity) -> Option<u16> {
+    let byte = |name| u8::try_from(uint(pawn, name)?).ok();
+    if byte("m_pWeaponServices.m_networkAnimTiming.0000")? != 0 {
+        return None;
+    }
+    Some(u16::from_le_bytes([
+        byte("m_pWeaponServices.m_networkAnimTiming.0001")?,
+        byte("m_pWeaponServices.m_networkAnimTiming.0002")?,
+    ]))
+}
+
 impl ActiveWeapon {
-    fn observe(&mut self, pawn: u32, handle: u32, tick: u64) -> Option<u64> {
+    fn observe(&mut self, pawn: u32, handle: u32, tick: u64) {
+        if pawn != self.pawn || handle != self.handle {
+            self.animation = WeaponAnimation::default();
+        }
         if pawn != self.pawn {
             self.switched = None;
             self.stride = stride::Stride::default();
@@ -63,8 +129,9 @@ impl ActiveWeapon {
         }
         self.pawn = pawn;
         self.handle = handle;
-        self.switched
-            .filter(|&at| u8::try_from(tick.saturating_sub(at)).is_ok())
+        self.switched = self
+            .switched
+            .filter(|&at| u8::try_from(tick.saturating_sub(at)).is_ok());
     }
 }
 
@@ -134,14 +201,39 @@ impl Observer for ViewCapture<'_> {
             else {
                 continue;
             };
+            // The skeleton can stay planted as the eyes turn. Sample it at
+            // the world pose tick, independently of weapon and eye packets.
+            if offset == 0 {
+                player.body_yaw = vector(pawn, "CBodyComponent.m_skeletonInstance.m_angRotation")
+                    .map(|angles| precise_angle(angles[1]))
+                    .filter(|yaw| yaw.abs() <= 180.0);
+            }
             if let Some(weapon) = uint(pawn, "m_pWeaponServices.m_hActiveWeapon")
                 .and_then(|h| u32::try_from(h).ok())
                 .filter(|&h| vibe_cs_domain::valid_replay_weapon_entity(h))
             {
                 let active = self.weapons.entry(player.steam_id).or_default();
-                let switched = active.observe(pawn.handle(), weapon, now);
+                active.observe(pawn.handle(), weapon, now);
+                let inspect = exact_handle(ctx, weapon).and_then(|entity| {
+                    let state = uint(entity, "m_iWeaponGameplayAnimState");
+                    let timestamp = scalar(entity, "m_flWeaponGameplayAnimStateTimestamp");
+                    if entity.class().name() == "CKnife"
+                        && active.animation.hand_redeploy(
+                            now,
+                            state,
+                            timestamp,
+                            scalar(pawn, "m_fSwitchedHandednessTime"),
+                        )
+                    {
+                        active.switched = Some(now);
+                    }
+                    active
+                        .animation
+                        .observe(now, state, timestamp, || inspect_intro_step(pawn))
+                });
                 if offset == 0 && player.motion.active_weapon_entity == Some(weapon) {
-                    player.motion.weapon_switch_tick = switched;
+                    player.motion.weapon_switch_tick = active.switched;
+                    player.motion.weapon_inspect = inspect;
                 }
                 if let (Some(x), Some(y)) = (
                     scalar(pawn, "m_vecVelocity.m_vecX"),
@@ -193,42 +285,14 @@ fn vector(entity: &Entity, name: &str) -> Option<[f32; 3]> {
     vector3(entity.get_property(name).ok()?).filter(|v| v.iter().all(|x| x.is_finite()))
 }
 
-// The network QAngle codec represents an omitted zero axis literally as 0.
-fn angle(value: f32) -> f32 {
-    if value == 0.0 { 0.0 } else { value - 180.0 }
-}
-
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "recorded positions are bounded Source coordinates"
-)]
 fn eye_sample(pawn: &Entity, offset: u8, eye_z: f32) -> Option<ReplayEyeSample> {
-    let [pitch, yaw, _] = vector(pawn, "m_angEyeAngles")?.map(angle);
+    let [pitch, yaw, _] = vector(pawn, "m_angEyeAngles")?.map(precise_angle);
     if pitch.abs() > 180.0 || yaw.abs() > 180.0 {
         return None;
     }
-    macro_rules! axis {
-        ($name:literal) => {
-            concat!("CBodyComponent.m_skeletonInstance.m_vecOrigin.m_", $name)
-        };
-    }
-    let position = reconstruct_cell_position(
-        [
-            uint(pawn, axis!("cellX"))?,
-            uint(pawn, axis!("cellY"))?,
-            uint(pawn, axis!("cellZ"))?,
-        ],
-        [
-            scalar(pawn, axis!("vecX"))?,
-            scalar(pawn, axis!("vecY"))?,
-            scalar(pawn, axis!("vecZ"))?,
-        ]
-        .map(f64::from),
-    )?
-    .map(|v| v as f32);
     Some(ReplayEyeSample {
         offset,
-        position,
+        position: skeleton_position(pawn)?,
         eye_z,
         pitch,
         yaw,
@@ -337,11 +401,74 @@ fn record_punch(
 #[test]
 fn capture_switch_between_samples_in_the_same_life() {
     let mut weapon = ActiveWeapon::default();
-    assert_eq!(weapon.observe(52, 23, 100), None);
-    assert_eq!(weapon.observe(52, 23, 101), None);
-    assert_eq!(weapon.observe(52, 23 + 0x4000, 102), Some(102));
-    assert_eq!(weapon.observe(52, 23 + 0x4000, 108), Some(102));
-    assert_eq!(weapon.observe(52, 23 + 0x4000, 358), None);
-    assert_eq!(weapon.observe(52, 24, 359), Some(359));
-    assert_eq!(weapon.observe(57, 25, 360), None);
+    let mut observe = |pawn, handle, tick| {
+        weapon.observe(pawn, handle, tick);
+        weapon.switched
+    };
+    assert_eq!(observe(52, 23, 100), None);
+    assert_eq!(observe(52, 23, 101), None);
+    assert_eq!(observe(52, 23 + 0x4000, 102), Some(102));
+    assert_eq!(observe(52, 23 + 0x4000, 108), Some(102));
+    assert_eq!(observe(52, 23 + 0x4000, 358), None);
+    assert_eq!(observe(52, 24, 359), Some(359));
+    assert_eq!(observe(57, 25, 360), None);
+}
+
+#[test]
+fn inspection_uses_the_first_sync_step_until_outro_or_a_weapon_change() {
+    let mut weapon = ActiveWeapon::default();
+    weapon.observe(52, 23, 100);
+    let capture = |weapon: &mut ActiveWeapon, tick, state, time, step| {
+        weapon
+            .animation
+            .observe(tick, Some(state), Some(time), || step)
+    };
+    assert_eq!(capture(&mut weapon, 100, 11, 2.0, None), None);
+    assert_eq!(
+        capture(&mut weapon, 101, 1000, 2.5, Some(991)),
+        Some((101, 991))
+    );
+    assert_eq!(
+        capture(&mut weapon, 102, 1000, 2.5, Some(1982)),
+        Some((101, 991))
+    );
+    assert_eq!(
+        capture(&mut weapon, 103, 1000, 2.6, Some(714)),
+        Some((103, 714))
+    );
+    assert_eq!(capture(&mut weapon, 104, 1001, 2.7, None), Some((103, 714)));
+    assert_eq!(capture(&mut weapon, 105, 50, 2.9, None), None);
+    assert_eq!(
+        capture(&mut weapon, 106, 1000, 3.0, Some(580)),
+        Some((106, 580))
+    );
+    weapon.observe(52, 25, 107);
+    assert_eq!(capture(&mut weapon, 107, 1000, 3.0, Some(1160)), None);
+}
+
+#[test]
+fn inspection_needs_a_contiguous_observed_start_and_valid_intro() {
+    let mut inspect = WeaponAnimation::default();
+    for (tick, stamp, step) in [
+        (10, 1.0, Some(991)),
+        (13, 2.0, Some(991)),
+        (14, 3.0, None),
+        (15, 4.0, Some(0)),
+    ] {
+        assert_eq!(
+            inspect.observe(tick, Some(1000), Some(stamp), || step),
+            None
+        );
+    }
+}
+
+#[test]
+fn hand_change_restarts_an_observed_deployment_once() {
+    let mut anim = WeaponAnimation::default();
+    anim.observe(100, Some(11), Some(2.0), || None);
+    assert!(!anim.hand_redeploy(101, Some(11), Some(2.1), Some(1.0)));
+    assert!(!anim.hand_redeploy(101, Some(50), Some(2.1), Some(2.1)));
+    assert!(anim.hand_redeploy(101, Some(11), Some(2.1), Some(2.1)));
+    anim.observe(101, Some(11), Some(2.1), || None);
+    assert!(!anim.hand_redeploy(102, Some(11), Some(2.1), Some(2.1)));
 }

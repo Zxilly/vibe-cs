@@ -47,6 +47,7 @@ fn current_replay_artifact() -> ReplayArtifact {
                 end_tick: 1_000_000,
                 kind: "smoke".to_owned(),
                 position: [4.0, 5.0, 6.0],
+                angles: None,
                 active: true,
                 radius: None,
                 masks_vision: true,
@@ -88,6 +89,32 @@ fn replay_player_looks_use_game_side_labels() {
     );
     assert_eq!(ReplaySide::from_team_num(2), Some(ReplaySide::T));
     assert_eq!(ReplaySide::from_team_num(1), None);
+}
+
+#[test]
+fn projectile_rotation_is_optional_and_only_valid_in_flight() {
+    let mut replay = current_replay_artifact();
+    let projectile = &mut replay.frames[0].projectiles[0];
+    projectile.phase = ReplayProjectilePhase::Flying;
+    projectile.flames.clear();
+    projectile.masks_vision = false;
+    projectile.angles = Some([-75.5, -148.25, 167.875]);
+    let mut encoded = serde_json::to_value(&replay).unwrap();
+    assert_eq!(
+        serde_json::from_value::<ReplayArtifact>(encoded.clone()).unwrap(),
+        replay
+    );
+    encoded["frames"]["samples"][0]["projectiles"][0]["phase"] = json!("effect");
+    assert!(serde_json::from_value::<ReplayArtifact>(encoded).is_err());
+    replay.frames[0].projectiles[0].angles = Some([0.0, 0.0, 180.5]);
+    assert!(serde_json::to_value(&replay).is_err());
+    replay.frames[0].projectiles[0].angles = None;
+    let encoded = serde_json::to_value(&replay).unwrap();
+    assert!(
+        encoded["frames"]["samples"][0]["projectiles"][0]
+            .get("angles")
+            .is_none()
+    );
 }
 
 #[test]
@@ -205,13 +232,30 @@ fn compact_pose_preserves_integer_phase_and_rejects_invalid_samples() {
             yaw: 29123,
             pitch: 33416,
             weapon_drop: 196,
+            crouch: 211,
         }),
         velocity: Some([-55.875, 32.0, 0.0]),
+        body_yaw: Some(-178.25),
+        upper_body: vec![ReplayPoseSample {
+            clip: "draw_ak47".into(),
+            phase: 1024,
+            weight: 30_840,
+        }],
         fire: Some(ReplayPoseSample {
             clip: "shoot_ak".into(),
             phase: 44_211,
             weight: u16::MAX,
         }),
+        jump: vec![ReplayPoseSample {
+            clip: "jump_additive_land_rifle".into(),
+            phase: 22_188,
+            weight: u16::MAX,
+        }],
+        flinch: vec![ReplayPoseSample {
+            clip: "flinch_arm_right".into(),
+            phase: 13_113,
+            weight: 44_211,
+        }],
     });
     let good = serde_json::to_value(&replay).unwrap();
     assert_eq!(
@@ -219,19 +263,40 @@ fn compact_pose_preserves_integer_phase_and_rejects_invalid_samples() {
         replay
     );
     let one = json!([["idle_rifle", 23, 65535]]);
-    for pose in [
-        json!([[], null, null, null]),
+    for mut pose in [
+        json!([[], null, null, null, [], null]),
         json!([
             vec![("idle_rifle", 1, 1); REPLAY_MAX_POSE_SAMPLES + 1],
             null,
             null,
+            null,
+            [],
             null
         ]),
-        json!([[["../run_e_rifle", 0, 65535]], null, null, null]),
-        json!([[["walk_n_rifle", 23, 0]], null, null, null]),
-        json!([one, [1, 0, 2048], null, null]),
-        json!([one, null, 0, ["run_e_rifle", 1, 1]]),
+        json!([[["../run_e_rifle", 0, 65535]], null, null, null, [], null]),
+        json!([[["walk_n_rifle", 23, 0]], null, null, null, [], null]),
+        json!([one, [1, 0, 2048], null, null, [], null]),
+        json!([one, null, 180.1, null, [], null]),
+        json!([one, null, null, null, [], ["run_e_rifle", 1, 1]]),
+        json!([one, null, null, null, [["draw_ak47", 0, 0]], null]),
+        json!([
+            one,
+            null,
+            null,
+            null,
+            [["draw_ak47", 0, 65535], ["draw_knife", 0, 1]],
+            null
+        ]),
+        json!([
+            one,
+            null,
+            null,
+            null,
+            vec![("draw_knife", 0, 1); REPLAY_MAX_POSE_SAMPLES + 1],
+            null
+        ]),
     ] {
+        pose.as_array_mut().unwrap().extend([json!([]), json!([])]);
         let mut invalid = good.clone();
         invalid["frames"]["samples"][0]["players"][0]["pose"] = pose;
         assert!(serde_json::from_value::<ReplayArtifact>(invalid).is_err());

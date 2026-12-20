@@ -307,7 +307,7 @@ mod tests {
         let state = NativeRendererState::new();
         state.viewports.lock().unwrap().insert("monitor".into());
         let bytes = Bytes::from_static(include_bytes!(
-            "../../../web/src/data/test/fixtures/replay-v17.bin"
+            "../../../web/src/data/test/fixtures/replay-v18.bin"
         ));
         let (first, next) = tokio::join!(
             state.replay_data(bytes.clone()),

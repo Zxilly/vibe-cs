@@ -114,11 +114,12 @@ export interface NativePlayerState {
   readonly flashDuration?: number;
   readonly flashRemaining?: number;
   readonly flashOnsetTick?: number | null;
-  readonly flashCaptureOnsetTick?: number | null;
   readonly leftHanded?: boolean;
   readonly viewmodelFov?: number | null;
   readonly viewmodelOffset?: readonly [number, number, number] | null;
   readonly weaponSwitchTick?: number | null;
+  readonly weaponDrawAlt?: boolean;
+  readonly weaponInspect?: readonly [number, number] | null;
   readonly stridePhase?: number | null;
   readonly reloading?: boolean;
   readonly firing?: boolean;
@@ -165,7 +166,10 @@ export interface NativeUtilityState {
   readonly smokeFieldMix?: number;
   readonly smokeClockSec?: number | null;
   readonly smokeColor?: readonly [number, number, number] | null;
-  readonly fireCells?: readonly (readonly [number, number, number])[];
+  readonly fireCells?: readonly {
+    readonly position: readonly [number, number, number];
+    readonly birthSec: number;
+  }[];
   readonly velocity?: readonly [number, number, number] | null;
 }
 
@@ -284,6 +288,7 @@ export interface NativePropState {
 export interface NativeSceneFrameSnapshot {
   readonly tick: number;
   readonly tickRate: number;
+  readonly serverTimeSec?: number | null;
   readonly roundNumber?: number | null;
   readonly flashMode?: NativeFlashMode;
   readonly mode: Scene3DMode | null;

@@ -23,9 +23,17 @@ export type ReplayMotion = {
    */
   active_weapon_entity: number | null;
   /**
-   * Most recent active weapon change in the preceding 255 ticks of this life.
+   * Latest deployment in the past 255 ticks, including a knife redraw after switching hands.
    */
   weapon_switch_tick: number | null;
+  /**
+   * The deployment's recorded second draw take in the pawn's animation graph.
+   */
+  weapon_draw_alt: boolean;
+  /**
+   * Active inspection's start tick and first UNORM16 intro step from the weapon graph.
+   */
+  weapon_inspect: [number, number] | null;
   /**
    * Distance travelled in normalized stride cycles modulo one, in 1/65536 turns.
    */

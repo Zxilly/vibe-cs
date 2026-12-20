@@ -28,6 +28,7 @@ import { indexedDeaths, indexedFires, indexedHeDetonations, indexedHurts, indexe
 import {
   buildActiveTracers,
   decodeInventoryItemCosmetics,
+  sampleServerTime,
   sampleSmokeKeyframes,
 } from './replayCosmetics';
 import { playerInterpolator } from './playerInterpolation';
@@ -42,6 +43,56 @@ import {
   type RoundDecalCache,
 } from './roundEvents';
 import { visitTickRange } from './tickRange';
+
+function impactVelocity(
+  frames: readonly ReplayFrameRecord[],
+  effect: ReplayFrameRecord['projectiles'][number],
+  tickRate: number,
+): readonly [number, number, number] | null {
+  if (effect.owner_id === null) return null;
+  for (let i = frameIndexAtTick(frames, effect.start_tick - 1); i >= 0; i--) {
+    const frame = frames[i]!;
+    const dt = (effect.start_tick - frame.tick) / tickRate;
+    if (dt > 0.125) break;
+    const flight = frame.projectiles.find((p) =>
+      p.phase === 'flying' && p.kind === effect.kind && p.owner_id === effect.owner_id);
+    if (flight === undefined) continue;
+    const [x, y, z] = effect.position;
+    const dx = x - flight.position[0];
+    const dy = y - flight.position[1];
+    const dz = z - flight.position[2];
+    return Math.hypot(dx, dy, dz) <= 1050 * dt + 8 ? [dx / dt, dy / dt, dz / dt] : null;
+  }
+  return null;
+}
+
+// Match stationary cells across sampled frames. Their array index can change
+// when flame sites are added or extinguished.
+function fireCellsAt(
+  frames: readonly ReplayFrameRecord[],
+  index: number,
+  projectile: ReplayFrameRecord['projectiles'][number],
+  tickRate: number,
+) {
+  const births = new Map<string, number>();
+  const start = Math.max(0, frameIndexAtTick(frames, projectile.start_tick));
+  for (let i = start; i <= index; i++) {
+    const frame = frames[i]!;
+    const live = frame.projectiles.find((p) => p.id === projectile.id);
+    if (live === undefined) continue;
+    const positions = new Set(live.flames.map((pos) => pos.join(',')));
+    for (const key of births.keys()) {
+      if (!positions.has(key)) births.delete(key);
+    }
+    for (const key of positions) {
+      if (!births.has(key)) births.set(key, frame.tick);
+    }
+  }
+  return projectile.flames.map((position) => ({
+    position,
+    birthSec: Math.max(0, births.get(position.join(','))! - projectile.start_tick) / tickRate,
+  }));
+}
 
 const DEFAULT_FLASH_MODE: NativeFlashMode = 'observer';
 const C4_TIMER_SECONDS = 40;
@@ -134,10 +185,14 @@ export function buildFrameSnapshot({
 
       const motion = p.motion;
       const switched = next?.motion?.weapon_switch_tick;
-      const equipment = next?.alive && p.alive && next.motion?.pawn_entity === motion?.pawn_entity
-        && switched != null && switched > frameA.tick && switched <= tick && dtSec <= 0.25
-        && resolveRoundIndex(rounds, frameB.tick) === roundIndex ? next : p;
+      const continuous = next?.alive && p.alive && next.motion?.pawn_entity === motion?.pawn_entity
+        && dtSec > 0 && dtSec <= 0.25 && resolveRoundIndex(rounds, frameB.tick) === roundIndex;
+      const equipment = continuous && switched != null && switched > frameA.tick && switched <= tick ? next : p;
       const weaponMotion = equipment.motion;
+      const upcoming = next?.motion?.weapon_inspect;
+      const inspect = continuous && upcoming && upcoming[0] > frameA.tick && upcoming[0] <= tick
+        && next.motion?.active_weapon_entity === weaponMotion?.active_weapon_entity
+        ? upcoming : weaponMotion?.weapon_inspect;
       const inv = equipment.inventory;
       const hasDefuser = team === 'CT' && inv?.weapons.some(({ item }) => item === DEFUSE_KIT_ITEM) === true;
       let glove: NativeGloveState | null = null;
@@ -176,17 +231,20 @@ export function buildFrameSnapshot({
           }
         }
       }
-      const elapsed = Math.max(0, Math.floor(tick) - frameA.tick) / safeTickRate;
-      const flashRemaining = Math.max(0, (motion?.flash_remaining ?? 0) - elapsed);
-      const flashMaxAlpha = motion?.flash_max_alpha ?? 0;
-      const flashOnsetTick = flashRemaining > 0 ? motion?.flash_onset_tick ?? null : null;
+      // A flash can start between world samples. Only its dated clock can
+      // come from the next packet, and only on the same live pawn.
+      const nextFlash = next?.motion?.flash_onset_tick;
+      const started = continuous && nextFlash != null && nextFlash > frameA.tick && nextFlash <= tick;
+      const flash = started ? next.motion : motion;
+      const sample = started ? frameB.tick : frameA.tick;
+      const packet = Math.max(frameA.tick, Math.floor(tick));
+      const flashRemaining = Math.max(0, (flash?.flash_remaining ?? 0) - (packet - sample) / safeTickRate);
+      const flashMaxAlpha = flash?.flash_max_alpha ?? 0;
+      const flashOnsetTick = flashRemaining > 0 ? flash?.flash_onset_tick ?? null : null;
       const flashDuration =
         flashOnsetTick !== null
-          ? Math.max(0, flashRemaining + (Math.floor(tick) - flashOnsetTick) / safeTickRate)
+          ? Math.max(0, flashRemaining + (packet - flashOnsetTick) / safeTickRate)
           : 0;
-      const nextFlashOnset = next?.motion?.flash_onset_tick ?? null;
-      const flashCaptureOnsetTick =
-        nextFlashOnset !== null && nextFlashOnset > tick ? nextFlashOnset : null;
 
       players.push({
         id: p.id,
@@ -204,11 +262,12 @@ export function buildFrameSnapshot({
         flashDuration,
         flashRemaining,
         flashOnsetTick,
-        flashCaptureOnsetTick,
         leftHanded: motion?.left_handed ?? false,
         viewmodelFov: motion?.viewmodel_fov ?? null,
         viewmodelOffset: motion?.viewmodel_offset ?? null,
         weaponSwitchTick: weaponMotion?.weapon_switch_tick ?? null,
+        weaponDrawAlt: weaponMotion?.weapon_draw_alt ?? false,
+        weaponInspect: inspect && inspect[0] <= tick ? inspect : null,
         reloading: weaponMotion?.reloading ?? false,
         firing: firingPlayers.has(p.id),
         activeWeaponAmmo: weaponMotion?.active_weapon_ammo ?? null,
@@ -272,7 +331,8 @@ export function buildFrameSnapshot({
           flying: false,
           ageSec,
           durationSec,
-          fireCells: proj.flames,
+          fireCells: fireCellsAt(frames, idx, proj, safeTickRate),
+          velocity: ageSec < 1.5 && kindLower.includes('incendiary') ? impactVelocity(frames, proj, safeTickRate) : null,
         });
       } else {
         const smoke = sampleSmokeKeyframes(proj.smoke_field, tick, safeTickRate);
@@ -375,6 +435,7 @@ export function buildFrameSnapshot({
   return attachRoundDecalHistory({
     tick,
     tickRate,
+    serverTimeSec: sampleServerTime(frames, tick, safeTickRate),
     roundNumber: rounds?.length && roundIndex >= 0 ? roundIndex + 1 : null,
     flashMode: DEFAULT_FLASH_MODE,
     mode,

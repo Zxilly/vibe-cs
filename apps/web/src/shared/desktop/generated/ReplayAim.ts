@@ -4,4 +4,12 @@
  * `AimCS` parameters. Yaw relative to the body and pitch are UNORM16 over
  * [-90, 90] degrees. Weapon drop is UNORM8 over [-10, 10] Source units.
  */
-export type ReplayAim = { yaw: number; pitch: number; weapon_drop: number };
+export type ReplayAim = {
+  yaw: number;
+  pitch: number;
+  weapon_drop: number;
+  /**
+   * UNORM8 control from AimCS, independent of the locomotion crouch blend.
+   */
+  crouch: number;
+};

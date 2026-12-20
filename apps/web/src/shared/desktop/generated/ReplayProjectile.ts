@@ -13,6 +13,10 @@ export type ReplayProjectile = {
   start_tick: number;
   end_tick: number;
   position: [number, number, number];
+  /**
+   * Flying entity's networked `m_angRotation` in Source degrees, pitch/yaw/roll.
+   */
+  angles?: [number, number, number];
   active: boolean;
   /**
    * Evidence-backed effect radius when the event supplies one, otherwise a

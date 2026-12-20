@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 
 import { decodeReplayBinary } from '../../../data/replayBinary';
-import { lookPaletteOffset, rewrite } from '../../../data/test/replayBinaryHelpers';
+import { fixture, lookPaletteOffset, rewrite } from '../../../data/test/replayBinaryHelpers';
 import type { ReplayFrameRecord, ReplayMotion } from '../../../shared/desktop/dto';
 import type { ReplayDeathEvent } from '../../../shared/desktop/generated/ReplayDeathEvent';
 import { buildFrameSnapshot, type BuildFrameSnapshotParams } from './buildFrameSnapshot';
@@ -35,6 +35,33 @@ function snapshotParams(overrides: Partial<BuildFrameSnapshotParams>): BuildFram
     ...overrides,
   };
 }
+
+it('uses the recorded map clock before the first smoke and across backward seeks', async () => {
+  const { frames, fidelity } = await decodeReplayBinary(fixture());
+  const tickRate = fidelity.tick_rate;
+  for (const tick of [17.5, 8, 16, 8.25]) {
+    const snapshot = buildFrameSnapshot(snapshotParams({ frames, tick, tickRate, showUtilities: false }));
+    expect(snapshot.serverTimeSec).toBe((980 + tick - 16) / tickRate);
+  }
+  expect(buildFrameSnapshot(snapshotParams({ frames: [] })).serverTimeSec).toBeNull();
+});
+
+it('keeps the observed ignition tick of each inferno cell after reordering and seeking', () => {
+  const a: [number, number, number] = [21, -10, 3];
+  const b: [number, number, number] = [19, 6, 3];
+  const frames: ReplayFrameRecord[] = [[a], [b, a], [b], [a, b]].map((flames, i) => ({
+    ...sampleFrames[0]!,
+    tick: 100 + i * 8,
+    projectiles: [{
+      id: 'fire', kind: 'incendiary', phase: 'effect', active: true, owner_id: null,
+      start_tick: 100, end_tick: 400, position: a, radius: 150, masks_vision: false, flames,
+    }],
+  }));
+  const at = (tick: number) => buildFrameSnapshot(snapshotParams({ frames, tick })).utilities[0]?.fireCells;
+  expect(at(124)).toEqual([{ position: a, birthSec: 0.375 }, { position: b, birthSec: 0.125 }]);
+  expect(at(112)).toEqual([{ position: b, birthSec: 0.125 }, { position: a, birthSec: 0 }]);
+  expect(at(100)).toEqual([{ position: a, birthSec: 0 }]);
+});
 
 it('passes the sampled CT defuse kit from ARPL to the native player snapshot', async () => {
   const inventory = Buffer.from(JSON.stringify({
@@ -84,7 +111,8 @@ function playerSample(
         needs_bolt_action: false, pin_pulled: false, throw_strength: null, active_weapon_ammo: null,
         active_weapon_entity: 43, pawn_entity: 123, aim_punch_pitch: 2, aim_punch_yaw: 4,
         view_punch: [0, 2, 4], flash_max_alpha: 0, flash_onset_tick: null,
-        eye_offset_z: 64, left_handed: null, viewmodel_fov: null, viewmodel_offset: null, weapon_switch_tick: null, stride_phase: null,
+        eye_offset_z: 64, left_handed: null, viewmodel_fov: null, viewmodel_offset: null,
+        weapon_switch_tick: null, weapon_draw_alt: false, weapon_inspect: null, stride_phase: null,
         ...overrides,
       },
     }],
@@ -99,14 +127,45 @@ it('interpolates forward through a wrapped movement cycle', () => {
   expect(at(14)?.stridePhase).toBe(0.03125);
 });
 
+it('starts a flash between world samples on the same pawn without advancing health', () => {
+  const a = playerSample(8, [8, 0, 0]);
+  const at = (tick: number, pawn = 123) => {
+    const b = playerSample(16, [16, 0, 0], {
+      flash_onset_tick: 14, flash_max_alpha: 210, flash_remaining: 2, pawn_entity: pawn,
+    });
+    const frames = [a, { ...b, players: [{ ...b.players[0]!, health: 7 }] }];
+    return buildFrameSnapshot(snapshotParams({ frames, tick })).players[0];
+  };
+  expect(at(13.999)?.flashOnsetTick).toBeNull();
+  expect(at(14)).toMatchObject({
+    health: a.players[0]!.health, flashOnsetTick: 14, flashRemaining: 2 + 2 / 64, flashMaxAlpha: 210,
+  });
+  expect(at(15.7)).toMatchObject({ flashRemaining: 2 + 1 / 64, flashDuration: 2 + 2 / 64 });
+  expect(at(16)).toMatchObject({ flashRemaining: 2, flashDuration: 2 + 2 / 64 });
+  expect(at(15.7, 456)?.flashOnsetTick).toBeNull();
+});
+
+it('starts inspection at its packet tick, including after a switch in the same sample interval', () => {
+  const a = playerSample(8, [8, 0, 0]);
+  const at = (tick: number, overrides: Partial<ReplayMotion>) => {
+    const b = playerSample(16, [16, 0, 0], { weapon_inspect: [13, 991], ...overrides });
+    return buildFrameSnapshot(snapshotParams({ frames: [a, b], tick })).players[0]?.weaponInspect;
+  };
+  for (const equipment of [{}, { active_weapon_entity: 55, weapon_switch_tick: 11 }]) {
+    expect(at(12.99, equipment)).toBeNull();
+    expect(at(13, equipment)).toEqual([13, 991]);
+  }
+  expect(at(13, { pawn_entity: 456 })).toBeNull();
+});
+
 it('switches the active equipment at the packet tick while retaining the sampled health', () => {
   const a = playerSample(8, [8, 0, 0]);
-  const b = playerSample(16, [16, 0, 0], { active_weapon_entity: 55, weapon_switch_tick: 11 });
-  const frames = [a, { ...b, players: [{ ...b.players[0]!, weapon_item: 9, health: 7 }] }];
+  const b = playerSample(16, [16, 0, 0], { active_weapon_entity: 55, weapon_switch_tick: 11, weapon_draw_alt: true });
+  const frames = [a, { ...b, players: [{ ...b.players[0]!, weapon_item: 515, health: 7 }] }];
   const at = (tick: number) => buildFrameSnapshot(snapshotParams({ frames, tick })).players[0];
-  expect(at(10.99)?.activeWeaponEntity).toBe(43);
-  expect(at(11)).toMatchObject({ activeWeaponEntity: 55, weaponSwitchTick: 11,
-    weaponItemDef: 9, health: a.players[0]!.health });
+  expect(at(10.99)).toMatchObject({ activeWeaponEntity: 43, weaponDrawAlt: false });
+  expect(at(11)).toMatchObject({ activeWeaponEntity: 55, weaponSwitchTick: 11, weaponDrawAlt: true,
+    weaponItemDef: 515, health: a.players[0]!.health });
   expect(at(16)?.health).toBe(7);
 });
 
@@ -115,8 +174,17 @@ it('keeps both packet poses across a phase wrap, and stops at a new pawn or roun
   const b = playerSample(16, [16, 0, 0]);
   const samples = [{ clip: 'run_e_rifle', phase: 65000, weight: 65535 }];
   const next = [{ clip: 'run_e_rifle', phase: 1200, weight: 65535 }];
-  const first = { samples, velocity: null, fire: null, aim: { yaw: 32768, pitch: 32577, weapon_drop: 146 } };
-  const second = { samples: next, velocity: null, fire: null, aim: { yaw: 32768, pitch: 32399, weapon_drop: 197 } };
+  const first = {
+    samples, jump: [], flinch: [],
+    upper_body: [{ clip: 'draw_ak', phase: 2700, weight: 65535 }],
+    velocity: null, body_yaw: 179, fire: null,
+    aim: { yaw: 32768, pitch: 32577, weapon_drop: 146, crouch: 0 },
+  };
+  const second = {
+    samples: next, jump: [], flinch: [], upper_body: [],
+    velocity: null, body_yaw: -179, fire: null,
+    aim: { yaw: 32768, pitch: 32399, weapon_drop: 197, crouch: 255 },
+  };
   const from = { ...a, players: [{ ...a.players[0]!, pose: first }] };
   const to = { ...b, players: [{ ...b.players[0]!, pose: second }] };
   const frames = [from, to];
@@ -139,7 +207,9 @@ it('uses recorded velocity through a change of direction between sparse player p
     const frame = playerSample(tick, [50, 16, 3]);
     const pose = {
       samples: [{ clip: 'run_e_rifle', weight: 65535, phase: 0 }],
+      jump: [], flinch: [], upper_body: [],
       velocity: [vx, 0, 0] as [number, number, number],
+      body_yaw: null,
       aim: null,
       fire: null,
     };
@@ -187,6 +257,25 @@ it('interpolates eye height without blending a future kick into the current pack
   expect(buildFrameSnapshot({ ...params, tick: 12 }).players[0]).toMatchObject({
     eyeOffsetZ: 56, aimPunch: [2, 4], viewPunch: [0, 2, 4], onGround: false,
   });
+});
+
+it('uses only the terminal hull position while the same airborne pawn is still alive', () => {
+  const from = playerSample(8, [8, 0, 0], { airborne: true });
+  from.players[0]!.pose = {
+    samples: [{ clip: 'inair_w_pistol', phase: 0, weight: 65535 }],
+    jump: [], flinch: [], upper_body: [],
+    velocity: [128, 0, -320], body_yaw: null, aim: null, fire: null,
+  };
+  const at = (pawn: number, x: number) => {
+    const to = playerSample(16, [x, 0, -40], { airborne: true, pawn_entity: pawn });
+    const terminal = { ...to, players: [{ ...to.players[0]!, alive: false, health: 0 }] };
+    return buildFrameSnapshot(snapshotParams({ frames: [from, terminal], tick: 12 })).players[0]!;
+  };
+  expect(at(123, 24)).toMatchObject({
+    position: [12, 0, -10], alive: true, velocity: [128, 0, -320], pose: { to: null },
+  });
+  expect(at(456, 24).position).toEqual([8, 0, 0]);
+  expect(at(123, 1024).position).toEqual([8, 0, 0]);
 });
 
 it('excludes teleport, round change and death samples from interpolation', () => {
@@ -237,7 +326,7 @@ it('reads eye knots on spectator time and a recoil step on the live clock', () =
   const a = playerSample(8, [0, 0, 0]);
   const b = playerSample(16, [8, 0, 0]);
   for (const f of [a, b]) {
-    f.players[0]!.pose = { samples: [{ clip: 'run_e_rifle', phase: 26, weight: 65535 }], velocity: [64, 0, 0], aim: null, fire: null };
+    f.players[0]!.pose = { samples: [{ clip: 'run_e_rifle', phase: 26, weight: 65535 }], jump: [], flinch: [], upper_body: [], velocity: [64, 0, 0], body_yaw: null, aim: null, fire: null };
   }
   a.players[0]!.view = {
     eyes: [{ offset: 2, position: [1, 1, 0], eye_z: 57, pitch: 3, yaw: 2 }],
@@ -260,7 +349,7 @@ it('reads eye knots on spectator time and a recoil step on the live clock', () =
 it('skips the same observer packet as a 60 fps capture when seeking across a double tick', () => {
   const frames = [playerSample(108, [0, 0, 0]), playerSample(116, [8, 0, 0])];
   for (const f of frames) {
-    f.players[0]!.pose = { samples: [{ clip: 'run_e_rifle', phase: 26, weight: 65535 }], velocity: [64, 0, 0], aim: null, fire: null };
+    f.players[0]!.pose = { samples: [{ clip: 'run_e_rifle', phase: 26, weight: 65535 }], jump: [], flinch: [], upper_body: [], velocity: [64, 0, 0], body_yaw: null, aim: null, fire: null };
   }
   frames[0]!.players[0]!.view = {
     eyes: [

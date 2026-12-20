@@ -113,6 +113,7 @@ pub(crate) struct PlayerSnapshot {
     pub weapon_item: Option<u16>,
     pub weapon_paint: Option<ReplayPaint>,
     pub motion: ReplayMotion,
+    pub body_yaw: Option<f32>,
     pub pose: Option<vibe_cs_domain::ReplayPose>,
     pub view: Option<Box<vibe_cs_domain::ReplayView>>,
     pub inventory: Option<Arc<ReplayInventory>>,
@@ -366,6 +367,7 @@ pub(crate) fn read_player_snapshots(
                     .and_then(|item| u16::try_from(item).ok()),
                 weapon_paint,
                 motion,
+                body_yaw: None,
                 pose: None,
                 view: None,
                 inventory,
@@ -381,7 +383,6 @@ pub(crate) fn read_player_snapshots(
             "duplicate selected-tick player snapshot".to_owned(),
         ));
     }
-    pose::attach(output.anim_graph, &mut snapshots);
     let fires = crate::replay_weapon_fire::collect(&output.game_events);
     let replay_roster = snapshots
         .iter()
@@ -406,9 +407,18 @@ pub(crate) fn read_player_snapshots(
         bytes,
         &mut combat.death,
         &mut snapshots,
+        output
+            .game_events
+            .iter()
+            .filter(|event| event.name == "round_start")
+            .filter_map(|event| u32::try_from(event.tick).ok())
+            .collect(),
         tick_rate,
         cancellation,
     )?;
+    // The packet pass above establishes the deployment shared by all
+    // samples of an animation, including early frames before a blend resolves.
+    pose::attach(output.anim_graph, &mut snapshots);
     Ok(ReplaySnapshots {
         dynamic_props,
         players: snapshots,

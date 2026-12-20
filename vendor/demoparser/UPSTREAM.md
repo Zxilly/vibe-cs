@@ -164,7 +164,9 @@ The following narrow changes are permitted in this snapshot:
 26. Network message 400 is decoded as `TE_EffectDispatchId`. On explicit
     request, effects with the bullet damage bit and distinct finite `start`
     and `origin` vectors emit `bullet_trace` events. Fire-bullets messages can
-    independently emit a finite `bullet_trace_origin` for replay correlation.
+    independently emit a finite `bullet_trace_origin` with the pawn handle,
+    weapon item, firing angles, seed, inaccuracy and spread. Replay extraction
+    uses these to reconstruct the flight direction for tracers and smoke.
     Both event types claim from the shared event budget.
 27. Explicit requests for `replay_map_prop` assign property IDs to supported
     map prop serializers and emit packet-tick create, update and true delete

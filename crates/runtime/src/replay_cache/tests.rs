@@ -211,6 +211,7 @@ fn smoke_effect() -> ReplayProjectile {
         end_tick: 1_000_000,
         kind: "smoke".to_owned(),
         position: [1.0, 2.0, 3.0],
+        angles: None,
         active: true,
         radius: Some(144.0),
         masks_vision: true,

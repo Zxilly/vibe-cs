@@ -1408,7 +1408,17 @@ impl<'a> SecondPassParser<'a> {
             if let Some(start) = finite_point(msg.origin.as_ref()) {
                 self.push_game_event(GameEvent {
                     name: "bullet_trace_origin".into(), tick: self.tick,
-                    fields: vec![EventField { name: "start".into(), data: Some(Variant::VecXYZ(start)) }],
+                    fields: vec![
+                        EventField { name: "start".into(), data: Some(Variant::VecXYZ(start)) },
+                        EventField { name: "pawn".into(), data: msg.player.map(Variant::U32) },
+                        EventField { name: "item".into(), data: msg.item_def_index.map(|v| Variant::U32(v as u32)) },
+                        EventField { name: "pitch".into(), data: msg.angles.as_ref().and_then(|v| v.x).map(Variant::F32) },
+                        EventField { name: "yaw".into(), data: msg.angles.as_ref().and_then(|v| v.y).map(Variant::F32) },
+                        EventField { name: "roll".into(), data: msg.angles.as_ref().and_then(|v| v.z).map(Variant::F32) },
+                        EventField { name: "seed".into(), data: msg.seed.map(Variant::U32) },
+                        EventField { name: "inaccuracy".into(), data: msg.inaccuracy.map(Variant::F32) },
+                        EventField { name: "spread".into(), data: msg.spread.map(Variant::F32) },
+                    ],
                 })?;
             }
         }

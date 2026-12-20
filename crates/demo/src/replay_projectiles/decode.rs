@@ -258,6 +258,7 @@ pub(super) fn materialize(
                 start_tick,
                 end_tick,
                 position: sample.position,
+                angles: sample.angles,
                 active: true,
                 radius: None,
                 masks_vision: false,

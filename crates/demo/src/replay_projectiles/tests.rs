@@ -13,6 +13,7 @@ fn sample(tick: u64, serial: u64) -> Sample {
         owner: Some("76561198000000000".to_owned()),
         kind: "smoke".to_owned(),
         position: [0.0; 3],
+        angles: None,
     }
 }
 
@@ -114,11 +115,15 @@ fn native_inferno_expiry_bounds_even_round_trimmed_samples() {
 
 #[test]
 fn reused_entity_slots_remain_distinct_trajectories() {
+    let mut airborne = sample(16, 1);
+    airborne.angles = Some([-75.5, -148.25, 167.875]);
     let frames = materialize(
-        vec![sample(8, 1), sample(16, 1), sample(24, 2), sample(32, 2)],
+        vec![sample(8, 1), airborne, sample(24, 2), sample(32, 2)],
         &[],
     )
     .unwrap();
+    assert_eq!(frames[&16][0].angles, Some([-75.5, -148.25, 167.875]));
+    assert!(frames[&24][0].angles.is_none());
     assert_eq!(frames[&8][0].id, frames[&16][0].id);
     assert_ne!(frames[&16][0].id, frames[&24][0].id);
     assert_eq!(
@@ -133,9 +138,23 @@ fn reused_entity_slots_remain_distinct_trajectories() {
 fn real_mirage_samples_preserve_ground_fire_identity() {
     let root = std::path::PathBuf::from(std::env::var_os("VIBE_CS_REAL_DEMO_DIR").unwrap());
     let bytes = std::fs::read(root.join("furia-vs-falcons-m1-mirage.dem")).unwrap();
-    let ticks = [82_400, 82_712, 82_755];
-    let (_, flames, _) =
+    let ticks = [82_400, 82_712, 82_755, 121_570];
+    let (flights, flames, _) =
         collect_samples(&bytes, &ticks, &ParseCancellation::default(), 100_000).unwrap();
+    // yuurih's incendiary after many preceding inferno rows. Each flame must
+    // occupy a slot in the optional rotation column to keep these aligned.
+    let angles = flights
+        .iter()
+        .find(|sample| sample.tick == 121_570 && sample.entity == 370)
+        .unwrap()
+        .angles
+        .unwrap();
+    for (actual, expected) in angles
+        .into_iter()
+        .zip([-75.485_344, -148.217_24, 167.915_04])
+    {
+        assert!((actual - expected).abs() < 0.001);
+    }
     // The corresponding grenade_thrown events identify TeSeS's incendiary at 82063
     // and FalleN's Molotov at 82238. Both ground effects coexist at tick 82400.
     assert_eq!(
@@ -146,7 +165,7 @@ fn real_mirage_samples_preserve_ground_fire_identity() {
             .incendiary,
         Some(true)
     );
-    for tick in ticks {
+    for &tick in &ticks[..3] {
         assert_eq!(
             flames[&TickEntity { tick, entity: 201 }].incendiary,
             Some(false)

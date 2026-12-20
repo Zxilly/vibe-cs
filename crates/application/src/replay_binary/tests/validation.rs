@@ -70,6 +70,40 @@ fn rejects_invalid_death_physics() {
 }
 
 #[test]
+fn rejects_invalid_dropped_weapon_tracks() {
+    let invalid = |change: fn(&mut ReplayDroppedWeapon)| {
+        let mut replay = fixture();
+        change(&mut replay.death_events[0].dropped_weapons[0]);
+        assert!(encode_binary_replay(&replay).is_err());
+    };
+    invalid(|drop| drop.weapon_item = 49);
+    invalid(|drop| drop.weapon_entity = 0xff_ffff);
+    invalid(|drop| drop.weapon_entity = 4_899_169);
+    invalid(|drop| drop.end_tick = Some(25));
+    invalid(|drop| drop.end_tick = Some(13));
+    invalid(|drop| drop.samples.clear());
+    invalid(|drop| drop.samples[0].tick += 1);
+    invalid(|drop| drop.samples[1].tick = drop.samples[0].tick);
+    invalid(|drop| drop.samples[0].position[0] = f32::NAN);
+    invalid(|drop| drop.samples[0].angles[1] = -181.);
+    let mut replay = fixture();
+    let drops = &mut replay.death_events[0].dropped_weapons;
+    let mut fourth = drops[2].clone();
+    fourth.weapon_entity += 1;
+    drops.push(fourth);
+    assert!(encode_binary_replay(&replay).is_err());
+    replay.death_events[0].dropped_weapons.clear();
+    assert!(encode_binary_replay(&replay).is_ok());
+}
+
+#[test]
+fn rejects_non_finite_firing_geometry() {
+    let mut source = fixture();
+    source.frames[1].weapon_fires[0].ray.as_mut().unwrap().yaw = f32::NAN;
+    assert!(encode_binary_replay(&source).is_err());
+}
+
+#[test]
 fn rejects_out_of_bucket_and_unidentified_weapon_fires() {
     for (tick, player_id) in [
         (8, "76561198000000001"),
@@ -84,9 +118,9 @@ fn rejects_out_of_bucket_and_unidentified_weapon_fires() {
 }
 
 #[test]
-fn v17_contains_one_versioned_compressed_envelope() {
+fn v18_contains_one_versioned_compressed_envelope() {
     let bytes = encode_binary_replay(&fixture()).unwrap();
-    assert_eq!(&bytes[..8], b"ARPL\x11\0\x01\0");
+    assert_eq!(&bytes[..8], b"ARPL\x12\0\x01\0");
     let expected = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
     let payload = {
         let mut out = Vec::with_capacity(expected + 1);
@@ -215,6 +249,21 @@ fn accepts_one_weighted_run_per_cell_and_rejects_zero_density() {
 }
 
 #[test]
+fn only_flying_projectiles_can_have_signed_source_angles() {
+    let mut replay = fixture();
+    replay.frames[0].projectiles[0].angles = Some([180.0, -180.0, 0.0]);
+    assert!(encode_binary_replay(&replay).is_ok());
+    for value in [180.5, -181.0, f32::NAN, f32::INFINITY] {
+        replay.frames[0].projectiles[0].angles = Some([0.0, value, 0.0]);
+        assert!(encode_binary_replay(&replay).is_err());
+    }
+    replay.frames[0].projectiles[0].angles = None;
+    assert!(encode_binary_replay(&replay).is_ok());
+    replay.frames[1].projectiles[0].angles = Some([0.0; 3]);
+    assert!(encode_binary_replay(&replay).is_err());
+}
+
+#[test]
 fn accepts_smoke_color_only_on_smoke_effects() {
     let mut replay = fixture();
     replay.frames[1].projectiles[0].smoke_field = None;
@@ -228,7 +277,7 @@ fn accepts_smoke_color_only_on_smoke_effects() {
 
 #[test]
 #[ignore = "explicit cross-language fixture regeneration"]
-fn export_v17_browser_fixture() {
+fn export_v18_browser_fixture() {
     std::fs::write(
         std::env::var("VIBE_ARPL_FIXTURE").unwrap(),
         encode_binary_replay(&fixture()).unwrap(),
@@ -238,7 +287,7 @@ fn export_v17_browser_fixture() {
 
 #[test]
 #[ignore = "requires the Cologne Mirage replay_probe JSON and an output location"]
-fn export_real_v17_for_browser() {
+fn export_real_v18_for_browser() {
     use sha2::{Digest, Sha256};
 
     const V11_WIRE_BYTES: usize = 31_091_022;
@@ -368,7 +417,7 @@ fn export_real_v17_for_browser() {
     let bytes = encode_binary_replay(&payload(replay)).unwrap();
     let inflated = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
     eprintln!(
-        "ARPL v17 wire={} inflated={inflated}; v11 wire baseline={V11_WIRE_BYTES}",
+        "ARPL v18 wire={} inflated={inflated}; v11 wire baseline={V11_WIRE_BYTES}",
         bytes.len()
     );
     assert!(bytes.len() * 100 <= V11_WIRE_BYTES * 115);

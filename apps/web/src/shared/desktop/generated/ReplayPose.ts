@@ -9,6 +9,23 @@ import type { ReplayPoseSample } from "./ReplayPoseSample";
 export type ReplayPose = {
   samples: Array<ReplayPoseSample>;
   velocity: [number, number, number] | null;
+  /**
+   * Absolute skeleton yaw in degrees, independent of the AimCS task.
+   */
+  body_yaw: number | null;
   aim: ReplayAim | null;
+  /**
+   * Model-space weapon actions, including both sides of a weapon switch.
+   * Their combined weight is the amount applied over the base locomotion.
+   */
+  upper_body: Array<ReplayPoseSample>;
   fire: ReplayPoseSample | null;
+  /**
+   * Full-body takeoff and landing impulses, blended independently of locomotion.
+   */
+  jump: Array<ReplayPoseSample>;
+  /**
+   * Full-body damage reactions, including transitions between successive hits.
+   */
+  flinch: Array<ReplayPoseSample>;
 };

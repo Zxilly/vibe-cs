@@ -92,8 +92,27 @@ pub fn valid_he_detonations(
         })
 }
 
+/// Source origin and flight angles after recorded spread. Observed endpoints are separate traces.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct ReplayFireRay {
+    pub origin: [f32; 3],
+    pub pitch: f32,
+    pub yaw: f32,
+}
+
+impl ReplayFireRay {
+    #[must_use]
+    pub fn is_finite(self) -> bool {
+        self.origin.into_iter().all(f32::is_finite)
+            && self.pitch.is_finite()
+            && self.yaw.is_finite()
+    }
+}
+
 /// A recorded weapon discharge at the original Demo tick.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
 #[serde(deny_unknown_fields)]
 #[ts(export)]
 pub struct ReplayWeaponFire {
@@ -102,6 +121,9 @@ pub struct ReplayWeaponFire {
     pub weapon_item: u16,
     pub silenced: bool,
     pub weapon_entity: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ray: Option<ReplayFireRay>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
@@ -137,6 +159,57 @@ pub struct ReplayRagdoll {
     pub death_frame: Option<i16>,
 }
 
+/// An unparented weapon transform in Source world coordinates.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct ReplayWeaponDropSample {
+    pub tick: u64,
+    pub position: [f32; 3],
+    /// Source pitch, yaw and roll in degrees.
+    pub angles: [f32; 3],
+}
+
+/// One continuous interval between release on death and pickup or removal.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct ReplayDroppedWeapon {
+    pub weapon_item: u16,
+    pub weapon_entity: u32,
+    /// First absent tick. Null when the replay window ends before removal.
+    pub end_tick: Option<u64>,
+    pub samples: Vec<ReplayWeaponDropSample>,
+}
+
+pub const REPLAY_MAX_WEAPONS_PER_DEATH: usize = 3;
+pub const REPLAY_MAX_WEAPON_DROP_SAMPLES: usize = 4096;
+
+#[must_use]
+pub fn replay_droppable_weapon(item: u16) -> bool {
+    matches!(
+        item,
+        1..=4 | 7..=11 | 13..=14 | 16..=17 | 19 | 23..=36 | 38..=40 | 43..=48 | 60..=61 | 63..=64
+    )
+}
+
+impl ReplayDroppedWeapon {
+    fn valid(&self, death: u64, end: u64) -> bool {
+        replay_droppable_weapon(self.weapon_item)
+            && super::valid_replay_weapon_entity(self.weapon_entity)
+            && self.end_tick.is_none_or(|tick| tick <= end)
+            && self.samples.len() <= REPLAY_MAX_WEAPON_DROP_SAMPLES
+            && self.samples.first().is_some_and(|s| s.tick == death)
+            && self.samples.array_windows().all(|[a, b]| a.tick < b.tick)
+            && self.samples.iter().all(|s| {
+                s.tick <= end
+                    && self.end_tick.is_none_or(|until| s.tick < until)
+                    && s.position.into_iter().all(|axis| axis.abs() <= 16_384.)
+                    && s.angles.into_iter().all(|axis| axis.abs() <= 180.)
+            })
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
 #[serde(deny_unknown_fields)]
 #[ts(export)]
@@ -153,6 +226,9 @@ pub struct ReplayDeathEvent {
     /// Absent when the recording has no resolvable victim pawn at the event.
     #[ts(optional = nullable)]
     pub ragdoll: Option<ReplayRagdoll>,
+    /// Firearms, Zeus and unthrown grenades observed detaching from the victim.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dropped_weapons: Vec<ReplayDroppedWeapon>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
@@ -238,6 +314,13 @@ pub fn valid_replay_combat_events(
                     .is_none_or(|item| item != 0 && item != u16::MAX)
                 && event.ragdoll.as_ref().is_none_or(|ragdoll| {
                     valid_ragdoll(ragdoll, event.attacker_player_id.is_some())
+                })
+                && event.dropped_weapons.len() <= REPLAY_MAX_WEAPONS_PER_DEATH
+                && event.dropped_weapons.iter().enumerate().all(|(i, weapon)| {
+                    weapon.valid(event.tick, end)
+                        && event.dropped_weapons[..i]
+                            .iter()
+                            .all(|other| other.weapon_entity != weapon.weapon_entity)
                 })
         })
         && throws.iter().all(|event| {

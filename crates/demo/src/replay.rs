@@ -136,6 +136,7 @@ fn apply_projectile_lifecycles(
                     None => effect.kind.clone(),
                 },
                 position: smoke.map_or(effect.position, |volume| volume.origin),
+                angles: None,
                 active: true,
                 radius: effect.radius.or(match effect.kind.as_str() {
                     "smoke" => Some(144.0),

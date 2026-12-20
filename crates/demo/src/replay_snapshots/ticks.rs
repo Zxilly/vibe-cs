@@ -5,8 +5,8 @@ use std::{
 
 use demoparser::first_pass::frameparser::FrameParser;
 use source2_demo::prelude::{
-    Context, DemoRunner, Entity, EntityEvents, GameEvent, Interests, Observer, ObserverResult,
-    Parser,
+    Context, DemoRunner, Entity, EntityEvents, FieldValue, GameEvent, Interests, Observer,
+    ObserverResult, Parser,
 };
 use vibe_cs_domain::{REPLAY_VIEW_TICKS, ReplayArtifact, ReplayFrame, ReplayRequest};
 
@@ -97,6 +97,7 @@ pub(crate) fn select_dense_ticks(
         samples: Vec::new(),
         packets: candidates.union(&selected).copied().collect(),
         required: selected,
+        bounces: BTreeSet::new(),
         has_exact_events: false,
     };
     selection.set_maximum(bytes, maximum, cancellation)?;
@@ -107,6 +108,7 @@ pub(crate) struct DenseTicks {
     pub samples: Vec<u64>,
     packets: Vec<u64>,
     required: BTreeSet<u64>,
+    bounces: BTreeSet<u64>,
     has_exact_events: bool,
 }
 
@@ -131,11 +133,33 @@ impl DenseTicks {
         bytes: &[u8],
         cancellation: &ParseCancellation,
     ) -> DemoResult<()> {
-        // Shots and jumps do not have corresponding Match Analysis timeline
-        // events. Discover them once if the replay must drop any packets.
+        // Shots, jumps, pin changes and bounces have no Match Analysis
+        // timeline event. Discover them once if the replay drops packets.
         if !self.has_exact_events {
-            collect_exact_ticks(bytes, &self.packets, &mut self.required, cancellation)?;
+            collect_exact_ticks(
+                bytes,
+                &self.packets,
+                &mut self.required,
+                &mut self.bounces,
+                cancellation,
+            )?;
             self.has_exact_events = true;
+        }
+        Ok(())
+    }
+
+    // Add contact pairs after choosing the normal cadence. Counting them
+    // against the optional packet spacing would move unrelated player
+    // samples across the entire match every time a grenade bounced.
+    pub(crate) fn include_bounces(&mut self, maximum: usize) -> DemoResult<()> {
+        if !self.bounces.is_empty() {
+            self.samples.extend(&self.bounces);
+            self.samples.sort_unstable();
+            self.samples.dedup();
+            if self.samples.len() > maximum {
+                let required = self.required.union(&self.bounces).copied().collect();
+                self.samples = sample_ticks(self.packets.iter().copied(), &required, maximum)?;
+            }
         }
         Ok(())
     }
@@ -159,6 +183,7 @@ impl DenseTicks {
                 return Ok(());
             }
             self.collect_required_ticks(bytes, cancellation)?;
+            self.required.append(&mut self.bounces);
             let frames = &mut replay.frames;
             self.required.extend(
                 frames
@@ -249,6 +274,7 @@ fn collect_exact_ticks(
     bytes: &[u8],
     available: &[u64],
     ticks: &mut BTreeSet<u64>,
+    bounces: &mut BTreeSet<u64>,
     cancellation: &ParseCancellation,
 ) -> DemoResult<()> {
     let end = u32::try_from(*available.last().expect("selected packet")).expect("packet tick");
@@ -265,6 +291,9 @@ fn collect_exact_ticks(
                     cancellation,
                     ticks,
                     jumps: HashMap::new(),
+                    pulled: BTreeSet::new(),
+                    bounce_counts: HashMap::new(),
+                    bounces,
                 });
                 let result = parser.run_to_tick(end + 1);
                 cancellation.check()?;
@@ -317,6 +346,40 @@ struct ExactTicks<'a> {
     cancellation: &'a ParseCancellation,
     ticks: &'a mut BTreeSet<u64>,
     jumps: HashMap<u32, u64>,
+    pulled: BTreeSet<u32>,
+    bounce_counts: HashMap<u32, u64>,
+    bounces: &'a mut BTreeSet<u64>,
+}
+
+impl ExactTicks<'_> {
+    // grenade_thrown is the projectile spawn. Both the pull and the release
+    // happen earlier, sometimes entirely between two retained world samples.
+    fn grenade_pin(&mut self, tick: u64, handle: u32, pulled: bool) {
+        let changed = if pulled {
+            self.pulled.insert(handle)
+        } else {
+            self.pulled.remove(&handle)
+        };
+        if changed && self.available.binary_search(&tick).is_ok() {
+            self.ticks.insert(tick);
+        }
+    }
+
+    // GOTV does not emit grenade_bounce. The projectile's count increases
+    // on the packet with the reflected velocity and a different spin axis.
+    fn grenade_bounce(&mut self, tick: u64, handle: u32, count: u64) {
+        if self
+            .bounce_counts
+            .insert(handle, count)
+            .is_some_and(|previous| previous < count)
+            && let Ok(index) = self.available.binary_search(&tick)
+        {
+            self.bounces.insert(tick);
+            if index > 0 && self.available[index - 1] + 1 == tick {
+                self.bounces.insert(tick - 1);
+            }
+        }
+    }
 }
 
 impl Observer for ExactTicks<'_> {
@@ -333,7 +396,24 @@ impl Observer for ExactTicks<'_> {
         event: EntityEvents,
         entity: &Entity,
     ) -> ObserverResult {
-        if entity.class().name() != "CCSPlayerPawn" {
+        let class = entity.class().name();
+        if class.ends_with("Projectile") {
+            if event == EntityEvents::Deleted {
+                self.bounce_counts.remove(&entity.handle());
+            } else if let Some(count) = entity.get_property("m_nBounces").ok().and_then(unsigned) {
+                self.grenade_bounce(u64::from(context.tick()), entity.handle(), count);
+            }
+            return Ok(());
+        }
+        if class.ends_with("Grenade") || class == "CFlashbang" {
+            if event == EntityEvents::Deleted {
+                self.pulled.remove(&entity.handle());
+            } else if let Ok(FieldValue::Boolean(pulled)) = entity.get_property("m_bPinPulled") {
+                self.grenade_pin(u64::from(context.tick()), entity.handle(), *pulled);
+            }
+            return Ok(());
+        }
+        if class != "CCSPlayerPawn" {
             return Ok(());
         }
         let handle = entity.handle();
@@ -437,6 +517,69 @@ fn evenly_sample_ticks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bounce_keeps_both_sides_without_redistributing_unrelated_packets() {
+        let mut selection = DenseTicks {
+            samples: vec![100, 104, 108, 112, 118, 122],
+            packets: (100..=112).chain(118..=122).collect(),
+            required: BTreeSet::from([100, 108, 122]),
+            bounces: BTreeSet::new(),
+            has_exact_events: true,
+        };
+        let mut observer = ExactTicks {
+            available: &selection.packets,
+            cancellation: &ParseCancellation::default(),
+            ticks: &mut selection.required,
+            jumps: HashMap::new(),
+            pulled: BTreeSet::new(),
+            bounce_counts: HashMap::new(),
+            bounces: &mut selection.bounces,
+        };
+        // A repeated count, a different entity and an omitted range must
+        // not manufacture contacts or a packet on the other side of a gap.
+        for (tick, handle, count) in [
+            (101, 8, 0),
+            (102, 9, 2),
+            (107, 8, 1),
+            (108, 8, 1),
+            (115, 9, 3),
+            (118, 8, 2),
+        ] {
+            observer.grenade_bounce(tick, handle, count);
+        }
+        assert_eq!(selection.bounces, BTreeSet::from([106, 107, 118]));
+        selection.include_bounces(10).unwrap();
+        assert_eq!(selection.samples, [100, 104, 106, 107, 108, 112, 118, 122]);
+        selection.include_bounces(6).unwrap();
+        assert_eq!(selection.samples, [100, 106, 107, 108, 118, 122]);
+        assert!(selection.include_bounces(5).is_err());
+    }
+
+    #[test]
+    fn thinning_keeps_grenade_pin_pull_and_release_before_the_projectile() {
+        let available: Vec<_> = (100..=120).collect();
+        let mut ticks = BTreeSet::from([119]);
+        let mut observer = ExactTicks {
+            available: &available,
+            cancellation: &ParseCancellation::default(),
+            ticks: &mut ticks,
+            jumps: HashMap::new(),
+            pulled: BTreeSet::new(),
+            bounce_counts: HashMap::new(),
+            bounces: &mut BTreeSet::new(),
+        };
+        for (tick, pin) in [
+            (101, false),
+            (107, true),
+            (110, true),
+            (113, false),
+            (115, false),
+        ] {
+            observer.grenade_pin(tick, 42, pin);
+        }
+        assert_eq!(sample_ticks(100..=120, &ticks, 3).unwrap(), [107, 113, 119]);
+    }
 
     #[test]
     fn thinning_preserves_eye_packets_recoil_steps_and_gaps() {

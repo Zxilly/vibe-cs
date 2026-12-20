@@ -1,6 +1,8 @@
 //! Discrete events keep their server tick even when player snapshots use a coarser cadence.
+use std::collections::HashMap;
+
 use demoparser::second_pass::{game_events::GameEvent, variants::Variant};
-use vibe_cs_domain::{REPLAY_MAX_WEAPON_FIRES_PER_FRAME, ReplayWeaponFire};
+use vibe_cs_domain::{REPLAY_MAX_WEAPON_FIRES_PER_FRAME, ReplayFireRay, ReplayWeaponFire};
 
 use crate::{
     DemoError, DemoResult,
@@ -50,7 +52,82 @@ pub(crate) fn firearm(name: &str) -> Option<u16> {
     })
 }
 
+// Four draws of the shuffled Park-Miller stream. The packet seed advances
+// once per bullet and the stream takes the magnitude of the signed seed.
+fn spread_draws(seed: u32) -> [f32; 4] {
+    const MODULUS: u32 = 2_147_483_647;
+    let mut state = i32::from_le_bytes(seed.wrapping_add(1).to_le_bytes()).unsigned_abs();
+    state = (state % MODULUS).max(1);
+    let mut next = || {
+        state = u32::try_from(16_807 * u64::from(state) % u64::from(MODULUS)).unwrap();
+        state
+    };
+    let mut table = [0; 32];
+    for _ in 0..8 {
+        next();
+    }
+    for slot in table.iter_mut().rev() {
+        *slot = next();
+    }
+    let mut previous = table[0];
+    std::array::from_fn(|_| {
+        let slot = (previous >> 26) as usize;
+        previous = std::mem::replace(&mut table[slot], next());
+        #[allow(clippy::cast_possible_truncation)]
+        let draw = (f64::from(previous) / f64::from(MODULUS)).min(1.0 - 1.2e-7) as f32;
+        draw
+    })
+}
+
+fn fire_ray(event: &GameEvent) -> Option<ReplayFireRay> {
+    let field = |name| match event_field(event, name)? {
+        Variant::F32(v) => Some(*v),
+        _ => None,
+    };
+    let Variant::VecXYZ(origin) = event_field(event, "start")? else {
+        return None;
+    };
+    let mut ray = ReplayFireRay {
+        origin: *origin,
+        pitch: field("pitch")?,
+        yaw: field("yaw")?,
+    };
+    if let Some(seed) = event_unsigned(event, "seed") {
+        // The inaccuracy disk draws radius then angle. The spread disk
+        // draws them in reverse order. Rotate both in the packet's aim plane.
+        let [r, a, b, s] = spread_draws(seed);
+        let r = r * field("inaccuracy").unwrap_or_default();
+        let s = s * field("spread").unwrap_or_default();
+        let roll = field("roll").unwrap_or_default().to_radians();
+        let (sa, ca) = (a * std::f32::consts::TAU - roll).sin_cos();
+        let (sb, cb) = (b * std::f32::consts::TAU - roll).sin_cos();
+        let right = r * ca + s * cb;
+        let up = r * sa + s * sb;
+        let (sin, cos) = ray.pitch.to_radians().sin_cos();
+        let forward = cos + up * sin;
+        ray.pitch = (sin - up * cos).atan2(forward.hypot(right)).to_degrees();
+        ray.yaw -= right.atan2(forward).to_degrees();
+    }
+    ray.is_finite().then_some(ray)
+}
+
 pub(crate) fn collect(events: &[GameEvent]) -> Vec<ReplayWeaponFire> {
+    // GOTV may deliver the firing message after the game event. Join on the
+    // full pawn handle (including its serial) so simultaneous shots stay separate.
+    let mut rays = HashMap::new();
+    for event in events
+        .iter()
+        .filter(|event| event.name == "bullet_trace_origin")
+    {
+        let (Some(pawn), Some(item), Some(ray)) = (
+            event_unsigned(event, "pawn"),
+            event_unsigned(event, "item"),
+            fire_ray(event),
+        ) else {
+            continue;
+        };
+        rays.insert((event.tick, pawn, item), ray);
+    }
     let mut fires: Vec<_> = events
         .iter()
         .filter(|event| event.name == "weapon_fire")
@@ -63,6 +140,8 @@ pub(crate) fn collect(events: &[GameEvent]) -> Vec<ReplayWeaponFire> {
                 return None;
             };
             let weapon_item = firearm(weapon)?;
+            let ray = event_unsigned(event, "user_CCSPlayerController.m_hPlayerPawn")
+                .and_then(|pawn| rays.remove(&(event.tick, pawn, u32::from(weapon_item))));
             let weapon_entity = (event_unsigned(event, "user_item_def_idx")
                 == Some(u32::from(weapon_item)))
             .then(|| event_unsigned(event, "user_active_weapon"))
@@ -74,6 +153,7 @@ pub(crate) fn collect(events: &[GameEvent]) -> Vec<ReplayWeaponFire> {
                 weapon_item,
                 silenced: event_bool(event, "silenced").unwrap_or(false),
                 weapon_entity,
+                ray,
             })
         })
         .collect();
@@ -125,6 +205,116 @@ pub(crate) fn bucket(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use demoparser::second_pass::game_events::EventField;
+
+    #[test]
+    fn seeded_flights_reach_independent_glock_and_mp7_impact_packets() {
+        // Mirage 8997 and 9006. The latter seed has its high bit set.
+        for (tick, start, pitch, yaw, seed, inaccuracy, spread, end) in [
+            (
+                8997,
+                [-2036.8542, 738.2405, 70.116_486],
+                44.272_717,
+                156.0855,
+                1_653_763_545,
+                0.118_988_89,
+                0.002,
+                [-2186.8616, 801.98456, -88.055_435],
+            ),
+            (
+                9006,
+                [-2209.4143, 799.7606, -63.478_043],
+                -37.363,
+                -18.864_798,
+                3_929_809_747,
+                0.023_689_784,
+                0.0006,
+                [-2064.621, 751.9446, 54.485_245],
+            ),
+        ] {
+            let event = GameEvent {
+                name: "bullet_trace_origin".into(),
+                tick,
+                fields: [
+                    ("start", Variant::VecXYZ(start)),
+                    ("pitch", Variant::F32(pitch)),
+                    ("yaw", Variant::F32(yaw)),
+                    ("seed", Variant::U32(seed)),
+                    ("inaccuracy", Variant::F32(inaccuracy)),
+                    ("spread", Variant::F32(spread)),
+                ]
+                .map(|(name, value)| EventField {
+                    name: name.into(),
+                    data: Some(value),
+                })
+                .into(),
+            };
+            let ray = fire_ray(&event).unwrap();
+            let (sp, cp) = ray.pitch.to_radians().sin_cos();
+            let (sy, cy) = ray.yaw.to_radians().sin_cos();
+            let delta = [0, 1, 2].map(|i| end[i] - ray.origin[i]);
+            let distance = delta.iter().map(|d| d * d).sum::<f32>().sqrt();
+            for (dir, offset) in [cp * cy, cp * sy, -sp].into_iter().zip(delta) {
+                assert!((dir * distance - offset).abs() < 0.001);
+            }
+        }
+    }
+
+    #[test]
+    fn firing_packets_join_once_by_tick_full_pawn_handle_and_item() {
+        let event = |name: &str, tick, fields: Vec<(&str, Variant)>| GameEvent {
+            name: name.to_owned(),
+            tick,
+            fields: fields
+                .into_iter()
+                .map(|(key, value)| EventField {
+                    name: key.to_owned(),
+                    data: Some(value),
+                })
+                .collect(),
+        };
+        let fire = |pawn, id: &str| {
+            event(
+                "weapon_fire",
+                110,
+                vec![
+                    ("user_steamid", Variant::String(id.to_owned())),
+                    ("weapon", Variant::String("weapon_mp7".to_owned())),
+                    ("user_CCSPlayerController.m_hPlayerPawn", Variant::U32(pawn)),
+                ],
+            )
+        };
+        let packet = |tick, pawn, item, yaw| {
+            event(
+                "bullet_trace_origin",
+                tick,
+                vec![
+                    ("start", Variant::VecXYZ([1.0, 2.0, 3.0])),
+                    ("pawn", Variant::U32(pawn)),
+                    ("item", Variant::U32(item)),
+                    ("pitch", Variant::F32(-1.25)),
+                    ("yaw", Variant::F32(yaw)),
+                ],
+            )
+        };
+        let shots = collect(&[
+            fire(7, "1"),
+            fire(7 + (1 << 15), "2"),
+            fire(8, "3"),
+            fire(7, "1"),
+            packet(110, 7 + (1 << 15), 33, 10.0),
+            packet(110, 7, 33, -20.0),
+            packet(110, 8, 7, 45.0),
+            packet(111, 8, 33, 60.0),
+            packet(110, 8, 33, f32::NAN),
+        ]);
+        assert_eq!(shots.len(), 4);
+        let yaws: Vec<_> = shots
+            .iter()
+            .map(|shot| shot.ray.as_ref().map(|ray| ray.yaw))
+            .collect();
+        assert_eq!(yaws, [Some(-20.0), Some(10.0), None, None]);
+    }
 
     #[test]
     fn off_stride_bursts_and_simultaneous_shooters_keep_their_ticks() {
@@ -146,6 +336,7 @@ mod tests {
             weapon_item: 7,
             silenced: false,
             weapon_entity: None,
+            ray: None,
         });
         bucket(
             shots.to_vec(),

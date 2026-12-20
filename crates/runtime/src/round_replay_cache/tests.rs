@@ -128,6 +128,7 @@ fn selected_round_messagepack_shares_smoke_history_across_frames() {
         start_tick,
         end_tick: round.metadata.end_tick,
         position: [0.0; 3],
+        angles: None,
         owner_id: None,
         active: true,
         radius: None,

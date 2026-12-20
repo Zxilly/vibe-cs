@@ -1,13 +1,13 @@
-//! ARPL v17, the only whole-replay wire: shared identities/strings, a palette of
+//! ARPL v18, the only whole-replay wire: shared identities/strings, a palette of
 //! player looks (side, character, active weapon item and paint) and a bounded
 //! zlib payload. Coordinates use 1/16-unit deltas; angles use 1/128 degree;
 //! the crouch amount uses 1/255 steps. Inferno flames are deltas chained from
 //! their effect position. The player pose begins with a u8
 //! header whose low five bits are the sample count (a zero header alone means
-//! absent; count 0 never carries flags), bit 5 velocity, bit 6 `AimCS` pitch and
-//! bit 7 shooting clip. Then follow the samples (clip string index plus UNORM16
-//! phase and weight), the velocity as three i16 in 1/16 unit/s, the raw u16
-//! `AimCS` angles and weapon drop, then the shooting sample. Each player
+//! absent), bit 5 velocity, bit 6 `AimCS` and bit 7 weapon layers. Then follow
+//! the samples (clip string index plus UNORM16 phase and weight), the velocity
+//! as three i16 in 1/16 unit/s, the raw u16 `AimCS` angles and weapon drop,
+//! then the upper-body samples and optional firing sample. Each player
 //! record ends with the spectator eye and recoil samples.
 
 mod sections;
@@ -33,10 +33,10 @@ use crate::{ApiResult, ReplayPayload};
 use sections::{duck_step, input_mask, write_combat_events, write_motion, write_pose};
 use writer::{Look, MAX_LOOKS, Strings, Writer, invalid, write_dynamic_props};
 
-/// Magic, wire version (17) and codec (1 = zlib) prefix of every encoded ARPL stream.
-pub const REPLAY_WIRE_HEADER: &[u8; 8] = b"ARPL\x11\0\x01\0";
+/// Magic, wire version (18) and codec (1 = zlib) prefix of every encoded ARPL stream.
+pub const REPLAY_WIRE_HEADER: &[u8; 8] = b"ARPL\x12\0\x01\0";
 
-/// Encodes one replay payload into the ARPL v17 binary wire format.
+/// Encodes one replay payload into the ARPL v18 binary wire format.
 ///
 /// # Errors
 /// Returns [`vibe_cs_domain::DomainError::Internal`] when the payload violates wire bounds
@@ -136,7 +136,14 @@ fn encode_binary_replay(payload: &ReplayPayload) -> ApiResult<Vec<u8>> {
                 if !pose.valid() {
                     return Err(invalid("replay pose is invalid"));
                 }
-                for sample in pose.samples.iter().chain(&pose.fire) {
+                for sample in pose
+                    .samples
+                    .iter()
+                    .chain(&pose.upper_body)
+                    .chain(&pose.fire)
+                    .chain(&pose.jump)
+                    .chain(&pose.flinch)
+                {
                     strings.add(&sample.clip)?;
                 }
             }
@@ -155,6 +162,7 @@ fn encode_binary_replay(payload: &ReplayPayload) -> ApiResult<Vec<u8>> {
         for effect in &frame.projectiles {
             if !unique.insert(&effect.id)
                 || effect.start_tick > effect.end_tick
+                || !effect.valid_angles()
                 || effect.flames.len() > REPLAY_MAX_FLAMES
                 || ((effect.smoke_field.is_some() || effect.smoke_color.is_some())
                     && (effect.phase != ReplayProjectilePhase::Effect || effect.kind != "smoke"))
@@ -247,7 +255,8 @@ fn encode_binary_replay(payload: &ReplayPayload) -> ApiResult<Vec<u8>> {
             writer.u8(u8::from(projectile.active)
                 | (u8::from(projectile.masks_vision) << 1)
                 | (u8::from(projectile.phase == ReplayProjectilePhase::Effect) << 2)
-                | (u8::from(projectile.smoke_color.is_some()) << 3))?;
+                | (u8::from(projectile.smoke_color.is_some()) << 3)
+                | (u8::from(projectile.angles.is_some()) << 4))?;
             if let Some(color) = projectile.smoke_color {
                 writer.push(&color)?;
             }
@@ -255,6 +264,11 @@ fn encode_binary_replay(payload: &ReplayPayload) -> ApiResult<Vec<u8>> {
                 projectile.position,
                 projectile_positions.entry(id).or_insert([0; 3]),
             )?;
+            if let Some(angles) = projectile.angles {
+                for angle in angles {
+                    writer.angle(f64::from(angle))?;
+                }
+            }
             if projectile
                 .radius
                 .is_some_and(|radius| !radius.is_finite() || !(0.0..=4096.0).contains(&radius))
@@ -307,12 +321,22 @@ fn encode_binary_replay(payload: &ReplayPayload) -> ApiResult<Vec<u8>> {
         writer.tick(shot.tick)?;
         writer.u8(u8::try_from(*index).map_err(|_| invalid("player index overflow"))?)?;
         writer.u16(shot.weapon_item)?;
-        writer.u8(u8::from(shot.silenced) | (u8::from(shot.weapon_entity.is_some()) << 1))?;
+        writer.u8(u8::from(shot.silenced)
+            | (u8::from(shot.weapon_entity.is_some()) << 1)
+            | (u8::from(shot.ray.is_some()) << 2))?;
         if let Some(handle) = shot.weapon_entity {
             if !vibe_cs_domain::valid_replay_weapon_entity(handle) {
                 return Err(invalid("invalid weapon fire entity handle"));
             }
             writer.push(&handle.to_le_bytes()[..3])?;
+        }
+        if let Some(ray) = shot.ray {
+            if !ray.is_finite() {
+                return Err(invalid("invalid weapon fire ray"));
+            }
+            for value in ray.origin.into_iter().chain([ray.pitch, ray.yaw]) {
+                writer.push(&value.to_le_bytes())?;
+            }
         }
     }
     if !vibe_cs_domain::valid_he_detonations(
@@ -357,7 +381,7 @@ fn encode_binary_replay(payload: &ReplayPayload) -> ApiResult<Vec<u8>> {
             .to_le_bytes(),
     );
     header.extend_from_slice(&crc32fast::hash(&writer.bytes).to_le_bytes());
-    let mut compressor = ZlibEncoder::new(header, Compression::new(2));
+    let mut compressor = ZlibEncoder::new(header, Compression::new(3));
     compressor
         .write_all(&writer.bytes)
         .map_err(|_| invalid("replay compression failed"))?;

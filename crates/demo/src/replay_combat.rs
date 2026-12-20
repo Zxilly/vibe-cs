@@ -193,6 +193,7 @@ pub(crate) fn collect(
                     noscope: event_bool(event, "noscope").unwrap_or(false),
                     throughsmoke: event_bool(event, "thrusmoke").unwrap_or(false),
                     ragdoll: None,
+                    dropped_weapons: Vec::new(),
                 });
             }
             "grenade_thrown" => {

@@ -83,13 +83,15 @@ pub fn extract_replay(
     }
     let mut selection = select_dense_ticks(&bytes, request, maximum_frames, cancellation)?;
     let mut evidence = loop {
+        let cadence = selection.samples.len();
+        selection.include_bounces(maximum_frames)?;
         match read_projectiles(&bytes, &selection.samples, &events, cancellation) {
             // The decoder charges individual inferno flames, while ARPL
             // groups them under one effect. Retry with fewer packet samples.
             Err(DemoError::ParserResourceLimit { ref resource, .. })
-                if resource == "collected player rows" && selection.samples.len() > 1 =>
+                if resource == "collected player rows" && cadence > 1 =>
             {
-                selection.set_maximum(&bytes, selection.samples.len() * 3 / 4, cancellation)?;
+                selection.set_maximum(&bytes, cadence * 3 / 4, cancellation)?;
             }
             result => break result?,
         }

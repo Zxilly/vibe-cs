@@ -14,6 +14,43 @@ pub(crate) fn exact_handle(context: &Context, handle: u32) -> Option<&Entity> {
     (entity.handle() == handle).then_some(entity)
 }
 
+// QAnglePrecise omits exact zero axes. The other components are offset by
+// half a turn in source2-demo's unsigned 20-bit representation.
+pub(crate) fn precise_angle(value: f32) -> f32 {
+    if value == 0.0 { 0.0 } else { value - 180.0 }
+}
+
+/// Read only the six packed origin fields for per-packet motion sampling.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "recorded positions are bounded Source coordinates"
+)]
+pub(crate) fn skeleton_position(entity: &Entity) -> Option<[f32; 3]> {
+    macro_rules! axis {
+        ($name:literal) => {
+            entity
+                .get_property(concat!(
+                    "CBodyComponent.m_skeletonInstance.m_vecOrigin.m_",
+                    $name
+                ))
+                .ok()?
+        };
+    }
+    let position = reconstruct_cell_position(
+        [
+            unsigned(axis!("cellX"))?,
+            unsigned(axis!("cellY"))?,
+            unsigned(axis!("cellZ"))?,
+        ],
+        [
+            float(axis!("vecX"))?,
+            float(axis!("vecY"))?,
+            float(axis!("vecZ"))?,
+        ],
+    )?;
+    Some(position.map(|v| v as f32))
+}
+
 pub(crate) fn pawn_position(fields: &[EntityField<'_>]) -> Option<[f64; 3]> {
     if let Some(position) = field(
         fields,

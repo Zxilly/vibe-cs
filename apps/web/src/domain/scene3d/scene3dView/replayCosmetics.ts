@@ -1,3 +1,4 @@
+import type { ReplayFrameRecord } from '../../../shared/desktop/dto';
 import type { ReplayDeathEvent } from '../../../shared/desktop/generated/ReplayDeathEvent';
 import type { ReplayInventoryItem } from '../../../shared/desktop/generated/ReplayInventoryItem';
 import type { ReplaySmokeKeyframe } from '../../../shared/desktop/generated/ReplaySmokeKeyframe';
@@ -61,7 +62,7 @@ export function decodeInventoryItemCosmetics(item: ReplayInventoryItem): Decoded
       paintKit = Number.isFinite(f) && f > 0 && f < 100_000 ? Math.round(f) : raw;
     } else if (defIdx === 7) {
       const f = rawU32ToF32(raw);
-      paintSeed = Number.isFinite(f) && f >= 0 && f <= 10_000 ? Math.round(f) : raw;
+      paintSeed = Number.isFinite(f) && f >= 0 && f <= 10_000 ? Math.floor(f) : raw;
     } else if (defIdx === 8) {
       const f = rawU32ToF32(raw);
       paintWear = Number.isFinite(f) ? Math.max(0, Math.min(1, f)) : 0;
@@ -150,6 +151,25 @@ function toByteArray(cells: Uint8Array | number[]): readonly number[] {
 }
 
 const SMOKE_JOURNAL_HZ = 10;
+
+const serverTickOffsets = new WeakMap<readonly ReplayFrameRecord[], number | null>();
+
+// ARPL pairs Demo ticks with net_Tick in the smoke journal. The map clock
+// keeps advancing before and after that effect, including across seeks.
+export function sampleServerTime(frames: readonly ReplayFrameRecord[], tick: number, tickRate: number): number | null {
+  let offset = serverTickOffsets.get(frames);
+  if (offset === undefined) {
+    offset = null;
+    for (const frame of frames) {
+      const anchor = frame.projectiles.find((p) => p.smoke_field?.length)?.smoke_field?.[0];
+      if (anchor === undefined) continue;
+      offset = anchor.server_tick - anchor.tick;
+      break;
+    }
+    serverTickOffsets.set(frames, offset);
+  }
+  return offset === null ? null : (tick + offset) / tickRate;
+}
 
 export function sampleSmokeKeyframes(
   keyframes: readonly ReplaySmokeKeyframe[] | undefined,

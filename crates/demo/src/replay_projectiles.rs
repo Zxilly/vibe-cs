@@ -139,6 +139,7 @@ struct Sample {
     owner: Option<String>,
     kind: String,
     position: [f64; 3],
+    angles: Option<[f32; 3]>,
 }
 
 #[derive(Debug)]
@@ -231,6 +232,8 @@ fn collect_samples(
     cancellation: &ParseCancellation,
     maximum_rows: usize,
 ) -> DemoResult<(Vec<Sample>, InfernoFlames, SmokeEvidence)> {
+    // demoparser strips the entity class from weapon and grenade fields.
+    const ROTATION: &str = "CBodyComponentBaseAnimGraph.m_angRotation";
     cancellation.check()?;
     let huffman = create_huffman_lookup_table();
     let inputs = ParserInputs {
@@ -245,7 +248,7 @@ fn collect_samples(
                 })
             })
             .collect::<DemoResult<_>>()?,
-        wanted_other_props: Vec::new(),
+        wanted_other_props: vec![ROTATION.to_owned()],
         wanted_prop_states: AHashMap::default(),
         wanted_events: ["inferno_startburn", "inferno_expire"]
             .map(str::to_owned)
@@ -297,13 +300,19 @@ fn collect_samples(
                 .push(update);
         }
     }
-    let colors = output
-        .df
-        .get(&SMOKE_COLOR)
-        .and_then(|column| match &column.data {
+    let vectors = |id| {
+        output.df.get(&id).and_then(|column| match &column.data {
             Some(VarVec::XYZVec(values)) => Some(values),
             _ => None,
-        });
+        })
+    };
+    let colors = vectors(SMOKE_COLOR);
+    let rotations = output
+        .prop_controller
+        .prop_infos
+        .iter()
+        .find(|info| info.prop_name == ROTATION)
+        .and_then(|info| vectors(info.id));
     let incendiaries = output
         .df
         .get(&GRENADE_INCENDIARY)
@@ -387,6 +396,11 @@ fn collect_samples(
             owner,
             kind: projectile_kind(class, incendiary).to_owned(),
             position,
+            angles: rotations
+                .and_then(|values| values.get(index))
+                .copied()
+                .flatten()
+                .filter(|angles| angles.iter().all(|axis| axis.abs() <= 180.0)),
         });
     }
     // Each lifetime has an ordered journal and independent state. Reuse the

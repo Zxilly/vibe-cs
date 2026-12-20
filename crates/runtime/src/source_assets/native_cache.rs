@@ -20,7 +20,7 @@ use std::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 const MAGIC: [u8; 8] = *b"VCSNTV01";
-const CACHE_VERSION: u32 = 25;
+const CACHE_VERSION: u32 = 66;
 const MAX_HEADER_BYTES: usize = 1024 * 1024;
 const MAX_CACHED_MAP_FILES: usize = 3;
 
@@ -366,6 +366,38 @@ mod tests {
         fs::create_dir_all(cache.parent().unwrap()).unwrap();
         fs::write(&cache, b"BADMAGIC00000000payload").unwrap();
         assert!(load_cached::<DummyAsset>(&cache, &fp, "bad").is_none());
+    }
+
+    #[test]
+    #[ignore = "requires VIBE_CS2_INSTALL pointing at a real CS2 installation"]
+    fn installed_fire_textures_preserve_mips_and_motion_tables() {
+        use vibe_cs_source_assets::{Cs2AssetStore, NativeUtilitySprites};
+
+        let root = std::env::var_os("VIBE_CS2_INSTALL").unwrap();
+        let sprites = Cs2AssetStore::open(root)
+            .unwrap()
+            .load_native_utility_sprites()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let cache = utility_sprites_cache_path(dir.path());
+        save_cached_sync(&cache, &[], &sprites, "sprites").unwrap();
+        let loaded: NativeUtilitySprites = load_cached(&cache, &[], "sprites").unwrap();
+        assert_eq!(loaded.fire_noise, sprites.fire_noise);
+        assert_eq!(loaded.fire_motion, sprites.fire_motion);
+        assert_eq!(loaded.incendiary_gas_motion, sprites.incendiary_gas_motion);
+        assert_eq!(
+            loaded.ct_ignition_burst_motion,
+            sprites.ct_ignition_burst_motion
+        );
+        assert_eq!(
+            loaded.incendiary_outline_motion,
+            sprites.incendiary_outline_motion
+        );
+        assert_eq!(
+            loaded.incendiary_sparks_motion,
+            sprites.incendiary_sparks_motion
+        );
+        assert_eq!(loaded.molotov_center_motion, sprites.molotov_center_motion);
     }
 
     #[test]

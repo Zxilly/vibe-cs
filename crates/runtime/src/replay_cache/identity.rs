@@ -19,7 +19,7 @@ impl CacheIdentity {
         };
         let analysis_sha256 = analysis_digest(analysis)?;
         let key = Sha256::new()
-            .chain_update(b"replay-cache-v28\0")
+            .chain_update(b"replay-cache-v29\0")
             .chain_update(&content_sha256)
             .chain_update(b"\0")
             .chain_update(&analysis_sha256)

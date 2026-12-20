@@ -12,6 +12,16 @@ function f32Bits(value: number): number {
 }
 
 describe('decodeInventoryItemCosmetics contract', () => {
+  it('uses the integer part of a fractional glove seed', () => {
+    const decoded = decodeInventoryItemCosmetics({
+      item: 5030,
+      active: false,
+      name: null,
+      attributes: [[6, f32Bits(1410)], [7, f32Bits(742.95746)], [8, f32Bits(0.125)]],
+    });
+    expect(decoded.paint?.seed).toBe(742);
+  });
+
   it('retains schema slot zero and the sticker embedded in a display case', () => {
     const decoded = decodeInventoryItemCosmetics({
       item: 7,

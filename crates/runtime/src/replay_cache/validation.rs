@@ -134,6 +134,7 @@ pub(super) fn frames_are_valid(frames: &[ReplayFrame]) -> bool {
                     .is_some_and(|paint| paint.kit == 0 || !(0.0..=1.0).contains(&paint.wear))
         }) || frame.projectiles.iter().any(|effect| {
             !valid_coordinates(effect.position)
+                || !effect.valid_angles()
                 || effect.kind.len() > MAXIMUM_TEXT_BYTES
                 || effect.id.len() > MAXIMUM_TEXT_BYTES
                 || effect

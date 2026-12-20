@@ -147,7 +147,7 @@ describe('Scene3DView (frame snapshots and world dynamics)', () => {
               left_handed: false,
               viewmodel_fov: 68,
               viewmodel_offset: [1.25, -0.5, -1.75],
-              weapon_switch_tick: null, stride_phase: null,
+              weapon_switch_tick: null, weapon_draw_alt: false, weapon_inspect: null, stride_phase: null,
             },
           },
           {
@@ -217,7 +217,7 @@ describe('Scene3DView (frame snapshots and world dynamics)', () => {
               left_handed: false,
               viewmodel_fov: 68,
               viewmodel_offset: [1.25, -0.5, -1.75],
-              weapon_switch_tick: null, stride_phase: null,
+              weapon_switch_tick: null, weapon_draw_alt: false, weapon_inspect: null, stride_phase: null,
             },
           },
           {
@@ -298,8 +298,7 @@ describe('Scene3DView (frame snapshots and world dynamics)', () => {
     expect(snap120.roundDecalEvents).toHaveLength(5);
     expect(snap120.roundDecalRevision).toBeGreaterThan(0);
 
-    // Seek backward to tick 100: decals deterministically reflect [0..100] (impact@30, hurt@40, he@60),
-    // and flashCaptureOnsetTick picks up next frame's onset (118 > 100).
+    // A seek back to tick 100 restores the earlier flash and the decals through that tick.
     rerender(
       <Scene3DView
         mapName="de_inferno"
@@ -337,6 +336,5 @@ describe('Scene3DView (frame snapshots and world dynamics)', () => {
     expect(snap100.players[0].flashRemaining).toBe(2.5);
     expect(snap100.players[0].flashDuration).toBeCloseTo(3.0, 5);
     expect(snap100.players[0].flashOnsetTick).toBe(68);
-    expect(snap100.players[0].flashCaptureOnsetTick).toBe(118);
   });
 });

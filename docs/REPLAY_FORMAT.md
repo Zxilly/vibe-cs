@@ -1,13 +1,13 @@
-# ARPL v17 · dense replay
+# ARPL v18 · dense replay
 
-ARPL v17 is the whole-match replay wire format. The application writer is
+ARPL v18 is the whole-match replay wire format. The application writer is
 `crates/application/src/replay_binary/mod.rs`; the browser reader is
 `apps/web/src/data/replayBinary.ts`.
 `GET /api/demos/{id}/replay.bin` reads the current Demo projection;
 `GET /api/analysis-runs/{id}/replay.bin` reads the exact completed producer used
 by camera planning and preview. Both use the same extraction/cache and ARPL
 writer/reader. The separate RRPL contract retains rich per-round Agent evidence
-including economy and equipment. RRPL v4 stores a shared field dictionary and uses named MessagePack fields. Its sampling contract is version 20. Whole-match and selected-round extraction share the same motion, combat and dynamic prop types. The selected round stores the prop tracks clipped to its sampled tick range.
+including economy and equipment. RRPL v4 stores a shared field dictionary and uses named MessagePack fields. Its sampling contract is version 22. Whole-match and selected-round extraction share the same motion, combat and dynamic prop types. The selected round stores the prop tracks clipped to its sampled tick range.
 
 ## Source and sampling
 
@@ -29,6 +29,13 @@ Whole-match and selected-round extraction share the player snapshot reader,
 including pitch. A separate bounded grenade pass is necessary because the vendored
 parser's projectile collection does not also collect player rows. Flying identity
 contains both entity slot and wire serial, so slot reuse cannot join two flights.
+Flying samples also carry pitch, yaw and roll from the grenade entity's
+`CBodyComponentBaseAnimGraph.m_angRotation` when present. In POV playback,
+the native renderer samples flight on the same two-tick observer delay as remote
+pawns and interpolates orientation on the shortest quaternion arc. When a
+capture interval spans the spawn packet, the spawn transform replaces the
+missing left endpoint at the observer's existing blend fraction. Detonations
+and ground effects remain on the live Demo clock.
 Effect events provide smoke/fire lifetimes and bomb state. The projectile pass
 also records the detonation origin and reconstructs the networked 32³ smoke
 grid from its journal. The solver applies every sequence, including heartbeats
@@ -75,7 +82,7 @@ All fixed-width numbers are little endian. The 16-byte header contains:
 | Offset | Type | Value |
 |---|---|---|
 | 0 | 4 bytes | `ARPL` |
-| 4 | u16 | version 17 |
+| 4 | u16 | version 18 |
 | 6 | u16 | flags 1: zlib |
 | 8 | u32 | exact inflated payload length |
 | 12 | u32 | CRC32 of inflated payload |
@@ -112,7 +119,7 @@ are accepted across a stream.
   unavailable. Otherwise bit 4 is set, bits 0–1 represent airborne
   (0 unknown, 1 grounded, 2 airborne), and bits 2 and 3 are planting and
   defusing. Bits 5–6 represent the active weapon reload state (0 unavailable,
-  1 idle, 2 reloading). Bit 7 is reserved. A nonzero motion byte is followed
+  1 idle, 2 reloading). Bit 7 indicates an active weapon inspection. A nonzero motion byte is followed
   by a u16 motion mask and the corresponding fields below.
 - A u8 pose header follows the motion fields of every player record, including records without motion.
   Zero means absent. Otherwise the low five bits give the number of base animation
@@ -121,8 +128,21 @@ are accepted across a stream.
   or underscores. After the samples, read the optional fields in bit order.
   Bit 5 adds three i16 velocity components in 1/16 Source unit per second steps.
   Bit 6 adds the AimCS body-relative yaw and pitch (two u16 normalized
-  angles over [-90, 90] degrees) and weapon drop (u8 over [-10, 10] Source units).
-  Bit 7 adds a single firing sample using the same encoding and a `shoot_` clip.
+  angles over [-90, 90] degrees), weapon drop (u8 over [-10, 10] Source
+  units) and crouch weight (u8 over [0, 1]). The AimCS crouch weight can
+  reach one before the in-air locomotion clips finish blending.
+  Bit 7 adds a nonzero u8 layer header. Its low five bits count
+  model-space upper-body samples (0–16), followed by those samples in the
+  same six-byte encoding. Their weights sum to at most 65535. The remainder
+  keeps the base pose. A switch can blend actions from both weapons, each at
+  its own phase. Bit 5 adds two full-body additive layers, first takeoff or
+  landing (`jump_additive_`), then damage reactions (`flinch_`). Each layer
+  starts with a u8 count (0–16) followed by that many six-byte samples.
+  At least one layer is nonempty and each layer's weights sum to at most
+  65535. After these samples, bit 6 of the layer header adds the
+  absolute skeleton yaw as an i16 in 1/128 degree steps. This rotation
+  follows the pawn pose clock and can be present without AimCS. Bit 7
+  adds one final `shoot_` sample in the same six-byte encoding.
 - A u8 observer header follows the pose data, even when the pose is absent.
   Zero ends the player record. Bits 0–3 count intermediate eye samples (0–15).
   Bit 4 indicates a recoil curve. Bits 5–7 must be zero.
@@ -142,7 +162,8 @@ are accepted across a stream.
   interval as playback, even when a single capture frame spans two server ticks.
 - u16 projectile count (at most 512 in one frame).
 - For each projectile: u16 id index; u16 kind index; optional u16 owner index;
-  u8 flags; three RGB bytes when bit 3 is set; XYZ deltas; f32 radius; u32
+  u8 flags; three RGB bytes when bit 3 is set; XYZ deltas; three i16 angles
+  (pitch, yaw, roll, in 1/128 degree units) when bit 4 is set; f32 radius; u32
   start tick; u32 end tick; u8 flame count
   (at most 64, non-zero only for ground-fire effects), then each flame's XYZ deltas
   chained from the effect's quantized position. A u16 smoke keyframe count follows.
@@ -189,13 +210,25 @@ Bit 2 adds u16 viewmodel FOV in 1/256 degree steps. Bit 3 adds three i16 camera
 view-punch angles in 1/128 degree steps. Bit 4 adds the u24 pawn handle. Handle
 values include the 14-bit entity slot and 10-bit serial. Bit 5 adds the player's
 viewmodel offsets X, Y and Z as three signed i16 values in 1/256 Source units.
-Bit 6 appends the u8 age of the most recent active weapon change, measured in
-ticks from this sample. It requires an active handle and cannot predate tick 0.
+Bit 6 appends a u16 deployment record. Bits 0–7 hold the age of the most recent
+active weapon deployment in ticks from this sample. Bit 8 selects the second draw
+take when the pawn's model-space animation layer plays it. Bits 9–15 must be zero.
+The record requires an active handle and cannot predate tick 0.
 The first sighting of a pawn has no switch, and ages over 255 are omitted.
+For the same knife, a changed deployment timestamp matching the player's hand
+change timestamp also restarts the draw.
 Bit 7 appends a u16 cumulative gait phase in 1/65536 of a stride. The parser
 integrates horizontal packet velocity relative to weapon run speed. A cut
 subtracts the observer start phase, including movement during the pre-roll.
 Interpolate forward through the wrap, never between different pawns.
+
+Bit 7 of the initial motion byte appends two u16 values after all other motion
+fields. The first is the age in ticks of the active inspection, measured from
+the observed transition into weapon gameplay state 1000. The second is the
+nonzero UNORM16 fraction of the intro completed in its first tick. Readers
+require an active weapon and a start at or after tick zero and the most recent
+weapon change. This lets a seek recover the inspection's take and elapsed time
+from the authored intro duration, including when the button has been released.
 
 ### Sparse tables
 
@@ -203,7 +236,12 @@ After the frames, a u32 weapon-fire count precedes the sparse event table.
 Each event consists of its exact u32 Demo tick, u8 shooter roster index,
 u16 weapon item definition, and u8 flags. Bit 0 indicates a silenced discharge.
 Bit 1 adds a u24 active weapon network handle when the event weapon and active
-item agree. Events are in nondecreasing tick order. The
+item agree. Bit 2 adds five finite f32 values in the order origin X, Y, Z,
+flight pitch and yaw in degrees. The ray is matched by tick, pawn handle and
+item. Extraction applies the firing packet's seeded inaccuracy and spread
+in the rolled aim plane before storing the first bullet's direction.
+Only the separate recorded impact table supplies exact endpoints.
+Events are in nondecreasing tick order. The
 browser attaches each event to the first sampled frame at or after its tick.
 The limits are 100,000 fires per replay and 512 per frame.
 
@@ -232,7 +270,7 @@ An attacker index of `0xff` denotes an unavailable or world attacker.
 | Table | Fields after tick |
 |---|---|
 | Hurt | victim, attacker, u8 hitgroup, u16 health damage, u16 armor damage. Hitgroup 1 identifies a headshot. |
-| Death | victim, attacker, u16 weapon item (`0` unavailable), u8 hitgroup (`0xff` unavailable), u8 penetration count, u8 flags (bits 0–3: headshot, noscope, through smoke, ragdoll evidence). The optional ragdoll record follows immediately. |
+| Death | victim, attacker, u16 weapon item (`0` unavailable), u8 hitgroup (`0xff` unavailable), u8 penetration count and u8 flags. Bits 0–4 mark headshot, noscope, through smoke, ragdoll evidence and dropped weapons respectively. The optional ragdoll record precedes any weapon tracks. |
 | Grenade throw | thrower, u8 kind and flags, optional u8 strength in 1/255 steps. Bits 0–2 identify flash, HE, smoke, molotov, decoy, or incendiary in that order. Bit 3 marks observed strength. |
 
 The ragdoll record begins with a u16 presence mask and a required f32 XYZ
@@ -262,6 +300,24 @@ live pawn's velocity or the displacement between its two preceding packets.
 Hitgroup remains separate from the force bone index. Origin and velocity
 describe the start of a ragdoll, and the payload has no simulated bone
 transforms or settled-body location.
+
+When death flag bit 4 is set, a u8 count of 1–3 precedes the dropped weapons.
+Each track starts with a u16 item definition, a u32 entity handle including
+its serial, a u32 exclusive end tick and a u16 sample count of 1–4096.
+Each sample stores a u32 Demo tick, three f32 world coordinates and three
+f32 Source angles in pitch, yaw, roll order. Coordinates are bounded to
+±16384 units and angles to ±180 degrees. The first sample is on the killing
+tick. Later ticks increase strictly. All ticks are within the replay window.
+
+The producer matches firearms, Zeus and unthrown grenades (items 43–48)
+in the victim's last live inventory to entities that lose both owner and
+parent on death. Repeated inventory slots for one grenade handle produce
+one track. C4 stays on the bomb track. A weapon track ends
+on the first tick of pickup, removal or the next round. Zero means the
+recording window ended with the weapon still on the ground. A later death
+can release that same handle again. A stationary interval keeps its first
+sample and, if motion resumes, the last packet before motion. Without
+observed release and transform data the weapon is omitted.
 
 ### Dynamic map placements
 
@@ -318,9 +374,11 @@ It contains no rotating door or glass-shard entity updates.
 The four placements use 114 sparse states and 712 bytes before compression.
 
 Player indices and projectile identities cannot repeat within one frame. Boolean
-fields accept only 0 or 1. Projectile flag bits 0–3 mean active, masks vision,
-effect phase, and smoke RGB. Without bit 2 the phase is flying. Only smoke
-effects may have bit 3 set. Radius NaN means null; finite radii are 0–4096.
+fields accept only 0 or 1. Projectile flag bits 0–4 mean active, masks vision,
+effect phase, smoke RGB, and flight angles. Without bit 2 the phase is flying.
+Only smoke effects may have bit 3 set. Only flying entities may have bit 4 set.
+Each angle must be within ±180 degrees. Bits 5–7 are reserved and must be zero.
+Radius NaN means null. Finite radii are 0–4096.
 
 Coordinates are rounded to 1/16 Source unit, then encoded as zigzag unsigned
 varints of the difference from the previous quantized coordinate. Each roster
@@ -375,8 +433,8 @@ published URL positions and editing boundaries remain integer ticks.
 
 ## Verification
 
-The committed synthetic `apps/web/src/data/test/fixtures/replay-v17.bin` is written
-by the production Rust encoder (`export_v17_browser_fixture` with `VIBE_ARPL_FIXTURE`).
+The committed synthetic `apps/web/src/data/test/fixtures/replay-v18.bin` is written
+by the production Rust encoder (`export_v18_browser_fixture` with `VIBE_ARPL_FIXTURE`).
 It covers negative/delta coordinates, pitch, wraparound yaw, input masks, both
 sides, a null agent and side, painted and unpainted weapons, partial crouch,
 flights, effects, smoke RGB and density, inferno flames, planted bomb state, POV
@@ -384,8 +442,8 @@ motion, combat events, and fixed-tick bullet traces. Browser tests
 read it and reject every truncated prefix, old versions, corruption and bad bounds.
 
 Real files stay under ignored `artifacts/`. Opt-in tests use
-`VIBE_REPLAY_V17_BIN` for browser and native decoding and `VIBE_DENSE_REPLAY_JSON`,
-`VIBE_DENSE_REPLAY_BINARY` for `export_real_v17_for_browser`. The Rust test
+`VIBE_REPLAY_V18_BIN` for browser and native decoding and `VIBE_DENSE_REPLAY_JSON`,
+`VIBE_DENSE_REPLAY_BINARY` for `export_real_v18_for_browser`. The Rust test
 checks Cologne Mirage's flash decay, original firearm and trace digests, event
 coverage, and compressed and inflated size bounds.
 `crates/demo/examples/replay_probe.rs` runs production extraction from a Demo and

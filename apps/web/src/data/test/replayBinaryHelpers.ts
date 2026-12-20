@@ -5,7 +5,7 @@ import { expect } from 'vitest';
 
 import { crc32 } from '../compressedBinary';
 
-export const fixture = (): ArrayBuffer => Uint8Array.from(readFileSync(new URL('./fixtures/replay-v17.bin', import.meta.url))).buffer;
+export const fixture = (): ArrayBuffer => Uint8Array.from(readFileSync(new URL('./fixtures/replay-v18.bin', import.meta.url))).buffer;
 export const INVALID = '回放数据无效或超出限制，请重新生成。';
 
 export function rewrite(mutate: (payload: Uint8Array) => Uint8Array | void): ArrayBuffer {
@@ -62,9 +62,9 @@ export function firstMotionOffset(payload: Uint8Array): number {
   return offset + 14;
 }
 
-/** Offset of the first player's pose header, after its 46-byte motion record including the stride phase. */
+/** Offset of the first player's pose header, after its 51-byte motion record including inspection. */
 export function firstPoseOffset(payload: Uint8Array): number {
-  return firstMotionOffset(payload) + 46;
+  return firstMotionOffset(payload) + 51;
 }
 
 /** Index of `text` in the shared string table. */
@@ -145,7 +145,8 @@ export function detonationTableOffset(payload: Uint8Array): number {
 }
 
 export function combatTableOffset(payload: Uint8Array): number {
-  return dynamicPropTableOffset(payload) - 3 * 4 - 11 - (11 + 2 + 6 * 12 + 4 + 3 * 2) - 7;
+  const drops = 1 + 3 * 12 + 4 * 28;
+  return dynamicPropTableOffset(payload) - 3 * 4 - 11 - (11 + 2 + 6 * 12 + 4 + 3 * 2 + drops) - 7;
 }
 
 export function dynamicPropTableOffset(payload: Uint8Array): number {

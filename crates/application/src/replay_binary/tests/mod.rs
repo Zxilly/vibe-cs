@@ -5,11 +5,11 @@ mod validation;
 use super::writer::MAX_BYTES;
 use super::*;
 use vibe_cs_domain::{
-    ReplayArtifact, ReplayBomb, ReplayDeathEvent, ReplayDynamicProp, ReplayDynamicPropKind,
-    ReplayDynamicPropState, ReplayFidelityMetadata, ReplayFidelityMode, ReplayFrame,
-    ReplayGrenadeKind, ReplayGrenadeThrowEvent, ReplayHurtEvent, ReplayInputState, ReplayInventory,
-    ReplayInventoryItem, ReplayMotion, ReplayPaint, ReplayPlayer, ReplayProjectile, ReplayRagdoll,
-    ReplaySide, ReplayWeaponFire,
+    ReplayArtifact, ReplayBomb, ReplayDeathEvent, ReplayDroppedWeapon, ReplayDynamicProp,
+    ReplayDynamicPropKind, ReplayDynamicPropState, ReplayFidelityMetadata, ReplayFidelityMode,
+    ReplayFrame, ReplayGrenadeKind, ReplayGrenadeThrowEvent, ReplayHurtEvent, ReplayInputState,
+    ReplayInventory, ReplayInventoryItem, ReplayMotion, ReplayPaint, ReplayPlayer,
+    ReplayProjectile, ReplayRagdoll, ReplaySide, ReplayWeaponDropSample, ReplayWeaponFire,
 };
 
 pub(super) fn fixture_dynamic_props() -> Vec<ReplayDynamicProp> {
@@ -114,6 +114,8 @@ pub(super) fn fixture() -> ReplayPayload {
             active_weapon_ammo: Some(0),
             active_weapon_entity: Some(0x1_4321),
             weapon_switch_tick: Some(7),
+            weapon_draw_alt: true,
+            weapon_inspect: Some((8, 991)),
             stride_phase: Some(15230),
             pawn_entity: Some(0x4_0002),
             aim_punch_pitch: -2.125,
@@ -175,6 +177,7 @@ pub(super) fn fixture() -> ReplayPayload {
         start_tick: 8,
         end_tick: 15,
         position: [1.0, 2.0, 3.0],
+        angles: Some([-75.5, -148.25, 167.875]),
         active: true,
         radius: None,
         masks_vision: false,
@@ -188,6 +191,7 @@ pub(super) fn fixture() -> ReplayPayload {
         start_tick: 16,
         end_tick: 64,
         position: [4.0, 5.0, 0.0],
+        angles: None,
         radius: Some(144.0),
         masks_vision: true,
         smoke_field: Some(
@@ -208,6 +212,7 @@ pub(super) fn fixture() -> ReplayPayload {
         start_tick: 16,
         end_tick: 400,
         position: [-200.0, 300.0, -40.0],
+        angles: None,
         radius: Some(150.0),
         flames: vec![[-210.0, 290.5, -40.0], [-180.25, 310.0, -38.0]],
         smoke_field: None,
@@ -261,6 +266,11 @@ pub(super) fn fixture() -> ReplayPayload {
                 weapon_item: 7,
                 silenced: false,
                 weapon_entity: Some(0x1_4321),
+                ray: Some(vibe_cs_domain::ReplayFireRay {
+                    origin: [42.0, -11.0, 64.5],
+                    pitch: -12.5,
+                    yaw: 135.0,
+                }),
             },
             ReplayWeaponFire {
                 player_id: other.id.clone(),
@@ -268,6 +278,7 @@ pub(super) fn fixture() -> ReplayPayload {
                 weapon_item: 61,
                 silenced: true,
                 weapon_entity: None,
+                ray: None,
             },
             ReplayWeaponFire {
                 player_id: player.id.clone(),
@@ -275,6 +286,7 @@ pub(super) fn fixture() -> ReplayPayload {
                 weapon_item: 7,
                 silenced: false,
                 weapon_entity: Some(0x1_4321),
+                ray: None,
             },
         ],
         bomb: Some(bomb.clone()),
@@ -327,6 +339,45 @@ pub(super) fn fixture() -> ReplayPayload {
                 death_pose: Some(15),
                 death_frame: Some(3),
             }),
+            dropped_weapons: vec![
+                ReplayDroppedWeapon {
+                    weapon_item: 13,
+                    weapon_entity: 6_635_896,
+                    end_tick: Some(22),
+                    samples: vec![
+                        ReplayWeaponDropSample {
+                            tick: 10,
+                            position: [42., -12.5, 110.25],
+                            angles: [-2.5, 179.75, 0.5],
+                        },
+                        ReplayWeaponDropSample {
+                            tick: 13,
+                            position: [39.5, -13., 111.],
+                            angles: [-5., -176.5, -1.],
+                        },
+                    ],
+                },
+                ReplayDroppedWeapon {
+                    weapon_item: 31,
+                    weapon_entity: 4_899_169,
+                    end_tick: None,
+                    samples: vec![ReplayWeaponDropSample {
+                        tick: 10,
+                        position: [41., -11., 109.],
+                        angles: [5., 90., -90.],
+                    }],
+                },
+                ReplayDroppedWeapon {
+                    weapon_item: 43,
+                    weapon_entity: 14_172_296,
+                    end_tick: Some(21),
+                    samples: vec![ReplayWeaponDropSample {
+                        tick: 10,
+                        position: [39., -9., 108.],
+                        angles: [-1., 140., 0.],
+                    }],
+                },
+            ],
         }],
         grenade_throw_events: vec![ReplayGrenadeThrowEvent {
             tick: 9,

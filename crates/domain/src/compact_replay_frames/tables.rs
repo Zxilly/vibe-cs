@@ -53,6 +53,7 @@ impl Budget {
                 || fire.player_id.len() > 24
                 || fire.weapon_item == 0
                 || fire.weapon_item == u16::MAX
+                || fire.ray.is_some_and(|ray| !ray.is_finite())
         }) {
             return Err("invalid weapon fire record");
         }
@@ -178,6 +179,9 @@ pub(super) fn encode_projectiles<'a>(
             if record.flames.len() > REPLAY_MAX_FLAMES {
                 return Err("too many replay flames");
             }
+            if !record.valid_angles() {
+                return Err("invalid replay projectile angles");
+            }
             let index = record
                 .smoke_field
                 .as_deref()
@@ -213,7 +217,11 @@ pub(super) fn restore_projectiles(
                         .ok_or("invalid replay smoke field reference")
                 })
                 .transpose()?;
-            Ok(record.into_frame(field))
+            let projectile = record.into_frame(field);
+            if !projectile.valid_angles() {
+                return Err("invalid replay projectile angles");
+            }
+            Ok(projectile)
         })
         .collect()
 }

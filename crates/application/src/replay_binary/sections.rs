@@ -55,7 +55,10 @@ pub(super) fn write_smoke(
 const POSE_COUNT_MASK: u8 = 0x1f;
 const POSE_VELOCITY: u8 = 1 << 5;
 const POSE_AIM: u8 = 1 << 6;
-const POSE_FIRE: u8 = 1 << 7;
+const POSE_LAYERS: u8 = 1 << 7;
+const LAYERS_ADDITIVE: u8 = 1 << 5;
+const LAYERS_BODY_YAW: u8 = 1 << 6;
+const LAYERS_FIRE: u8 = 1 << 7;
 
 fn write_pose_sample(
     writer: &mut Writer,
@@ -67,9 +70,9 @@ fn write_pose_sample(
     writer.u16(sample.weight)
 }
 
-/// Writes the pose ending a player record: a u8 header (sample count in bits
-/// 0-4, a zero header alone means absent; bit 5 velocity, bit 6 `AimCS`,
-/// bit 7 shooting clip), the samples, then each present optional part.
+/// Writes the pose after motion. Bit 7 adds a second header after the optional
+/// velocity and aim. Its low five bits count upper-body samples. The remaining
+/// flags add the full-body additive layers, skeleton yaw and firing sample.
 /// Callers validate the pose with [`ReplayPose::valid`] and intern its clips.
 #[allow(
     clippy::cast_possible_truncation,
@@ -88,10 +91,17 @@ pub(super) fn write_pose(
         .filter(|count| *count != 0 && *count <= POSE_COUNT_MASK)
         .ok_or_else(|| invalid("pose sample count overflow"))?;
     let flag = |present: bool, bit: u8| if present { bit } else { 0 };
+    let layers = u8::try_from(pose.upper_body.len()).expect("validated upper-body sample count")
+        | flag(
+            !pose.jump.is_empty() || !pose.flinch.is_empty(),
+            LAYERS_ADDITIVE,
+        )
+        | flag(pose.body_yaw.is_some(), LAYERS_BODY_YAW)
+        | flag(pose.fire.is_some(), LAYERS_FIRE);
     writer.u8(count
         | flag(pose.velocity.is_some(), POSE_VELOCITY)
         | flag(pose.aim.is_some(), POSE_AIM)
-        | flag(pose.fire.is_some(), POSE_FIRE))?;
+        | flag(layers != 0, POSE_LAYERS))?;
     for sample in &pose.samples {
         write_pose_sample(writer, strings, sample)?;
     }
@@ -108,6 +118,24 @@ pub(super) fn write_pose(
         writer.u16(aim.yaw)?;
         writer.u16(aim.pitch)?;
         writer.u8(aim.weapon_drop)?;
+        writer.u8(aim.crouch)?;
+    }
+    if layers != 0 {
+        writer.u8(layers)?;
+        for sample in &pose.upper_body {
+            write_pose_sample(writer, strings, sample)?;
+        }
+    }
+    if layers & LAYERS_ADDITIVE != 0 {
+        for layer in [&pose.jump, &pose.flinch] {
+            writer.u8(u8::try_from(layer.len()).expect("validated additive sample count"))?;
+            for sample in layer {
+                write_pose_sample(writer, strings, sample)?;
+            }
+        }
+    }
+    if let Some(yaw) = pose.body_yaw {
+        writer.angle(f64::from(yaw))?;
     }
     if let Some(fire) = &pose.fire {
         write_pose_sample(writer, strings, fire)?;
@@ -163,7 +191,8 @@ pub(super) fn write_motion(
         | optional_flag(motion.airborne)
         | (u8::from(motion.planting) << 2)
         | (u8::from(motion.defusing) << 3)
-        | (optional_flag(motion.reloading) << 5))?;
+        | (optional_flag(motion.reloading) << 5)
+        | (u8::from(motion.weapon_inspect.is_some()) << 7))?;
     let punch = [
         (motion.aim_punch_pitch * 128.0).round() as i16,
         (motion.aim_punch_yaw * 128.0).round() as i16,
@@ -234,11 +263,15 @@ pub(super) fn write_motion(
             }
         }
         if let Some(switched) = motion.weapon_switch_tick {
-            writer.u8((tick - switched) as u8)?;
+            writer.u16((tick - switched) as u16 | (u16::from(motion.weapon_draw_alt) << 8))?;
         }
         if let Some(phase) = motion.stride_phase {
             writer.u16(phase)?;
         }
+    }
+    if let Some((start, step)) = motion.weapon_inspect {
+        writer.u16((tick - start) as u16)?;
+        writer.u16(step)?;
     }
     Ok(())
 }
@@ -319,9 +352,25 @@ pub(super) fn write_combat_events(
         writer.u8(u8::from(event.headshot)
             | (u8::from(event.noscope) << 1)
             | (u8::from(event.throughsmoke) << 2)
-            | (u8::from(event.ragdoll.is_some()) << 3))?;
+            | (u8::from(event.ragdoll.is_some()) << 3)
+            | (u8::from(!event.dropped_weapons.is_empty()) << 4))?;
         if let Some(ragdoll) = &event.ragdoll {
             write_ragdoll(writer, ragdoll)?;
+        }
+        if !event.dropped_weapons.is_empty() {
+            writer.u8(u8::try_from(event.dropped_weapons.len()).expect("bounded death drops"))?;
+            for weapon in &event.dropped_weapons {
+                writer.u16(weapon.weapon_item)?;
+                writer.push(&weapon.weapon_entity.to_le_bytes())?;
+                writer.tick(weapon.end_tick.unwrap_or(0))?;
+                writer.u16(u16::try_from(weapon.samples.len()).expect("bounded drop samples"))?;
+                for sample in &weapon.samples {
+                    writer.tick(sample.tick)?;
+                    for component in sample.position.into_iter().chain(sample.angles) {
+                        writer.push(&component.to_le_bytes())?;
+                    }
+                }
+            }
         }
     }
     writer.count(payload.grenade_throw_events.len())?;

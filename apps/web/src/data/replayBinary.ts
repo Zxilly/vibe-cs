@@ -1,4 +1,4 @@
-/** ARPL v17 whole-replay decoder. */
+/** ARPL v18 whole-replay decoder. */
 import { t } from '@lingui/core/macro';
 
 import { inflateVerified, MAXIMUM_BINARY_BYTES } from './compressedBinary';
@@ -39,7 +39,7 @@ import type {
 export async function decodeReplayBinary(buffer: ArrayBuffer): Promise<ReplayPayload> {
   if (buffer.byteLength < 16 || buffer.byteLength > MAXIMUM_BINARY_BYTES) invalid();
   const header = new DataView(buffer);
-  if (header.getUint32(0, true) !== 0x4c505241 || header.getUint16(4, true) !== 17 || header.getUint16(6, true) !== 1) throw new Error(t`不支持的二进制回放格式`);
+  if (header.getUint32(0, true) !== 0x4c505241 || header.getUint16(4, true) !== 18 || header.getUint16(6, true) !== 1) throw new Error(t`不支持的二进制回放格式`);
   const reader = new Reader(await inflateVerified(new Uint8Array(buffer, 16), header.getUint32(8, true), header.getUint32(12, true)));
   const cache = cacheMetadata(reader.json());
   const fidelity = fidelityMetadata(reader.json());
@@ -102,8 +102,7 @@ export async function decodeReplayBinary(buffer: ArrayBuffer): Promise<ReplayPay
       if (identity === undefined || lastPlayerFrame[playerIndex] === frameStamp) invalid();
       lastPlayerFrame[playerIndex] = frameStamp;
       const position = reader.position(playerPositions[playerIndex]!);
-      const yaw = reader.i16() / 128; const pitch = reader.i16() / 128;
-      if (Math.abs(yaw) > 180 || Math.abs(pitch) > 180) invalid();
+      const yaw = reader.angle(); const pitch = reader.angle();
       const health = reader.u8(); const armor = reader.u8(); const alive = reader.u8();
       const weapon = string(reader.u16()); const mask = reader.u16();
       const look = looks[reader.u16()]; const duck = reader.u8() / 255;
@@ -137,7 +136,7 @@ export async function decodeReplayBinary(buffer: ArrayBuffer): Promise<ReplayPay
     for (let index = 0; index < effectCount; index += 1) {
       const idIndex = reader.u16(); const id = string(idIndex); const kind = string(reader.u16());
       const owner_id = optionalString(reader.u16()); const flags = reader.u8();
-      if (flags > 15 || lastProjectileFrame[idIndex] === frameStamp) invalid();
+      if (flags > 31 || lastProjectileFrame[idIndex] === frameStamp) invalid();
       const phase = (flags & 4) === 0 ? 'flying' : 'effect';
       let smokeColor: [number, number, number] | undefined;
       if ((flags & 8) !== 0) {
@@ -155,6 +154,11 @@ export async function decodeReplayBinary(buffer: ArrayBuffer): Promise<ReplayPay
       let previous = projectilePositions.get(idIndex);
       if (previous === undefined) { previous = [0, 0, 0]; projectilePositions.set(idIndex, previous); }
       const position = reader.position(previous);
+      let angles: ReplayProjectileRecord['angles'];
+      if (flags & 16) {
+        if (phase !== 'flying') invalid();
+        angles = [reader.angle(), reader.angle(), reader.angle()];
+      }
       const rawRadius = reader.f32();
       const radius = Number.isNaN(rawRadius) ? null : rawRadius;
       if (radius !== null && (!Number.isFinite(radius) || radius < 0 || radius > 4096)) invalid();
@@ -170,6 +174,7 @@ export async function decodeReplayBinary(buffer: ArrayBuffer): Promise<ReplayPay
       const length = reader.u16();
       const projectile: ReplayProjectileRecord = { id, kind, owner_id, phase,
         start_tick, end_tick, position, active: Boolean(flags & 1), masks_vision: Boolean(flags & 2), radius, flames };
+      if (angles !== undefined) projectile.angles = angles;
       if (smokeColor !== undefined) projectile.smoke_color = smokeColor;
       if (length === 0xffff) {
         smokeTracks.delete(idIndex);
@@ -197,13 +202,19 @@ export async function decodeReplayBinary(buffer: ArrayBuffer): Promise<ReplayPay
   for (let index = 0; index < fireCount; index += 1) {
     const tick = reader.u32(); const shooter = identities[reader.u8()]; const weapon_item = reader.u16();
     const flags = reader.u8();
-    if (tick < previousFireTick || tick > fidelity.end_tick || shooter === undefined || weapon_item === 0 || weapon_item === 0xffff || flags > 3) invalid();
+    if (tick < previousFireTick || tick > fidelity.end_tick || shooter === undefined || weapon_item === 0 || weapon_item === 0xffff || flags > 7) invalid();
     const weapon_entity = flags & 2 ? reader.handle() : null;
+    const ray = flags & 4 ? {
+      origin: [reader.f32(), reader.f32(), reader.f32()] as [number, number, number],
+      pitch: reader.f32(),
+      yaw: reader.f32(),
+    } : undefined;
+    if (ray && ![...ray.origin, ray.pitch, ray.yaw].every(Number.isFinite)) invalid();
     previousFireTick = tick;
     while (frames[fireFrameIndex]!.tick < tick) fireFrameIndex += 1;
     const fires = frames[fireFrameIndex]!.weapon_fires ??= [];
     if (fires.length === maximumWeaponFiresPerFrame) invalid();
-    fires.push({ tick, player_id: shooter.id, weapon_item, silenced: Boolean(flags & 1), weapon_entity });
+    fires.push({ tick, player_id: shooter.id, weapon_item, silenced: Boolean(flags & 1), weapon_entity, ...(ray && { ray }) });
   }
   const detonationCount = reader.u32();
   if (detonationCount > maximumHeDetonations || (detonationCount !== 0 && frameCount === 0)) invalid();

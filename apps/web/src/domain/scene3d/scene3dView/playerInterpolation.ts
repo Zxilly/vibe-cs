@@ -21,16 +21,21 @@ function lerpVec(a: Vec3, b: Vec3, alpha: number): Vec3 {
   return [lerp(a[0], b[0], alpha), lerp(a[1], b[1], alpha), lerp(a[2], b[2], alpha)];
 }
 
+function segmentDelta(a: ReplayPlayerRecord, b: ReplayPlayerRecord): Vec3 | null {
+  const x = b.position[0] - a.position[0];
+  const y = b.position[1] - a.position[1];
+  const z = b.position[2] - a.position[2];
+  if (x * x + y * y + z * z > MAX_SEGMENT_DISTANCE * MAX_SEGMENT_DISTANCE) return null;
+  return [x, y, z];
+}
+
 function chord(a: ReplayPlayerRecord | undefined, b: ReplayPlayerRecord | undefined, seconds: number): Vec3 | null {
   if (a === undefined || b === undefined || seconds <= 0 || seconds > 1 || !a.alive || !b.alive) return null;
   const pawn = a.motion?.pawn_entity;
   const nextPawn = b.motion?.pawn_entity;
   if (pawn != null && nextPawn != null && pawn !== nextPawn) return null;
-  const x = b.position[0] - a.position[0];
-  const y = b.position[1] - a.position[1];
-  const z = b.position[2] - a.position[2];
-  if (x * x + y * y + z * z > MAX_SEGMENT_DISTANCE * MAX_SEGMENT_DISTANCE) return null;
-  return [x / seconds, y / seconds, z / seconds];
+  const delta = segmentDelta(a, b);
+  return delta && [delta[0] / seconds, delta[1] / seconds, delta[2] / seconds];
 }
 
 /** Derivative in units per second of a Hermite segment with time-weighted sample tangents. */
@@ -93,7 +98,22 @@ export function playerInterpolator(
         || later?.pose?.velocity == null || seconds > 0.25 || chord(earlier, later, seconds) === null
         || resolveRoundIndex(rounds, start.tick) !== resolveRoundIndex(rounds, end.tick)
         || (idx !== index && chord(earlier, player, (a.tick - start.tick) / tickRate) === null)) {
-      return { ...current(player, following), stridePhase: stride(player, following, alpha), ...recoilAt(player, tick - a.tick) };
+      const live = {
+        ...current(player, following),
+        stridePhase: stride(player, following, alpha),
+        ...recoilAt(player, tick - a.tick),
+      };
+      // A terminal packet for the same airborne pawn still gives the hull
+      // position. Keep its animation and combat state out of the live frame.
+      if (sameRound && idx === index && seconds > 0 && seconds <= 0.25
+          && resolveRoundIndex(rounds, start.tick) === resolveRoundIndex(rounds, end.tick)
+          && player.alive && player.pose?.velocity != null && player.motion?.airborne
+          && later && !later.alive && later.motion?.airborne
+          && player.motion.pawn_entity != null && player.motion.pawn_entity === later.motion.pawn_entity
+          && segmentDelta(player, later) !== null) {
+        return { ...live, position: lerpVec(player.position, later.position, fraction) };
+      }
+      return live;
     }
     let stridePhase = stride(earlier, later, fraction);
     if (stridePhase != null && originTick != null && origin >= 0) {

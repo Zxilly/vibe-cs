@@ -37,6 +37,8 @@ pub struct ReplayAim {
     pub yaw: u16,
     pub pitch: u16,
     pub weapon_drop: u8,
+    /// UNORM8 control from AimCS, independent of the locomotion crouch blend.
+    pub crouch: u8,
 }
 
 /// Server animation inputs at one observed pawn tick. Locomotion and weapon
@@ -47,8 +49,17 @@ pub struct ReplayAim {
 pub struct ReplayPose {
     pub samples: Vec<ReplayPoseSample>,
     pub velocity: Option<[f32; 3]>,
+    /// Absolute skeleton yaw in degrees, independent of the AimCS task.
+    pub body_yaw: Option<f32>,
     pub aim: Option<ReplayAim>,
+    /// Model-space weapon actions, including both sides of a weapon switch.
+    /// Their combined weight is the amount applied over the base locomotion.
+    pub upper_body: Vec<ReplayPoseSample>,
     pub fire: Option<ReplayPoseSample>,
+    /// Full-body takeoff and landing impulses, blended independently of locomotion.
+    pub jump: Vec<ReplayPoseSample>,
+    /// Full-body damage reactions, including transitions between successive hits.
+    pub flinch: Vec<ReplayPoseSample>,
 }
 
 impl ReplayPose {
@@ -56,6 +67,10 @@ impl ReplayPose {
     pub fn valid(&self) -> bool {
         (1..=REPLAY_MAX_POSE_SAMPLES).contains(&self.samples.len())
             && self.samples.iter().all(ReplayPoseSample::valid)
+            && self.body_yaw.is_none_or(|yaw| yaw.abs() <= 180.0)
+            && Self::valid_layer(&self.upper_body, "")
+            && Self::valid_layer(&self.jump, "jump_additive_")
+            && Self::valid_layer(&self.flinch, "flinch_")
             && self.velocity.is_none_or(|v| {
                 v.into_iter()
                     .all(|axis| (-2048.0..=2047.9375).contains(&axis))
@@ -64,6 +79,14 @@ impl ReplayPose {
                 .fire
                 .as_ref()
                 .is_none_or(|shot| shot.valid() && shot.clip.starts_with("shoot_"))
+    }
+
+    fn valid_layer(samples: &[ReplayPoseSample], prefix: &str) -> bool {
+        samples.len() <= REPLAY_MAX_POSE_SAMPLES
+            && samples
+                .iter()
+                .all(|s| s.valid() && s.clip.starts_with(prefix))
+            && u16::try_from(samples.iter().map(|s| u32::from(s.weight)).sum::<u32>()).is_ok()
     }
 }
 
@@ -191,8 +214,12 @@ pub struct ReplayMotion {
     pub active_weapon_ammo: Option<u16>,
     /// Full Source 2 network handle, including the entity slot's serial.
     pub active_weapon_entity: Option<u32>,
-    /// Most recent active weapon change in the preceding 255 ticks of this life.
+    /// Latest deployment in the past 255 ticks, including a knife redraw after switching hands.
     pub weapon_switch_tick: Option<u64>,
+    /// The deployment's recorded second draw take in the pawn's animation graph.
+    pub weapon_draw_alt: bool,
+    /// Active inspection's start tick and first UNORM16 intro step from the weapon graph.
+    pub weapon_inspect: Option<(u64, u16)>,
     /// Distance travelled in normalized stride cycles modulo one, in 1/65536 turns.
     pub stride_phase: Option<u16>,
     /// The controller's current pawn handle, including its incarnation serial.
@@ -222,6 +249,17 @@ impl ReplayMotion {
                     && tick
                         .checked_sub(at)
                         .is_some_and(|age| u8::try_from(age).is_ok())
+            })
+            && (!self.weapon_draw_alt || self.weapon_switch_tick.is_some())
+            && self.weapon_inspect.is_none_or(|(at, step)| {
+                step > 0
+                    && self.active_weapon_entity.is_some()
+                    && self
+                        .weapon_switch_tick
+                        .is_none_or(|switched| at >= switched)
+                    && tick
+                        .checked_sub(at)
+                        .is_some_and(|age| u16::try_from(age).is_ok())
             })
             && self.pawn_entity.is_none_or(valid_replay_weapon_entity)
             && [self.aim_punch_pitch, self.aim_punch_yaw]
@@ -369,6 +407,10 @@ pub struct ReplayProjectile {
     pub start_tick: u64,
     pub end_tick: u64,
     pub position: [f64; 3],
+    /// Flying entity's networked `m_angRotation` in Source degrees, pitch/yaw/roll.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub angles: Option<[f32; 3]>,
     pub active: bool,
     /// Evidence-backed effect radius when the event supplies one, otherwise a
     /// conservative game-semantic fallback for persistent utility.
@@ -387,6 +429,16 @@ pub struct ReplayProjectile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub smoke_color: Option<[u8; 3]>,
+}
+
+impl ReplayProjectile {
+    #[must_use]
+    pub fn valid_angles(&self) -> bool {
+        self.angles.is_none_or(|angles| {
+            self.phase == ReplayProjectilePhase::Flying
+                && angles.into_iter().all(|axis| axis.abs() <= 180.0)
+        })
+    }
 }
 
 /// `CInferno` networks at most 64 flames.

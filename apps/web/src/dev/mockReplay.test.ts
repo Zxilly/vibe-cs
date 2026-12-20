@@ -4,7 +4,7 @@ import { decodeReplayBinary } from '../data/replayBinary';
 import { mockReplayBinary } from './mockReplay';
 
 describe('browser replay fixture', () => {
-  it('uses the production v3 reader, base 16-tick and highlight 8-tick samples', async () => {
+  it('uses the production reader, base 16-tick and highlight 8-tick samples', async () => {
     const replay = await decodeReplayBinary(await mockReplayBinary({
       tick_rate: 64,
       rounds: [{ number: 1, start_tick: 0, end_tick: 1024 }],
@@ -15,7 +15,10 @@ describe('browser replay fixture', () => {
     expect(replay.frames.slice(0, 3).map((frame) => frame.tick)).toEqual([0, 16, 32]);
     expect(replay.frames.filter((frame) => frame.tick >= 256 && frame.tick <= 280).map((frame) => frame.tick)).toEqual([256, 264, 272, 280]);
     expect(replay.frames.every((frame) => frame.players.length === 10 && frame.players.every((player) => Number.isFinite(player.pitch)))).toBe(true);
-    expect(replay.frames.some((frame) => frame.projectiles.some((projectile) => projectile.phase === 'flying'))).toBe(true);
+    const flightAt = (tick: number) => replay.frames.find((frame) => frame.tick === tick)?.projectiles.find((p) => p.phase === 'flying');
+    expect(flightAt(320)?.angles).toEqual([-45, 40, 0]);
+    expect(flightAt(360)?.angles).toEqual([-16.875, 40, -135]);
+    expect(replay.frames.every((frame) => frame.projectiles.every((p) => p.phase === 'flying' || p.angles === undefined))).toBe(true);
     expect(replay.frames.some((frame) => frame.projectiles.some((projectile) => projectile.phase === 'effect'))).toBe(true);
     const players = replay.frames.flatMap((frame) => frame.players);
     expect(new Set(players.map((player) => `${player.side}/${player.character}`))).toEqual(new Set(['T/5036', 'CT/5037']));

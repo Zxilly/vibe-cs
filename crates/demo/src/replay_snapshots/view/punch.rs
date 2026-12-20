@@ -8,7 +8,7 @@
 use source2_demo::prelude::Entity;
 use vibe_cs_domain::ReplayKickSample;
 
-use super::{angle, scalar, uint, vector};
+use super::{precise_angle, scalar, uint, vector};
 
 const STEP: f64 = 1.0 / 128.0;
 const MAX_AGE: f64 = 2.0;
@@ -69,7 +69,7 @@ impl Impulse {
             view: if ages[2] < MAX_AGE {
                 vector(pawn, "m_pCameraServices.m_vecCsViewPunchAngle")
                     .unwrap_or_default()
-                    .map(angle)
+                    .map(precise_angle)
             } else {
                 [0.0; 3]
             },

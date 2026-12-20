@@ -1,14 +1,14 @@
 //! Death evidence must be read after the entity deltas in the killing packet.
 //! Legacy game-event callbacks can still see an alive pawn and its last life's
 //! ragdoll fields when the event precedes those deltas.
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use demoparser::first_pass::frameparser::FrameParser;
 use source2_demo::prelude::{
     Context, DemoRunner, Entity, FieldValue, Interests, Observer, ObserverResult, Parser,
     ParserError,
 };
-use vibe_cs_domain::{ReplayDeathEvent, ReplayRagdoll};
+use vibe_cs_domain::{ReplayDeathEvent, ReplayDroppedWeapon, ReplayRagdoll};
 
 use crate::{
     DemoError, DemoResult, ParseCancellation,
@@ -16,10 +16,13 @@ use crate::{
     entity_fields::{exact_handle, pawn_position, unsigned, vector3},
 };
 
+mod drops;
+
 pub(crate) fn attach(
     bytes: &[u8],
     deaths: &mut [ReplayDeathEvent],
     snapshots: &mut [crate::replay_snapshots::PlayerSnapshot],
+    round_starts: BTreeSet<u32>,
     tick_rate: f64,
     cancellation: &ParseCancellation,
 ) -> DemoResult<()> {
@@ -33,7 +36,14 @@ pub(crate) fn attach(
             .name("replay-actor-packets".to_owned())
             .stack_size(8 * 1024 * 1024)
             .spawn_scoped(scope, || {
-                capture_packets(bytes, deaths, snapshots, tick_rate, cancellation)
+                capture_packets(
+                    bytes,
+                    deaths,
+                    snapshots,
+                    round_starts,
+                    tick_rate,
+                    cancellation,
+                )
             })
             .map_err(|error| DemoError::Join(error.to_string()))?
             .join()
@@ -45,6 +55,7 @@ fn capture_packets(
     bytes: &[u8],
     deaths: &mut [ReplayDeathEvent],
     snapshots: &mut [crate::replay_snapshots::PlayerSnapshot],
+    round_starts: BTreeSet<u32>,
     tick_rate: f64,
     cancellation: &ParseCancellation,
 ) -> DemoResult<()> {
@@ -91,6 +102,7 @@ fn capture_packets(
                 .map(|id| id.parse().expect("canonical replay Steam identity")),
             previous: [None, None],
             ragdoll: None,
+            dropped_weapons: Vec::new(),
         });
     }
     let parser_error = |error: ParserError| DemoError::Parse(error.to_string());
@@ -103,6 +115,7 @@ fn capture_packets(
         tick_rate,
         schedule,
         records,
+        drops: drops::Capture::new(round_starts, end),
     });
     // run_to_tick may stop at the first command of its target tick. Advancing
     // one tick lets TICK_END see every command of the final killing packet.
@@ -111,6 +124,7 @@ fn capture_packets(
     parsed.map_err(parser_error)?;
     for (event, record) in deaths.iter_mut().zip(&mut observer.borrow_mut().records) {
         event.ragdoll = record.ragdoll.take();
+        event.dropped_weapons = std::mem::take(&mut record.dropped_weapons);
     }
     Ok(())
 }
@@ -125,6 +139,7 @@ struct PawnSample {
     handle: u32,
     position: [f32; 3],
     velocity: Option<[f32; 3]>,
+    weapons: Vec<drops::HeldWeapon>,
 }
 
 struct DeathRecord {
@@ -132,6 +147,7 @@ struct DeathRecord {
     attacker: Option<u64>,
     previous: [Option<PawnSample>; 2],
     ragdoll: Option<ReplayRagdoll>,
+    dropped_weapons: Vec<ReplayDroppedWeapon>,
 }
 
 struct DeathCapture {
@@ -139,6 +155,7 @@ struct DeathCapture {
     tick_rate: f64,
     schedule: BTreeMap<u32, Vec<Observation>>,
     records: Vec<DeathRecord>,
+    drops: drops::Capture,
 }
 
 impl Observer for DeathCapture {
@@ -149,6 +166,7 @@ impl Observer for DeathCapture {
     fn on_tick_end(&mut self, context: &Context) -> ObserverResult {
         self.cancellation.check()?;
         let tick = context.tick();
+        self.drops.advance(context, &mut self.records)?;
         let Some(observations) = self.schedule.remove(&tick) else {
             return Ok(());
         };
@@ -184,12 +202,15 @@ impl Observer for DeathCapture {
                             handle: pawn.handle(),
                             position,
                             velocity: pawn_velocity(pawn),
+                            weapons: drops::inventory(context, pawn),
                         });
                     }
                 }
                 Observation::Death(index) => {
                     let record = &mut self.records[index];
                     if let Some(&victim) = pawns.get(&record.victim) {
+                        self.drops
+                            .release(context, index, record, victim.handle())?;
                         let attacker = record.attacker.and_then(|steam| pawns.get(&steam).copied());
                         record.ragdoll = death_evidence(
                             victim,

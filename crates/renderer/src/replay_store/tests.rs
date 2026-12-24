@@ -493,17 +493,17 @@ fn decal_history_includes_only_untraced_fire_rays_across_appends_and_seeks() {
             })
             .collect::<Vec<_>>()
     };
-    assert!(fires(&sample(104.).round_decal_events).is_empty());
+    assert_eq!(fires(&sample(104.).round_decal_events).len(), 0);
     assert_eq!(fires(&sample(105.).round_decal_append.unwrap()), [105.]);
     assert!(sample(105.).round_decal_append.is_none());
-    assert!(fires(&sample(112.).round_decal_append.unwrap()).is_empty());
+    assert_eq!(fires(&sample(112.).round_decal_append.unwrap()).len(), 0);
     let trace = sample(113.).round_decal_append.unwrap();
     assert!(
         trace
             .iter()
             .any(|ev| matches!(ev, RenderCombatEvent::Impact { tick: 113., .. }))
     );
-    assert!(fires(&trace).is_empty());
+    assert_eq!(fires(&trace).len(), 0);
     assert_eq!(fires(&sample(109.).round_decal_events), [105.]);
     assert_eq!(fires(&snapshot(&replay, 138.).round_decal_events), [105.]);
 }
@@ -663,7 +663,7 @@ fn rejects_invalid_dropped_weapon_trajectories() {
     let bytes = payload();
     let offset = bytes
         .windows(4)
-        .position(|w| w == 6635896u32.to_le_bytes())
+        .position(|w| w == 6_635_896_u32.to_le_bytes())
         .unwrap();
     for (delta, value) in [
         (0, 0),
@@ -674,7 +674,7 @@ fn rejects_invalid_dropped_weapon_trajectories() {
         (38, 113),
         (14, f32::NAN.to_bits()),
         (26, 181f32.to_bits()),
-        (68, 6635896),
+        (68, 6_635_896),
     ] {
         let mut bad = bytes.clone();
         let begin = offset + delta;
@@ -875,7 +875,7 @@ fn rejects_invalid_projectile_flags_and_rotation() {
         .position(|bytes| bytes == [10, 0, 11, 0, 0, 0, 17, 96, 96, 0])
         .unwrap();
     let decode = |bytes: &[u8]| decode(&envelope(bytes), ReplaySupplements::default());
-    for flags in [17 | 4, 17 | 32] {
+    for flags in [0x11 | 0x04, 0x11 | 0x20] {
         let mut invalid = payload.clone();
         invalid[start + 6] = flags;
         assert!(decode(&invalid).is_err());
@@ -1081,7 +1081,7 @@ fn rejects_malformed_pose_samples() {
         ("truncated sample", |bytes, at| bytes.truncate(at + 10)),
         ("empty layers", |bytes, at| bytes[at + 25] = 0),
         ("too many upper-body samples", |bytes, at| {
-            bytes[at + 25] = 17
+            bytes[at + 25] = 17;
         }),
         ("upper-body sample outside the string table", |bytes, at| {
             bytes[at + 26..at + 28].fill(255);
@@ -1093,7 +1093,7 @@ fn rejects_malformed_pose_samples() {
             bytes[at + 30..at + 32].fill(0);
         }),
         ("truncated upper-body sample", |bytes, at| {
-            bytes.truncate(at + 35)
+            bytes.truncate(at + 35);
         }),
         ("fire clip that is not a shooting clip", |bytes, at| {
             bytes[at + 38..at + 40].copy_from_slice(&POSE_CLIP.to_le_bytes());

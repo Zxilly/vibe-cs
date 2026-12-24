@@ -46,7 +46,7 @@ fn grenade_burst_starts_at_its_tick_and_seeks_to_the_same_motion() {
         lens.pos,
         he(0.).position_world + super::types::HE_LENS_OFFSET
     );
-    assert!(!fx.point_lights.is_empty());
+    assert_ne!(fx.point_lights, []);
 
     input.grenade_detonates.clear();
     for tick in [103., 105., 107., 109.] {
@@ -60,7 +60,7 @@ fn grenade_burst_starts_at_its_tick_and_seeks_to_the_same_motion() {
     fx.reset();
     input.grenade_detonates.push(he(9. / 64.));
     fx.step(&input, None);
-    assert!(fx.point_lights.is_empty());
+    assert_eq!(fx.point_lights, []);
     assert!(fx.particles.iter().all(|p| p.sheet != SheetId::HeLens));
     assert_eq!(particles.len(), fx.particles.len());
     for (a, b) in particles.iter().zip(&fx.particles) {
@@ -200,8 +200,8 @@ fn render_translucent(gpu: &GpuContext, fx: &mut CombatFxSystem, z: f32) -> Vec<
         DEPTH_FORMAT,
         Usage::RENDER_ATTACHMENT | Usage::TEXTURE_BINDING,
     );
-    let color = color.create_view(&Default::default());
-    let depth = depth.create_view(&Default::default());
+    let color = color.create_view(&wgpu::TextureViewDescriptor::default());
+    let depth = depth.create_view(&wgpu::TextureViewDescriptor::default());
     let params = super::types::FxRenderParams {
         view_proj: crate::camera::perspective_rh(60_f32.to_radians(), 1., 2., 2000.),
         eye_pos: Vec3::ZERO,
@@ -220,7 +220,9 @@ fn render_translucent(gpu: &GpuContext, fx: &mut CombatFxSystem, z: f32) -> Vec<
         soft_depth_enabled: true,
     };
     fx.prepare(&gpu.device, &gpu.queue, &params, Some(&depth));
-    let mut enc = gpu.device.create_command_encoder(&Default::default());
+    let mut enc = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     let attachment = |depth_ops| wgpu::RenderPassDepthStencilAttachment {
         view: &depth,
         depth_ops,
@@ -427,7 +429,7 @@ fn hurt_blood_has_anchored_trails_and_seek_stable_mist_and_spray() {
     assert_eq!(first, sample(102.));
     assert_ne!(first, sample(111.));
     assert_eq!(first, sample(102.));
-    assert!(sample(164.).is_empty());
+    assert_eq!(sample(164.), []);
 }
 
 #[test]

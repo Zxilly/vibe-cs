@@ -149,7 +149,7 @@ impl ActorCosmeticsCache {
     pub fn get_agent(&mut self, key: AgentCacheKey) -> Option<&GpuCosmeticModel> {
         let ck = CosmeticKey::Agent(key);
         if self.entries.contains_key(&ck) {
-            self.touch(ck);
+            self.touch(&ck);
             self.entries.get(&ck)
         } else {
             None
@@ -160,7 +160,7 @@ impl ActorCosmeticsCache {
     pub fn get_agent_mut(&mut self, key: AgentCacheKey) -> Option<&mut GpuCosmeticModel> {
         let ck = CosmeticKey::Agent(key);
         if self.entries.contains_key(&ck) {
-            self.touch(ck);
+            self.touch(&ck);
             self.entries.get_mut(&ck)
         } else {
             None
@@ -171,7 +171,7 @@ impl ActorCosmeticsCache {
     pub fn get_weapon(&mut self, key: WeaponCacheKey) -> Option<&GpuCosmeticModel> {
         let ck = CosmeticKey::Weapon(key);
         if self.entries.contains_key(&ck) {
-            self.touch(ck);
+            self.touch(&ck);
             self.entries.get(&ck)
         } else {
             None
@@ -182,7 +182,7 @@ impl ActorCosmeticsCache {
     pub fn get_weapon_mut(&mut self, key: WeaponCacheKey) -> Option<&mut GpuCosmeticModel> {
         let ck = CosmeticKey::Weapon(key);
         if self.entries.contains_key(&ck) {
-            self.touch(ck);
+            self.touch(&ck);
             self.entries.get_mut(&ck)
         } else {
             None
@@ -190,11 +190,11 @@ impl ActorCosmeticsCache {
     }
 
     pub fn insert_agent(&mut self, key: AgentCacheKey, model: GpuCosmeticModel) {
-        self.insert_inner(CosmeticKey::Agent(key), model);
+        self.insert_inner(&CosmeticKey::Agent(key), model);
     }
 
     pub fn insert_weapon(&mut self, key: WeaponCacheKey, model: GpuCosmeticModel) {
-        self.insert_inner(CosmeticKey::Weapon(key), model);
+        self.insert_inner(&CosmeticKey::Weapon(key), model);
     }
 
     /// Loads (or returns cached) a custom CS2 agent + optional custom gloves on demand.
@@ -207,7 +207,7 @@ impl ActorCosmeticsCache {
     ) -> AssetResult<&mut GpuCosmeticModel> {
         let ck = CosmeticKey::Agent(key);
         if self.entries.contains_key(&ck) {
-            self.touch(ck);
+            self.touch(&ck);
         } else {
             let glove = key.glove.map(GloveCacheKey::to_spec);
             let native = store.load_native_agent(
@@ -217,7 +217,7 @@ impl ActorCosmeticsCache {
                 key.first_person,
             )?;
             let uploaded = GpuCosmeticModel::upload(gpu, pipelines, &native, false);
-            self.insert_inner(ck, uploaded);
+            self.insert_inner(&ck, uploaded);
         }
         Ok(self
             .entries
@@ -236,7 +236,7 @@ impl ActorCosmeticsCache {
     ) -> AssetResult<&mut GpuCosmeticModel> {
         let ck = CosmeticKey::Weapon(key);
         if self.entries.contains_key(&ck) {
-            self.touch(ck);
+            self.touch(&ck);
         } else {
             let native = store.load_native_weapon(
                 key.item_def,
@@ -249,7 +249,7 @@ impl ActorCosmeticsCache {
                 key.material_group,
             )?;
             let uploaded = GpuCosmeticModel::upload(gpu, pipelines, &native, true);
-            self.insert_inner(ck, uploaded);
+            self.insert_inner(&ck, uploaded);
         }
         Ok(self
             .entries
@@ -257,15 +257,16 @@ impl ActorCosmeticsCache {
             .expect("entry present after insert"))
     }
 
-    fn touch(&mut self, key: CosmeticKey) {
-        if let Some(pos) = self.lru_order.iter().position(|k| *k == key) {
+    fn touch(&mut self, key: &CosmeticKey) {
+        if let Some(pos) = self.lru_order.iter().position(|k| k == key) {
             self.lru_order.remove(pos);
         }
-        self.lru_order.push_back(key);
+        self.lru_order.push_back(*key);
     }
 
-    fn insert_inner(&mut self, key: CosmeticKey, model: GpuCosmeticModel) {
-        if let std::collections::hash_map::Entry::Occupied(mut occupied) = self.entries.entry(key) {
+    fn insert_inner(&mut self, key: &CosmeticKey, model: GpuCosmeticModel) {
+        if let std::collections::hash_map::Entry::Occupied(mut occupied) = self.entries.entry(*key)
+        {
             occupied.insert(model);
             self.touch(key);
             return;
@@ -277,7 +278,7 @@ impl ActorCosmeticsCache {
                 break;
             }
         }
-        self.entries.insert(key, model);
-        self.lru_order.push_back(key);
+        self.entries.insert(*key, model);
+        self.lru_order.push_back(*key);
     }
 }

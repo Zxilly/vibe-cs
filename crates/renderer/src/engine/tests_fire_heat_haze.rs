@@ -281,7 +281,7 @@ fn smoke_hides_distant_fire_but_preserves_nearby_fire_and_bloom() {
                 engine
                     .gpu
                     .device
-                    .create_command_encoder(&Default::default()),
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor::default()),
                 &targets.fire_bloom_view,
             );
             [direct, bloom]

@@ -138,7 +138,9 @@ fn smoke_overlay_tests_opaque_view_depth_instead_of_first_wisp() {
     );
     let color = hdr(&gpu, 4, 4, &[[1., 0., 0., 1.]; 16]);
     let world = hdr(&gpu, 2, 2, &[[0.; 4]; 4]);
-    let mut enc = gpu.device.create_command_encoder(&Default::default());
+    let mut enc = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     pass.update(&gpu, &mut enc, &depth, &color, 0.51, false);
     assert!(!pass.update(&gpu, &mut enc, &depth, &color, 0., false));
     pass.draw_world(&gpu, &mut enc, &world, 1.);
@@ -156,7 +158,9 @@ fn smoke_history_keeps_dim_light_from_a_single_short_tick() {
     let depth = hdr(&gpu, 1, 1, &[[100., 20., 4., 1.]]);
     let color = hdr(&gpu, 1, 1, &[[0.04, 0., 0., 1.]]);
     let world = hdr(&gpu, 1, 1, &[[0.; 4]]);
-    let mut enc = gpu.device.create_command_encoder(&Default::default());
+    let mut enc = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     assert!(pass.update(&gpu, &mut enc, &depth, &color, 0.02, false));
     pass.draw_world(&gpu, &mut enc, &world, 1.);
     gpu.queue.submit([enc.finish()]);

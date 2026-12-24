@@ -169,8 +169,7 @@ mod tests {
         let mut out = Vec::new();
         emit(&mut out, &shot, &graph);
         assert_eq!(out.len(), 4);
-        for pair in out.chunks_exact(2) {
-            let (core, glow) = (&pair[0], &pair[1]);
+        for [core, glow] in out.as_chunks::<2>().0 {
             let offset = core.pos - shot.muzzle_pos_world;
             assert!(offset.length() <= 1.5 && offset.z <= 0.);
             assert_eq!(core.pos, glow.pos);

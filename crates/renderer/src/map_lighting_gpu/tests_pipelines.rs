@@ -96,7 +96,7 @@ fn map_full_pipelines_ibl_local_lights_sky_effects_and_ropes_compile_and_draw_on
 
     // Sky effects test
     let empty_scene = NativeMapScene {
-        shot_geometry: Default::default(),
+        shot_geometry: std::sync::Arc::default(),
         textures: Vec::new(),
         foliage_volumes: Vec::new(),
         materials: Vec::new(),

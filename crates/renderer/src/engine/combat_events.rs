@@ -117,35 +117,33 @@ fn world_hit(
         } if same(*tick, victim_id, attacker_id))
         }),
     };
-    let (damage, headshot, armor, group, trace) = match hit {
-        Some(RenderCombatEvent::Hurt {
-            damage,
-            headshot,
-            armor_damage,
-            hitgroup,
-            hit_pose,
-            ..
-        }) => {
-            if *damage <= 0.0 || *hitgroup == 0 {
-                return None;
-            }
-            (
-                *damage,
-                *headshot,
-                *armor_damage,
-                *hitgroup,
-                hit_pose.and_then(|p| p.blood_trace),
-            )
+    let (damage, headshot, armor, group, trace) = if let Some(RenderCombatEvent::Hurt {
+        damage,
+        headshot,
+        armor_damage,
+        hitgroup,
+        hit_pose,
+        ..
+    }) = hit
+    {
+        if *damage <= 0.0 || *hitgroup == 0 {
+            return None;
         }
-        _ => {
-            let RenderCombatEvent::Kill {
-                headshot, hitgroup, ..
-            } = event
-            else {
-                return None;
-            };
-            (100.0, *headshot, 0.0, hitgroup.unwrap_or(0), None)
-        }
+        (
+            *damage,
+            *headshot,
+            *armor_damage,
+            *hitgroup,
+            hit_pose.and_then(|p| p.blood_trace),
+        )
+    } else {
+        let RenderCombatEvent::Kill {
+            headshot, hitgroup, ..
+        } = event
+        else {
+            return None;
+        };
+        (100.0, *headshot, 0.0, hitgroup.unwrap_or(0), None)
     };
     let (victim_pos_world, shot_dir_world) =
         resolve_blood_impact_and_dir(event, hit.map(std::slice::from_ref).unwrap_or_default())?;
@@ -428,7 +426,7 @@ impl ReleaseInterval {
 #[cfg(test)]
 #[test]
 fn casing_release_samples_eye_motion_once_at_any_capture_rate_or_seek() {
-    let start = 116_743.0125;
+    let start = 116_743.012_5;
     let rate = 64.;
     let release = start + 0.04 * rate;
     let sample = |t: f64| {
@@ -676,9 +674,10 @@ pub(super) fn emit_combat_events(
                 if ev_age_sec < SmokeBulletTunnel::MAX_AGE_SEC {
                     // A hit against the sky still carves a channel, but
                     // there is no wall on which to draw a chip or decal.
-                    let aim = receiver.map(|hit| hit.point).unwrap_or_else(|| {
-                        s_w + (e_w - s_w).normalize_or_zero() * weapon_ray_range(item)
-                    });
+                    let aim = receiver.map_or_else(
+                        || s_w + (e_w - s_w).normalize_or_zero() * weapon_ray_range(item),
+                        |hit| hit.point,
+                    );
                     if let Some((from, to, age)) = smoke_shot(shooter, item, s_w, aim, ev_age_sec) {
                         session.smoke_system.add_bullet_tunnel(from, to, age);
                     }

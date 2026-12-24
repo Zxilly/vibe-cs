@@ -106,8 +106,8 @@ fn vulkan_shadow_pipelines_consumer_shader_cache_and_depth_readback_verify() {
                 format: wgpu::TextureFormat::Depth32Float,
                 depth_write_enabled: Some(true),
                 depth_compare: Some(wgpu::CompareFunction::Always),
-                stencil: Default::default(),
-                bias: Default::default(),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
             }),
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
@@ -458,7 +458,9 @@ fn vulkan_shadow_pipelines_consumer_shader_cache_and_depth_readback_verify() {
     });
     let probe_view = probe_tex.create_view(&wgpu::TextureViewDescriptor::default());
     let probe = |shadows: &ShadowSystem| {
-        let mut enc_sample = gpu.device.create_command_encoder(&Default::default());
+        let mut enc_sample = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         {
             let mut pass = enc_sample.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("shadow-consumer-probe-pass"),
@@ -514,7 +516,9 @@ fn vulkan_shadow_pipelines_consumer_shader_cache_and_depth_readback_verify() {
     // A foliage quad with alpha rising from 0 to 1 crosses the 0.5 cutoff at
     // its midpoint. Compare its depth footprint to the projected half-area.
     static_batch.material.bucket = ExtendedDrawBucket::Standard(DrawBucket::CutoutDouble);
-    let mut enc3 = gpu.device.create_command_encoder(&Default::default());
+    let mut enc3 = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     shadows.render_sun_cascades(
         &mut enc3,
         &[],
@@ -562,7 +566,9 @@ fn vulkan_shadow_pipelines_consumer_shader_cache_and_depth_readback_verify() {
     let report_fast = shadows.prepare_frame(&gpu.queue, &input);
     assert_eq!(report_fast.active_cascades, 1);
     assert!((shadows.uniforms().sun_right_mode[3] - 1.0).abs() < 1e-6);
-    let mut enc4 = gpu.device.create_command_encoder(&Default::default());
+    let mut enc4 = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     shadows.render_sun_cascades(
         &mut enc4,
         &[],
@@ -603,7 +609,9 @@ fn vulkan_shadow_pipelines_consumer_shader_cache_and_depth_readback_verify() {
         replay_entity: None,
         batches: vec![static_batch],
     };
-    let mut enc5 = gpu.device.create_command_encoder(&Default::default());
+    let mut enc5 = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     shadows.render_sun_cascades(&mut enc5, &[], &[], &[prop], None, None, None);
     gpu.queue.submit(Some(enc5.finish()));
     assert_eq!(

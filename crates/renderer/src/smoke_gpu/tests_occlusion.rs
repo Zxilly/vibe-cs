@@ -199,7 +199,9 @@ fn networked_cs2_smoke_occludes_background_and_rolls_over_time() {
         let image = read_tex(&hdr_tex, 1024);
         coverage.push(
             image
-                .chunks_exact(8)
+                .as_chunks::<8>()
+                .0
+                .iter()
                 .filter(|pixel| {
                     lighting::f16_to_f32(u16::from_le_bytes([pixel[0], pixel[1]])) < 4.0
                 })

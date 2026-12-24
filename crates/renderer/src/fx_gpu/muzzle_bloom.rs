@@ -35,11 +35,11 @@ pub(super) struct Batch {
 /// The steam sheet has its own frame durations and packing. Reuse the
 /// visible quad, mapping the fire's crop through the full steam tile.
 pub(super) fn place_steam(quad: &mut [FxSpriteVertex; 4], sample: &CardSample) {
-    let [u, v, x, y] = sample.frame.uncropped;
+    let [left, top, right, bottom] = sample.frame.uncropped;
     for vertex in quad {
         sample.set_next(vertex, 1);
         let [s, t] = vertex.card_uv;
-        vertex.card_uv = [u + s * (x - u), v + t * (y - v)];
+        vertex.card_uv = [left + s * (right - left), top + t * (bottom - top)];
     }
 }
 

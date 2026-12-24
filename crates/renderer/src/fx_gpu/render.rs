@@ -144,7 +144,7 @@ impl CombatFxSystem {
         params: &FxRenderParams,
         scene_depth_view: Option<&wgpu::TextureView>,
     ) {
-        let u = FxFrameUniforms {
+        let uniforms = FxFrameUniforms {
             view_proj: params.view_proj.to_cols_array_2d(),
             eye_pos: [
                 params.eye_pos.x,
@@ -191,7 +191,7 @@ impl CombatFxSystem {
                 0.0,
             ],
         };
-        queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&u));
+        queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&uniforms));
         if self.prepared_frame_bg.is_none()
             || self.prepared_frame_depth.as_ref() != scene_depth_view
         {
@@ -355,10 +355,10 @@ impl CombatFxSystem {
                                             layers: layers.clone(),
                                         });
                                     }
-                                    let [r, g, b] = trail.tail_color;
+                                    let [red, green, blue] = trail.tail_color;
                                     (
                                         trail.radius_taper,
-                                        [r, g, b, color[3]],
+                                        [red, green, blue, color[3]],
                                         [uv[0], uv[3], uv[2], uv[1]],
                                     )
                                 }

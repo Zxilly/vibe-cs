@@ -245,7 +245,7 @@ fn inspection_blends_from_the_advancing_draw_for_both_skeletons() {
             name: "WPN_INSPECT_USE_DRAW_VERSION".to_owned(),
             start: 0.0,
             duration: 8.0 / 30.0,
-            strings: Default::default(),
+            strings: std::collections::BTreeMap::new(),
         }],
     };
     let later = Some((&source, 0.3));

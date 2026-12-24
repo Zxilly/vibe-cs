@@ -355,7 +355,7 @@ pub(crate) fn create_smoke_sun_pipeline(
         vertex: wgpu::VertexState {
             module: &module,
             entry_point: Some("vs_sun"),
-            compilation_options: Default::default(),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
             buffers: &[],
         },
         primitive: wgpu::PrimitiveState {
@@ -363,11 +363,11 @@ pub(crate) fn create_smoke_sun_pipeline(
             ..Default::default()
         },
         depth_stencil: Some(depth),
-        multisample: Default::default(),
+        multisample: wgpu::MultisampleState::default(),
         fragment: Some(wgpu::FragmentState {
             module: &module,
             entry_point: Some("fs_sun"),
-            compilation_options: Default::default(),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
             targets: &[],
         }),
         multiview_mask: None,

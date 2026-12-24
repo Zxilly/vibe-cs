@@ -48,7 +48,7 @@ fn throwables_flight_lights_detonations_bounces_and_pov_wick() {
             ct.flying_grenades[1].velocity_world.x *= -1.;
         }
         fx.step(&ct, None);
-        assert!(fx.dynamic_point_lights().is_empty());
+        assert_eq!(fx.dynamic_point_lights(), []);
         assert_eq!(
             fx.particle_count(),
             0,

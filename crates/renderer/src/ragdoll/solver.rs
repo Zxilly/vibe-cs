@@ -427,12 +427,12 @@ pub(super) fn impact_momentum(
     mass: f32,
     grounded: bool,
 ) -> (Vec3, Vec3) {
+    const MAX_SPEED_CHANGE: f64 = 145.0;
     if !launch.native_impact {
         return (Vec3::ZERO, Vec3::ZERO);
     }
     // Planted feet transfer less of the hit into immediate whole-body motion.
     let local_share = if grounded { 1.0 / 3.0 } else { 0.25 };
-    const MAX_SPEED_CHANGE: f64 = 145.0;
     let impulse = Vec3::from_array(launch.impulse)
         .as_dvec3()
         .clamp_length_max(f64::from(mass) * MAX_SPEED_CHANGE)

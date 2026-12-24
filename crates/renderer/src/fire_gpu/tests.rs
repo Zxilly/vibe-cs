@@ -537,8 +537,8 @@ fn render_test_cards(
         fire.encode_sprites(
             device,
             &mut encoder,
-            &half.create_view(&Default::default()),
-            &tex.create_view(&Default::default()),
+            &half.create_view(&wgpu::TextureViewDescriptor::default()),
+            &tex.create_view(&wgpu::TextureViewDescriptor::default()),
             [0, 0, 32, 32],
         );
     }
@@ -612,7 +612,7 @@ fn fire_and_bloom_share_the_raymarched_smoke_interval() {
         },
         smoke.size(),
     );
-    let moments = smoke.create_view(&Default::default());
+    let moments = smoke.create_view(&wgpu::TextureViewDescriptor::default());
     for bloom in [false, true] {
         let render = |fire: &mut GroundFireSystem, smoke| {
             let image = render_test_cards(&gpu, fire, smoke, bloom);

@@ -301,12 +301,12 @@ fn combat_fx_60hz_casing_bounce_90hz_debris_c4_tempo_and_vulkan_render() {
     let lighting = crate::map_lighting_gpu::upload_fallback_actor_lighting(&gpu, &maps);
     let shadows =
         crate::shadows_gpu::ShadowSystem::new(&gpu, &maps.material_bgl, &actors.material_bgl);
-    let (w, h) = (128u32, 128u32);
+    let (width, height) = (128u32, 128u32);
     let hdr_tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("test-fx-hdr"),
         size: wgpu::Extent3d {
-            width: w,
-            height: h,
+            width,
+            height,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
@@ -320,8 +320,8 @@ fn combat_fx_60hz_casing_bounce_90hz_debris_c4_tempo_and_vulkan_render() {
     let depth_tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("test-fx-depth"),
         size: wgpu::Extent3d {
-            width: w,
-            height: h,
+            width,
+            height,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
@@ -350,8 +350,8 @@ fn combat_fx_60hz_casing_bounce_90hz_debris_c4_tempo_and_vulkan_render() {
         clip_plane: [0.0, -1.0, 0.0, 1e9],
         z_near: 2.0,
         z_far: 2000.0,
-        viewport_width: w,
-        viewport_height: h,
+        viewport_width: width,
+        viewport_height: height,
         time_sec: 1.5,
         soft_depth_enabled: true,
     };

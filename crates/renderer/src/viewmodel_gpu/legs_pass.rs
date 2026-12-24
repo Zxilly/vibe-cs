@@ -135,12 +135,11 @@ impl FirstPersonLegsPass {
         blue_noise: Option<&wgpu::TextureView>,
     ) -> wgpu::BindGroup {
         let fallback;
-        let view = match blue_noise {
-            Some(view) => view,
-            None => {
-                fallback = crate::gpu::upload_blue_noise(gpu, None);
-                &fallback
-            }
+        let view = if let Some(view) = blue_noise {
+            view
+        } else {
+            fallback = crate::gpu::upload_blue_noise(gpu, None);
+            &fallback
         };
         gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("legs-depth-noise-bg"),

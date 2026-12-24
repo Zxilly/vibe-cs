@@ -104,27 +104,27 @@ impl AsyncCosmeticsLoader {
 
     /// Queues an asynchronous VPK load for `key` if not already in-flight or known-failed.
     pub fn enqueue_agent(&mut self, store: Arc<Cs2AssetStore>, key: AgentCacheKey) {
-        self.enqueue(store, CosmeticRequestKey::Agent(key));
+        self.enqueue(store, &CosmeticRequestKey::Agent(key));
     }
 
     /// Queues an asynchronous VPK load for `key` if not already in-flight or known-failed.
     pub fn enqueue_weapon(&mut self, store: Arc<Cs2AssetStore>, key: WeaponCacheKey) {
-        self.enqueue(store, CosmeticRequestKey::Weapon(key));
+        self.enqueue(store, &CosmeticRequestKey::Weapon(key));
     }
 
-    fn enqueue(&mut self, store: Arc<Cs2AssetStore>, key: CosmeticRequestKey) {
-        if self.in_flight.contains(&key) || self.failed.contains(&key) {
+    fn enqueue(&mut self, store: Arc<Cs2AssetStore>, key: &CosmeticRequestKey) {
+        if self.in_flight.contains(key) || self.failed.contains(key) {
             return;
         }
         if self
             .tx
             .send(WorkerCmd::Load {
                 store,
-                key: Box::new(key),
+                key: Box::new(*key),
             })
             .is_ok()
         {
-            self.in_flight.insert(key);
+            self.in_flight.insert(*key);
         }
     }
 

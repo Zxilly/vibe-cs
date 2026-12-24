@@ -560,7 +560,7 @@ fn near_contacts_keep_the_eye_crossing_streak_for_two_120hz_samples() {
     let exposure = 1. / 120.;
     // The two consecutive Glock hits straddle contact on opposite sides
     // of the second presentation. Each trail sweeps the eye (~208 units).
-    for (body, wall, age_sec) in [(228.411, 317., 0.012858), (228.417, 332., 0.009733)] {
+    for (body, wall, age_sec) in [(228.411, 317., 0.012_858), (228.417, 332., 0.009_733)] {
         let sample = |age_sec| {
             let shot = TracerInput {
                 start_world: Vec3::ZERO,

@@ -623,7 +623,7 @@ fn engine_world_publishes_ranked_clusters_and_resolved_targets() {
         })
         .collect();
     let scene = vibe_cs_source_assets::NativeMapScene {
-        shot_geometry: Default::default(),
+        shot_geometry: std::sync::Arc::default(),
         textures: vec![],
         foliage_volumes: vec![],
         materials: vec![],

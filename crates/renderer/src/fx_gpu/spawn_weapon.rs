@@ -524,9 +524,11 @@ impl CombatFxSystem {
                         } else {
                             seed
                         };
-                        let frame_rate = (id != "muzzlePistol")
-                            .then(|| p.frame_ramp.unwrap_or(0.))
-                            .unwrap_or(0.);
+                        let frame_rate = if id == "muzzlePistol" {
+                            0.
+                        } else {
+                            p.frame_ramp.unwrap_or(0.)
+                        };
                         manual_frame(p, fraction, frame_seed, frame_rate)
                     }),
                     barrel_axis: (i == 0 && curve.is_none() && layer.is_none()).then_some(fwd),
@@ -701,7 +703,7 @@ impl CombatFxSystem {
                 growth_bias: growth[2],
                 frame_bias: smoke_prof
                     .and_then(|p| p.frame_bias)
-                    .map_or(0.5, |p| (1. + p) * 0.5),
+                    .map_or(0.5, |p| f32::midpoint(1., p)),
                 roll: hash01(s ^ 0x0D) * std::f32::consts::TAU,
                 color: [rgb[0], rgb[1], rgb[2], smoke_alpha],
                 // subm uses smokeloop_i_0_sc, the same atlas as impact dust.
@@ -1079,15 +1081,15 @@ mod tests {
                 assert_eq!(flash.exposure, FlashExposure::Detached { hold: seek.1 });
                 if fps == 30. {
                     let fraction = flash.animation_age() / flash.life;
-                    if n == 2 {
-                        assert!((flash.radius_at(fraction) - 8.655).abs() < 0.01);
-                        // 57.53 ms into a 65 ms flash is halfway down its
-                        // 15 ms fade, even when the next frame is dark.
-                        assert!((flash.fade_at(fraction) - 0.497).abs() < 0.005);
-                    } else if n < 2 {
-                        assert!(flash.fade_at(fraction) > 0.95);
-                    } else {
-                        assert_eq!(flash.fade_at(fraction), 0.);
+                    match n {
+                        0 | 1 => assert!(flash.fade_at(fraction) > 0.95),
+                        2 => {
+                            assert!((flash.radius_at(fraction) - 8.655).abs() < 0.01);
+                            // 57.53 ms into a 65 ms flash is halfway down its
+                            // 15 ms fade, even when the next frame is dark.
+                            assert!((flash.fade_at(fraction) - 0.497).abs() < 0.005);
+                        }
+                        _ => assert_eq!(flash.fade_at(fraction), 0.),
                     }
                 }
                 flash.advance(0.);
@@ -1202,10 +1204,10 @@ mod tests {
                 .all(|beam| beam.velocity_streak == beams[0].velocity_streak)
         );
         for (beam, [x, y]) in beams.iter().zip([
-            [-0.951057, -0.309017],
-            [-0.587785, 0.809017],
-            [0.587785, 0.809017],
-            [0.951057, -0.309017],
+            [-0.951_057, -0.309_017],
+            [-0.587_785, 0.809_017],
+            [0.587_785, 0.809_017],
+            [0.951_057, -0.309_017],
         ]) {
             let radial = Vec3::new(x, y, 0.) * socket.radius_scale;
             assert!(beam.pos.abs_diff_eq(socket.position + radial * 0.1, 1e-5));

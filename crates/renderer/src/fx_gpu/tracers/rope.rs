@@ -41,9 +41,9 @@ fn colors(profile: &ParticleProfile, time: f32, bloom_tint: Vec3) -> (Vec3, Vec3
 
 /// The shader interpolates position and radius with a clamped Catmull-Rom
 /// spline. Texture distance and color use the linear segment parameter.
-fn spline([a, b, c, d]: [Vec2; 4], t: f32) -> Vec2 {
+fn spline([prev, start, end, next]: [Vec2; 4], t: f32) -> Vec2 {
     let u = 1. - t;
-    b.lerp(c, t * t * (3. - 2. * t)) + ((c - a) * u - (d - b) * t) * (0.5 * t * u)
+    start.lerp(end, t * t * (3. - 2. * t)) + ((end - prev) * u - (next - start) * t) * (0.5 * t * u)
 }
 
 pub(super) fn append(
@@ -87,7 +87,7 @@ pub(super) fn append(
     let [min, max] = rope.distortion_bounds;
     let strength = particle_curve(&rope.distortion, age).clamp(min, max);
     let extra_v = cp5 * particle_curve(&rope.noise_v, time);
-    let shift = [hash01(seed ^ 17), hash01(seed ^ 19)];
+    let shift = [hash01(seed ^ 0x11), hash01(seed ^ 0x13)];
     // Node radius follows PF_TYPE_PARTICLE_NUMBER_NORMALIZED on AUG and
     // machine guns. The six SMG particles all carry the same literal radius.
     for i in 0..steps {
@@ -337,7 +337,8 @@ fn tracer_layers_respect_scene_depth_and_blend_add_through_smoke() {
         None,
     );
     let view = |label, size, format, usage| {
-        texture(&gpu, label, size, 1, format, usage).create_view(&Default::default())
+        texture(&gpu, label, size, 1, format, usage)
+            .create_view(&wgpu::TextureViewDescriptor::default())
     };
     let color = view(
         "tracer HDR",
@@ -377,7 +378,9 @@ fn tracer_layers_respect_scene_depth_and_blend_add_through_smoke() {
     };
     fx.prepare(&gpu.device, &gpu.queue, &params, Some(&depth));
     let peak = |fx: &mut CombatFxSystem, z, opacity: Option<f64>, background| {
-        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        let mut enc = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         let attachment = |depth_ops| wgpu::RenderPassDepthStencilAttachment {
             view: &depth,
             depth_ops,

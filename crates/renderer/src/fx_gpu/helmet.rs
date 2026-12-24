@@ -95,9 +95,9 @@ pub(super) fn sample(
                 * graph.and_then(|p| p.radius_scale).unwrap_or(0.5)
                 * 1.35;
             let rgb = profile_rgb(graph, [0.35, 2.5, 2.8], seed ^ 9);
-            let alpha = range_sample(graph.and_then(|p| p.alpha), [0.502, 1.], seed ^ 10);
+            let alpha = range_sample(graph.and_then(|p| p.alpha), [0.502, 1.], seed ^ 0x0A);
             let mut particle = ActiveParticle {
-                pos: hit.victim_pos_world + radial * hash01(seed ^ 11),
+                pos: hit.victim_pos_world + radial * hash01(seed ^ 0x0B),
                 vel,
                 gravity: profile_gravity_y(graph, if trailing { 700. } else { 300. }),
                 drag,
@@ -112,7 +112,7 @@ pub(super) fn sample(
                 velocity_streak: range_sample(
                     graph.and_then(|p| p.trail_time),
                     [0.1; 2],
-                    seed ^ 12,
+                    seed ^ 0x0C,
                 ),
                 ..Default::default()
             };

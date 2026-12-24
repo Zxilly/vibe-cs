@@ -328,7 +328,7 @@ impl Fixture {
         self.i16(3);
         self.i16(4);
         self.u8(2);
-        for (item, entity, end) in [(4, 6635896, 126), (31, 4899169, 0)] {
+        for (item, entity, end) in [(4, 6_635_896, 126), (31, 4_899_169, 0)] {
             self.u16(item);
             self.u32(entity);
             self.u32(end);

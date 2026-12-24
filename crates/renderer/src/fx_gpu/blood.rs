@@ -196,12 +196,13 @@ impl CombatFxSystem {
                 let [start, end, bias] = p.growth.unwrap_or([1., 1., 0.5]);
                 let size = biased_range(radius, p.radius_bias, seed ^ 0x12)
                     * (start + (end - start) * particle_bias(t, bias));
-                let [x, y, z]: [f32; 3] = std::array::from_fn(|j| {
+                let local_velocity = std::array::from_fn(|j| {
                     range_sample(None, [lo[j], hi[j]], seed ^ (0x20 + j as u32))
                 });
                 let basis = glam::Mat3::from_cols(dir, side, up);
                 let axis = basis * sphere_axis(seed);
-                let mut vel = basis * Vec3::new(x, y, z) + axis * sphere_speed(p, seed);
+                let mut vel =
+                    basis * Vec3::from_array(local_velocity) + axis * sphere_speed(p, seed);
                 let seq_seed = match id {
                     "bloodTrailLow" => 1 + seed % 3,
                     "bloodTrailMed" => seed % 4,

@@ -92,7 +92,9 @@ fn smoke_projects_interpolated_depth_then_clears_after_the_last_cloud() {
     let mut render = |sys: &mut VolumetricSmokeSystem, inputs: &[SmokeCloudInput]| {
         sys.update_clouds(&gpu.queue, inputs);
         shadows.prepare_frame(&gpu.queue, &frame);
-        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        let mut enc = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         shadows.render_sun_cascades(&mut enc, &[], &[], &[], None, None, Some(sys));
         gpu.queue.submit(Some(enc.finish()));
         readback_depth_slice(

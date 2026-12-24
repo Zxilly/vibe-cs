@@ -47,7 +47,7 @@ pub(super) fn particle_bias(x: f32, bias: f32) -> f32 {
 pub(super) fn biased_range([lo, hi]: [f32; 2], bias: Option<ParticleBias>, seed: u32) -> f32 {
     let t = hash01(seed);
     let fraction = match bias {
-        Some(ParticleBias::Standard(p)) => particle_bias(t, (p + 1.) * 0.5),
+        Some(ParticleBias::Standard(p)) => particle_bias(t, f32::midpoint(p, 1.)),
         Some(ParticleBias::Exponential(p)) => {
             // Negative parameters cover exponents 1..20, positive ones 1..0.
             let exponent = 1. - p * if p < 0. { 19. } else { 1. };

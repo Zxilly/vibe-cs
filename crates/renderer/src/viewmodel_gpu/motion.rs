@@ -107,11 +107,14 @@ impl ViewmodelMotionState {
         }
         // hudmodel.cpp 0x10cb722-0x10cb8d0 filters the pawn's last
         // measured rate once per presentation, including repeated packets.
-        let turn = packet_turn.map(Vec2::from).unwrap_or_else(|| {
-            let (t0, a) = self.angles[0];
-            let (t1, b) = self.angles[1];
-            angles - a.lerp(b, ((at - t0) / (t1 - t0)).max(0.) as f32)
-        });
+        let turn = packet_turn.map_or_else(
+            || {
+                let (t0, a) = self.angles[0];
+                let (t1, b) = self.angles[1];
+                angles - a.lerp(b, ((at - t0) / (t1 - t0)).max(0.) as f32)
+            },
+            Vec2::from,
+        );
         let rate = turn / window;
         self.angular_velocity = self.angular_velocity.lerp(rate, (dt * 15.).min(1.));
     }

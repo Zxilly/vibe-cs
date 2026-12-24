@@ -264,7 +264,7 @@ impl CombatFxSystem {
         let yaw = range_sample(
             profile.and_then(|p| p.casing_yaw_degrees),
             [0., 360.],
-            ev.seed ^ 12,
+            ev.seed ^ 0x0C,
         );
         let rot = Quat::from_rotation_arc(Vec3::Y, -forward);
         // The VMDL is already in world units. The viewmodel only supplies the

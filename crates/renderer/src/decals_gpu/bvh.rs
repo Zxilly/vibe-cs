@@ -551,9 +551,9 @@ fn ray_aabb_hit(
     exit >= enter
 }
 
-fn intersect_triangle(origin: Vec3, dir: Vec3, [a, b, c]: [Vec3; 3], max_t: f32) -> Option<f32> {
-    let e1 = b - a;
-    let e2 = c - a;
+fn intersect_triangle(origin: Vec3, dir: Vec3, [v0, v1, v2]: [Vec3; 3], max_t: f32) -> Option<f32> {
+    let e1 = v1 - v0;
+    let e2 = v2 - v0;
     let pvec = dir.cross(e2);
     let det = e1.dot(pvec);
     if det.abs() < 1e-6 {
@@ -561,7 +561,7 @@ fn intersect_triangle(origin: Vec3, dir: Vec3, [a, b, c]: [Vec3; 3], max_t: f32)
     }
 
     let inv_det = 1.0 / det;
-    let tvec = origin - a;
+    let tvec = origin - v0;
     let u = tvec.dot(pvec) * inv_det;
     if !(0.0..=1.0).contains(&u) {
         return None;
@@ -600,35 +600,35 @@ mod tests {
         for (origin, yaw, pitch, distance, sky) in [
             (
                 [-2231.3516, 791.85724, -64.95759],
-                -44.802418,
-                -23.902845,
+                -44.802_418,
+                -23.902_845,
                 1897.78,
                 true,
             ),
             (
-                [-2234.786, 791.459, -71.959175],
+                [-2234.786, 791.459, -71.959_175],
                 -49.38737,
-                -17.010319,
+                -17.010_319,
                 2652.45,
                 true,
             ),
             (
                 [-2237.525, 791.34106, -79.05728],
                 -50.72178,
-                -13.289862,
+                -13.289_862,
                 1267.9564,
                 false,
             ),
             (
                 [-2239.48, 791.3839, -81.05952],
                 -53.0318,
-                -2.8951077,
+                -2.895_107_7,
                 1178.3356,
                 false,
             ),
             (
                 [-2251.2136, 795.10333, -62.25803],
-                -1.8735621,
+                -1.873_562_1,
                 -17.09054,
                 592.9513,
                 false,

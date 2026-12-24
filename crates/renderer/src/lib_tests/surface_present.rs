@@ -80,7 +80,7 @@ impl Drop for TestChildHwnd {
 }
 
 /// Exercise the desktop swapchain with the same camera samples as the PNG comparison.
-/// One traversal primes cosmetics and pipelines. Report the seek separately from
+/// Allow several traversals for startup work to settle. Report the seek separately from
 /// continuous playback, with no readback, image encoding or per-frame I/O.
 #[test]
 #[ignore = "requires Mirage alignment replay, camera samples, VPKs and a Vulkan surface"]
@@ -93,10 +93,13 @@ fn profile_mirage_native_present() {
         replay_store::{ReplayPlaybackControl, ReplayShot, ReplayViewControl},
     };
 
+    const WARMUP: usize = 5;
+    const ROUNDS: usize = 8;
     let env = |name| std::env::var(name).expect(name);
     let track: Vec<crate::scene::ReplayCameraPose> =
         serde_json::from_slice(&std::fs::read(env("VIBE_ALIGNMENT_TIMES")).unwrap()).unwrap();
     let fps = env("VIBE_ALIGNMENT_FPS").parse::<u32>().unwrap();
+    assert!(track.len() > 1 && fps > 0);
     let view = ReplayViewControl {
         mode: Some(CameraMode::Pov),
         selected_player_id: Some(env("VIBE_ALIGNMENT_PLAYER_ID")),
@@ -119,8 +122,10 @@ fn profile_mirage_native_present() {
         .attach_surface_for(id, hwnd.child, width, height)
         .unwrap();
     let dt = 1.0 / fps as f32;
-    for round in 0..=3 {
+    let mut continuous = Vec::with_capacity(ROUNDS * (track.len() - 1));
+    for traversal in 0..WARMUP + ROUNDS {
         let mut samples = Vec::with_capacity(track.len());
+        let mut peak = (0.0, 0.0, [0.0; 7]);
         let started = Instant::now();
         for &pose in &track {
             let frame = Instant::now();
@@ -130,7 +135,7 @@ fn profile_mirage_native_present() {
                     tick: pose.tick,
                     playing: false,
                     rate: 1.0,
-                    seek_revision: round + 1,
+                    seek_revision: traversal as u64 + 1,
                     view: ReplayViewControl {
                         live_pose: Some(pose),
                         ..view.clone()
@@ -141,6 +146,9 @@ fn profile_mirage_native_present() {
                 .render_frame_to_surface_for(id, width, height, dt)
                 .unwrap();
             let t = engine.last_frame_timing;
+            if !samples.is_empty() && t.cpu_prep_ms > peak.0 {
+                peak = (t.cpu_prep_ms, pose.tick, t.prep_stage_ms);
+            }
             let stages = t.surface_stage_ms.expect("swapchain skipped presentation");
             samples.push([
                 frame.elapsed().as_secs_f64() * 1000.0,
@@ -153,12 +161,17 @@ fn profile_mirage_native_present() {
             ]);
         }
         let elapsed = started.elapsed().as_secs_f64();
-        if round == 0 {
+        if traversal < WARMUP {
             continue;
         }
+        let round = traversal - WARMUP + 1;
         let seek = samples.remove(0)[0];
         let n = samples.len();
-        assert!(n > 0);
+        continuous.extend(samples.iter().map(|row| row[0]));
+        eprintln!(
+            "[PREP] peak_ms={:.3} tick={:.3} stages={:?}",
+            peak.0, peak.1, peak.2
+        );
         samples.sort_unstable_by(|a, b| a[0].total_cmp(&b[0]));
         let mean = |i: usize| samples.iter().map(|row| row[i]).sum::<f64>() / n as f64;
         eprintln!(
@@ -175,6 +188,15 @@ fn profile_mirage_native_present() {
             track.len() as f64 / elapsed,
         );
     }
+    continuous.sort_unstable_by(f64::total_cmp);
+    let n = continuous.len();
+    eprintln!(
+        "[CONTINUOUS] n={n} fps={:.3} p50={:.3} p95={:.3} max={:.3}",
+        1000.0 * n as f64 / continuous.iter().sum::<f64>(),
+        continuous[n / 2],
+        continuous[(n * 95).div_ceil(100) - 1],
+        continuous[n - 1],
+    );
 }
 
 #[test]

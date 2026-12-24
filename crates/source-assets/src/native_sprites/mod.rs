@@ -132,9 +132,9 @@ const BLOOD_TRAIL_HIGH_MOTION: &str = "materials/particle/fluids/blood/blood_spr
 const BLOOD_TOP: &str = "materials/particle/fluids/blood/blood_spray_top.vtex_c";
 const BLOOD_TOP_MOTION: &str = "materials/particle/fluids/blood/blood_spray_top_mv.vtex_c";
 const BLOOD_CORE: &str = "materials/particle/smoke/static/static_smoke.vtex_c";
-const BLOOD_GAUSSIAN: &str = "materials/particle/tile/tile_noise_gaussian.vtex";
+const BLOOD_GAUSSIAN: &str = "materials/particle/tile/tile_noise_gaussian.vtex_c";
 const BLOOD_BREAKUP_TILE: &str =
-    "materials/particle/smoke_wisp_breakup_01/smoke_wisp_breakup_01_tile.vtex";
+    "materials/particle/smoke_wisp_breakup_01/smoke_wisp_breakup_01_tile.vtex_c";
 
 const FIRE_EDGE_SNAP: &str = "particles/inferno_fx/fire_edge.vsnap_c";
 const FIRE_FILLER_SNAP: &str = "particles/inferno_fx/fire_filler.vsnap_c";
@@ -443,16 +443,9 @@ impl Cs2AssetStore {
         let smoke_noise_3d = read_smoke_noise(&package.read(SMOKE_NOISE)?)?;
         // Spritecard samples these BC1 layers through an sRGB view, then
         // converts the filtered value back to sRGB for the signed RG offset.
-        let distortion = |path: &str| -> Result<NativeTexture> {
-            let noise = decode_vtex_mip_chain(&package.read(path)?, u32::MAX)?;
-            Ok(texture_from_vtex_mips(
-                Encoding::of_vtex(noise.encoding),
-                noise.mips,
-            ))
-        };
-        let tracer_noise = distortion(TRACER_NOISE)?;
-        let tracer_simplex = distortion(TRACER_SIMPLEX)?;
-        let tracer_worley = distortion(TRACER_WORLEY)?;
+        let tracer_noise = distortion_texture(&package, TRACER_NOISE)?;
+        let tracer_simplex = distortion_texture(&package, TRACER_SIMPLEX)?;
+        let tracer_worley = distortion_texture(&package, TRACER_WORLEY)?;
         let noise = decode_vtex_linear_chain(&package.read(FIRE_NOISE)?, u32::MAX)?;
         let mut fire_noise = texture_from_vtex_mips(Encoding::of_vtex(noise.encoding), noise.mips);
         fire_noise.linear = true;

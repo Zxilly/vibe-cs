@@ -383,6 +383,17 @@ fn loads_installed_native_utility_sprites() {
     assert!(graph.get("m_nInitialParticles").is_none());
 
     assert_eq!(sprites.screen_blood.sequences.len(), 16);
+    for (texture, encoding, edge, levels) in [
+        (&sprites.blood_gaussian, Encoding::Bc1, 512, 1),
+        (&sprites.blood_breakup_tile, Encoding::Bc3, 1024, 9),
+    ] {
+        assert_eq!(texture.encoding, encoding);
+        assert_eq!(texture.mips.len(), levels);
+        assert_eq!(
+            (texture.mips[0].width, texture.mips[0].height),
+            (edge, edge)
+        );
+    }
     assert_eq!(sprites.blood_trail_low.sequences.len(), 4);
     assert_eq!(sprites.blood_trail_med.sequences.len(), 4);
     assert_eq!(sprites.blood_trail_high.sequences.len(), 3);

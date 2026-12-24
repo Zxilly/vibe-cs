@@ -12,6 +12,7 @@ mod cosmetics;
 mod decals_stage;
 mod depth_prepass;
 mod depth_pyramid;
+mod headless;
 pub(crate) mod jitter;
 mod karis_resolve;
 mod lifecycle;

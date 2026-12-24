@@ -207,29 +207,34 @@ fn render_real_mirage_alignment_video() {
         ..ReplayViewControl::default()
     };
     let (mut engine, rate) = mirage_replay();
-    for index in 0..frames {
-        let mut view = view.clone();
-        let mut tick = start_tick as f64 + f64::from(index) * rate / f64::from(fps);
-        if let Some(track) = &samples {
-            let pose = track[index as usize];
-            tick = pose.tick;
-            if std::env::var_os("VIBE_ALIGNMENT_CAM").is_some() {
-                view.live_pose = Some(pose);
+    let use_reference_camera = std::env::var_os("VIBE_ALIGNMENT_CAM").is_some();
+    let started = std::time::Instant::now();
+    engine
+        .render_headless_png_sequence(1280, 720, &output, frames, |engine, index| {
+            let mut view = view.clone();
+            let mut tick = start_tick as f64 + f64::from(index) * rate / f64::from(fps);
+            if let Some(track) = &samples {
+                let pose = track[index as usize];
+                tick = pose.tick;
+                if use_reference_camera {
+                    view.live_pose = Some(pose);
+                }
             }
-        }
-        engine.set_replay_control_for(
-            DEFAULT_VIEWPORT_ID,
-            ReplayPlaybackControl {
-                tick,
-                playing: false,
-                rate: 1.0,
-                // Forward stepping is one continuous take. Seeking every frame resets VFX history.
-                seek_revision: 1,
-                view,
-            },
-        );
-        engine
-            .render_headless_png(1280, 720, &output.join(format!("{index:05}.png")))
-            .expect("render video frame");
-    }
+            engine.set_replay_control_for(
+                DEFAULT_VIEWPORT_ID,
+                ReplayPlaybackControl {
+                    tick,
+                    playing: false,
+                    rate: 1.0,
+                    // Forward stepping is one continuous take. Seeking every frame resets VFX history.
+                    seek_revision: 1,
+                    view,
+                },
+            );
+        })
+        .expect("render video frames");
+    eprintln!(
+        "Rendered {frames} frames in {:.3}s",
+        started.elapsed().as_secs_f64()
+    );
 }

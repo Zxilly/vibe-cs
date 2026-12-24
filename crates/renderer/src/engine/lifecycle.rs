@@ -428,32 +428,6 @@ impl NativeSceneEngine {
         self.sessions.len()
     }
 
-    /// Renders a headless frame for the default viewport and writes it to a PNG file on disk.
-    pub fn render_headless_png(
-        &mut self,
-        width: u32,
-        height: u32,
-        path: &Path,
-    ) -> std::io::Result<()> {
-        let prev_sync = self.sync_cosmetic_loads;
-        self.sync_cosmetic_loads = true;
-        let packet = self.render_frame_packet(width, height, 0.016);
-        self.sync_cosmetic_loads = prev_sync;
-        let actual_w = u32::from_le_bytes([packet[0], packet[1], packet[2], packet[3]]);
-        let actual_h = u32::from_le_bytes([packet[4], packet[5], packet[6], packet[7]]);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let file = std::fs::File::create(path)?;
-        let mut encoder = png::Encoder::new(file, actual_w, actual_h);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        let mut writer = encoder.write_header().map_err(std::io::Error::other)?;
-        writer
-            .write_image_data(&packet[8..])
-            .map_err(std::io::Error::other)
-    }
-
     pub fn set_quality_for(&mut self, viewport_id: &str, quality: RenderQuality) {
         self.prewarm_pipelines(quality);
         self.ensure_viewport(viewport_id).quality = quality;

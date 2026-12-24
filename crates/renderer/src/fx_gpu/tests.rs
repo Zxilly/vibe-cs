@@ -922,6 +922,165 @@ fn fx_particles_apply_map_gradient_fog_and_scene_lighting() {
 }
 
 #[test]
+fn pov_muzzle_bloom_adds_flash_over_lighten_and_keeps_faint_beams() {
+    use crate::gpu::test_textures::{read_texture, texture};
+    use wgpu::{LoadOp, Operations, StoreOp, TextureUsages as Usage};
+
+    let gpu = GpuContext::new(None).unwrap();
+    let mut fx = CombatFxSystem::new_procedural(&gpu, 1);
+    for (id, alpha) in [(SheetId::MuzzleFire, 255), (SheetId::MuzzleBeam, 51)] {
+        let view = sprite_sheet::make_soft_radial_texture(&gpu.device, &gpu.queue, 1);
+        gpu.queue.write_texture(
+            view.texture().as_image_copy(),
+            &[255, 255, 255, alpha],
+            wgpu::TexelCopyBufferLayout::default(),
+            view.texture().size(),
+        );
+        fx.sheets[id as usize] = GpuSpriteSheet::single_frame(
+            &gpu,
+            &fx.pipelines.sheet_bgl,
+            Some(view),
+            None,
+            "muzzle sample",
+        );
+    }
+
+    // Independent additive fire card, shared by both test channels.
+    fx.muzzle_flashes.push(ActiveParticle {
+        pos: Vec3::Z * 0.5,
+        color: [0.75, 0., 0.75, 1.],
+        sheet: SheetId::MuzzleFire,
+        additive: true,
+        pov_overlay: true,
+        bloom_ratio: 1.,
+        ..Default::default()
+    });
+    // A late Glock beam has vertex alpha 2/255. At texture alpha 51/255
+    // its opacity falls below 0.002 but it still contributes to bloom.
+    let trail = ActiveParticle {
+        pos: Vec3::new(1., 0., 0.5),
+        vel: Vec3::X * 20.,
+        color: [0., 1., 0., 2. / 255.],
+        sheet: SheetId::MuzzleBeam,
+        additive: true,
+        pov_overlay: true,
+        velocity_streak: 0.1,
+        bloom_ratio: 4.,
+        muzzle_trail: Some(types::MuzzleTrail {
+            bloom_layers: None,
+            tail_color: [0., 1., 0.],
+            radius_taper: 0.5,
+            time: types::TrailTime::Ramp(0.),
+            time_limits: [0., 1.],
+            length_fade_in: 0.,
+            max_size: None,
+        }),
+        ..Default::default()
+    };
+    // Red is one mixed trail. Blue is an independent MAX trail whose
+    // contribution must not be added to the brighter fire card.
+    let layer = |tint, lighten, overbright| vibe_cs_source_assets::TrailBloomLayer {
+        flame: false,
+        head_color: [255.; 3],
+        tail_color: [255.; 3],
+        tint,
+        overbright,
+        radius_scale: 1.,
+        taper: 1.,
+        lighten,
+    };
+    let red = [255., 0., 0.];
+    for layers in [
+        vec![layer([0., 0., 255.], true, 2.5)],
+        vec![
+            layer(red, true, 1.25),
+            layer(red, true, 2.5),
+            layer(red, false, 1.25),
+        ],
+    ] {
+        let mut beam = trail.clone();
+        beam.color[3] = 1.;
+        beam.bloom_ratio = 0.;
+        beam.muzzle_trail.as_mut().unwrap().bloom_layers = Some(layers.into());
+        fx.muzzle_flashes.push(beam);
+    }
+    fx.muzzle_flashes.push(trail);
+
+    let color = texture(
+        &gpu,
+        "muzzle bloom",
+        [32, 32],
+        1,
+        HDR_FORMAT,
+        Usage::RENDER_ATTACHMENT | Usage::COPY_SRC,
+    )
+    .create_view(&wgpu::TextureViewDescriptor::default());
+    let depth = texture(
+        &gpu,
+        "muzzle depth",
+        [128, 128],
+        1,
+        DEPTH_FORMAT,
+        Usage::RENDER_ATTACHMENT | Usage::TEXTURE_BINDING,
+    )
+    .create_view(&wgpu::TextureViewDescriptor::default());
+    let params = FxRenderParams {
+        view_proj: glam::Mat4::IDENTITY,
+        eye_pos: Vec3::ZERO,
+        camera_right: Vec3::X,
+        camera_up: Vec3::Y,
+        sun_dir: Vec3::Y,
+        sun_color: Vec3::ONE,
+        sky_color: Vec3::ONE,
+        ground_color: Vec3::ZERO,
+        clip_plane: [0., -1., 0., 1e9],
+        z_near: 2.,
+        z_far: 2000.,
+        viewport_width: 128,
+        viewport_height: 128,
+        time_sec: 0.,
+        soft_depth_enabled: true,
+    };
+    fx.prepare(&gpu.device, &gpu.queue, &params, Some(&depth));
+    let mut enc = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: &depth,
+            depth_ops: Some(Operations {
+                load: LoadOp::Clear(1.),
+                store: StoreOp::Store,
+            }),
+            stencil_ops: None,
+        }),
+        ..Default::default()
+    });
+    {
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &color,
+                resolve_target: None,
+                depth_slice: None,
+                ops: Operations {
+                    load: LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        fx.render_muzzle_bloom(&gpu.device, &mut pass, Some(&depth));
+    }
+    gpu.queue.submit(Some(enc.finish()));
+    let [r, g, b, _] = read_texture::<[u16; 4]>(&gpu, color.texture())[16 * 32 + 16];
+    // Binary16: max(0.25, 0.5) + 0.25 + 0.75, 4 * 2/255 * 51/255, max(0.75, 0.5).
+    assert!(
+        r.abs_diff(0x3e00) <= 1 && g.abs_diff(0x1e6d) <= 1 && b == 0x3a00,
+        "muzzle bloom RGB = [{r:04x}, {g:04x}, {b:04x}]"
+    );
+}
+
+#[test]
 fn opaque_meshes_validate_with_shared_prop_lighting() {
     use wgpu::naga;
     let source = super::pipeline::mesh_shader_source();

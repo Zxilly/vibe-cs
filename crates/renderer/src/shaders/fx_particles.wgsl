@@ -410,7 +410,10 @@ fn shade_sprite(in: SpriteOut, pixel: vec2<f32>) -> vec4<f32> {
     let final_rgb = tex_rgba.rgb * in.color.rgb * shade;
     let final_a = tex_rgba.a * in.color.a * depth_fade;
     // BLEND_ADD emits RGB even when the tracer barely attenuates the background.
-    if (mode != 5u && final_a <= 0.002) {
+    // POV muzzle trails can still light the HDR target at 2/255 vertex
+    // alpha, even where texture coverage puts final_a below the cutoff.
+    let pov_trail = mode == 10u && in.params.x < 0.;
+    if (mode != 5u && !pov_trail && final_a <= 0.002) {
         discard;
     }
     // Alpha-blended lit media receive full map fog in-scatter; additive/emissive sprites are only

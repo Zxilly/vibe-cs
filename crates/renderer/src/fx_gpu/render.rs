@@ -481,6 +481,7 @@ impl CombatFxSystem {
             muzzle_bloom::append_beams(
                 &mut self.muzzle_bloom[camera],
                 &beams,
+                pov_overlay,
                 &self.sheets[SheetId::MuzzleFlame as usize],
                 params.eye_pos,
                 &mut self.cpu_sprite_verts,
@@ -761,17 +762,19 @@ impl CombatFxSystem {
         let frames = std::iter::once(frame_bg).chain(pov).enumerate();
         pass.set_vertex_buffer(0, self.sprite_vb.slice(..));
         pass.set_index_buffer(self.sprite_ib.slice(..), wgpu::IndexFormat::Uint32);
-        for (lighten, pipeline) in [
-            (false, &self.pipelines.sprite_world_bloom),
-            (true, &self.pipelines.sprite_lighten_bloom),
-        ] {
-            pass.set_pipeline(pipeline);
-            for (camera, bg) in frames.clone() {
-                pass.set_bind_group(0, bg, &[]);
-                for batch in self.muzzle_bloom[camera]
-                    .iter()
-                    .filter(|b| b.lighten == lighten)
-                {
+        for (camera, bg) in frames {
+            let batches = &self.muzzle_bloom[camera];
+            if batches.is_empty() {
+                continue;
+            }
+            pass.set_bind_group(0, bg, &[]);
+            for group in batches.chunk_by(|a, b| a.lighten == b.lighten) {
+                pass.set_pipeline(if group[0].lighten {
+                    &self.pipelines.sprite_lighten_bloom
+                } else {
+                    &self.pipelines.sprite_world_bloom
+                });
+                for batch in group {
                     pass.set_bind_group(1, &self.sheets[batch.sheet as usize].bind_group, &[]);
                     pass.draw_indexed(batch.indices.clone(), 0, 0..1);
                 }

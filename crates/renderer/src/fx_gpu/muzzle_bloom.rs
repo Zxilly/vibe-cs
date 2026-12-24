@@ -65,57 +65,75 @@ pub(super) fn record(batches: &mut Vec<Batch>, sheet: SheetId, indices: Range<u3
 }
 
 /// Keep the extra geometry out of both the world and POV colour batches.
-/// LIGHTEN uses a maximum blend after all additive draws have accumulated.
+/// Preserve the authored order of mixed POV trails before the independent cards.
 pub(super) fn append_beams(
     batches: &mut Vec<Batch>,
     beams: &[Beam],
+    pov_overlay: bool,
     flame: &GpuSpriteSheet,
     eye: Vec3,
     verts: &mut Vec<FxSpriteVertex>,
     indices: &mut Vec<u32>,
 ) {
-    for lighten in [false, true] {
-        for beam in beams {
-            for layer in beam.layers.iter().filter(|l| l.lighten == lighten) {
-                if !sprite_quad_budget_left(indices.len()) {
-                    break;
-                }
-                let flame_card;
-                let (sheet, card) = if layer.flame {
-                    flame_card = flame.sample_card(beam.seq_seed, beam.frame, true);
-                    (SheetId::MuzzleFlame, &flame_card)
-                } else {
-                    (SheetId::MuzzleBeam, &beam.card)
-                };
-                let [u0, v0, u1, v1] = card.frame.cropped;
-                if u0 >= u1 {
-                    continue;
-                }
-                let start = indices.len() as u32;
-                let tint = Vec3::from_array(layer.tint) / 255.;
-                let color = |rgb| {
-                    let rgb = sprite_color((Vec3::from_array(rgb) * tint).round());
-                    rgb.extend(beam.alpha).to_array()
-                };
-                let first = verts.len();
-                append_tapered_ribbon_quad(
-                    verts,
-                    indices,
-                    beam.tail,
-                    beam.head,
-                    eye,
-                    beam.width * layer.radius_scale,
-                    layer.taper,
-                    [u0, v1, u1, v0],
-                    [color(layer.tail_color), color(layer.head_color)],
-                    [beam.soft_depth, 0., 0., layer.overbright],
-                );
-                if let Some(quad) = verts[first..].first_chunk_mut() {
-                    fit_sprite_quad(quad, card, Some(layer.taper));
-                }
-                record(batches, sheet, start..indices.len() as u32, lighten);
+    // The narrow beam and flame in a mixed trail must be combined with
+    // MAX before the wide additive beam. Independent MAX draws still go
+    // after additive sprites, even when they share a camera with that trail.
+    let mut ordered = Vec::new();
+    for beam in beams {
+        let target = if pov_overlay
+            && beam
+                .layers
+                .windows(2)
+                .any(|w| w[0].lighten && !w[1].lighten)
+        {
+            &mut ordered
+        } else {
+            &mut *batches
+        };
+        for layer in &*beam.layers {
+            if !sprite_quad_budget_left(indices.len()) {
+                break;
             }
+            let flame_card;
+            let (sheet, card) = if layer.flame {
+                flame_card = flame.sample_card(beam.seq_seed, beam.frame, true);
+                (SheetId::MuzzleFlame, &flame_card)
+            } else {
+                (SheetId::MuzzleBeam, &beam.card)
+            };
+            let [u0, v0, u1, v1] = card.frame.cropped;
+            if u0 >= u1 {
+                continue;
+            }
+            let start = indices.len() as u32;
+            let tint = Vec3::from_array(layer.tint) / 255.;
+            let color = |rgb| {
+                let rgb = sprite_color((Vec3::from_array(rgb) * tint).round());
+                rgb.extend(beam.alpha).to_array()
+            };
+            let first = verts.len();
+            append_tapered_ribbon_quad(
+                verts,
+                indices,
+                beam.tail,
+                beam.head,
+                eye,
+                beam.width * layer.radius_scale,
+                layer.taper,
+                [u0, v1, u1, v0],
+                [color(layer.tail_color), color(layer.head_color)],
+                [beam.soft_depth, 0., 0., layer.overbright],
+            );
+            if let Some(quad) = verts[first..].first_chunk_mut() {
+                fit_sprite_quad(quad, card, Some(layer.taper));
+            }
+            record(target, sheet, start..indices.len() as u32, layer.lighten);
         }
+    }
+    batches.sort_by_key(|b| b.lighten);
+    if !ordered.is_empty() {
+        ordered.append(batches);
+        *batches = ordered;
     }
 }
 

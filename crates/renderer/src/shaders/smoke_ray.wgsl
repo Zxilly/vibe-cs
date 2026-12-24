@@ -149,7 +149,7 @@ fn smoke_height(coord: vec3<f32>) -> f32 {
     return dot(rg, vec2<f32>(1.0, 0.95)) * (1.05 * 4.6);
 }
 
-fn smoke_shape(uvw: vec3<f32>, camera: mat3x3<f32>, gradient: vec3<f32>, clock: f32, distance_weight: f32) -> SmokeShape {
+fn smoke_shape(uvw: vec3<f32>, camera: mat3x3<f32>, gradient: vec3<f32>, clock: f32, distance_weight: f32, radial: vec3<f32>) -> SmokeShape {
     let p = uvw - vec3<f32>(0.5);
     let q = p * 7.0;
     let t = clock * 1.5;
@@ -174,7 +174,6 @@ fn smoke_shape(uvw: vec3<f32>, camera: mat3x3<f32>, gradient: vec3<f32>, clock: 
     let height = mix(0.95, saturate(low), 0.5) + mix(0.95, saturate(high), weight) - 0.95;
     let slope = (lo_slope.xy * 0.5 + hi_slope * weight)
         * (1.0 + saturate(1.0 - length(p) * 3.2)) * 0.5;
-    let radial = p / max(length(p), 1e-6);
     let n = 0.5 * (radial + camera * gradient) + camera * vec3<f32>(slope, 0.0);
     return SmokeShape(height, n, high);
 }
@@ -218,12 +217,20 @@ fn eval_bullets(pos: vec3<f32>, state_in: BulletState) -> BulletState {
 struct HeState {
     pos: vec3<f32>,
     keep: f32,
-    time: f32,
+    surface: f32,
 };
 
+// sm02a2.vfx:870,1440. The residual smoke next to the receiver loses
+// its outward normal and darkens independently of the density carve.
+fn he_surface_lighting(p: vec3<f32>, residual: f32) -> vec4<f32> {
+    let radial = (p / max(length(p), 1e-6)) * (1.0 - saturate(residual));
+    let gain = mix(1.0, 0.85, saturate(residual * 20.0));
+    return vec4<f32>(radial, gain);
+}
+
 // vfx:594-692: official HE carve (m12 = detonation pos.xyz/time.w; params.y = time - m12.w).
-fn eval_he(pos: vec3<f32>, smoke_age: f32, ao_dist: f32, time: f32) -> HeState {
-    var st = HeState(pos, 1.0, time); // vfx:599-601
+fn eval_he(pos: vec3<f32>, smoke_age: f32, ao_dist: f32) -> HeState {
+    var st = HeState(pos, 1.0, 0.0);
     let n = min(frame.counts.y, MAX_BLAST_HOLES);
     for (var b: u32 = 0u; b < n; b = b + 1u) {
         let blast = scene.blasts[b];
@@ -237,7 +244,7 @@ fn eval_he(pos: vec3<f32>, smoke_age: f32, ao_dist: f32, time: f32) -> HeState {
                 let pull = ((1.0 - smoothstep(100.0, 250.0, d)) * step(dt * 1250.0, d)) * (1.0 - flash);
                 let next_pos = mix(st.pos, blast.pos_radius.xyz, vec3<f32>(pull)); // vfx:646
                 st.keep = min(st.keep, max(smoothstep(200.0, 240.0, d + (flash * 250.0)) + pow(smoothstep(0.5, 5.0, dt), 1.8), near_end)); // vfx:647
-                st.time = min(st.time, time - (dt * (1.0 - smoothstep(0.0, 5.0, dt)))); // vfx:648
+                st.surface = near_end;
                 st.pos = next_pos;
             }
         }
@@ -476,7 +483,6 @@ fn fs_main(in: VsOut) -> RayOut {
     var t = t_start;
     var segment_length = SMOKE_STEP;
 
-    let time = frame.eye_pos.w; // SmokeConstantBuffer m15
     // PerViewLightingConstantBufferGpu m4 (sun dir in volume axes) / m5 (sun color, unclamped in sm02a2.vfx:1434).
     let src_sun = world_to_source(normalize(frame.sun_dir.xyz));
     let sun_rgb = frame.sun_color.rgb; // sm02a2.vfx:1434/2803 PVL.m5 unclamped (sm0122.vfx:840 clamps)
@@ -525,10 +531,10 @@ fn fs_main(in: VsOut) -> RayOut {
             let opacity = saturate((density - 0.01) * 1.010101) * c.aabb_max.w; // sm02a2.vfx:648
             let near_cam = saturate(opacity + ((1.0 - saturate(distance(ro, sample_pos) * 0.1)) * opacity)); // vfx:588
             let ao_dist = max(0.0, dist_to_end - min(20.0, abs(world_to_source(surface - c.origin_slot.xyz).z) * 2.0));
-            var he = HeState(sample_pos, 1.0, time); // vfx:689-692
+            var he = HeState(sample_pos, 1.0, 0.0);
             var dens = near_cam;
             if (has_blasts) {
-                he = eval_he(sample_pos, c.state.x, ao_dist, time);
+                he = eval_he(sample_pos, c.state.x, ao_dist);
                 dens = mix(near_cam * 0.02, near_cam, he.keep); // vfx:683
             }
             let dissolve = c.light_flags.z;
@@ -541,12 +547,12 @@ fn fs_main(in: VsOut) -> RayOut {
             // High-frequency turbulence builds over the first 200 units.
             // Use the displaced sample position after a bullet or HE carve.
             let fine_weight = along_z * saturate(distance(he.pos, ro) * 0.005);
-            let shape = smoke_shape(uvw, basis, gradient, c.state.w, fine_weight);
+            let response = he_surface_lighting(uvw - vec3<f32>(0.5), he.surface);
+            let radial = response.xyz;
+            let shape = smoke_shape(uvw, basis, gradient, c.state.w, fine_weight, radial);
             let material = mix(d - (1.0 - shape.noise), d + shape.noise, d)
                 * saturate(c.aabb_max.w * dissolve * 8.0);
             if (material < 1e-4) { continue; }
-            let p = uvw - vec3<f32>(0.5);
-            let radial = p / max(length(p), 1e-6);
             let light_uv = clamp(uvw + shape.normal * 0.05 - radial * 0.025, vec3<f32>(0.03), vec3<f32>(0.97));
             let lpv = sample_cloud_light(c, light_uv);
             let ndl = dot(mix(radial, shape.normal, 0.5), src_sun);
@@ -575,7 +581,7 @@ fn fs_main(in: VsOut) -> RayOut {
             let toned = mix(lit, tinted * (dot(lit, LUMA) / dot(tinted + vec3<f32>(0.001), LUMA)), vec3<f32>(0.5 * (1.0 - c.light_flags.w))); // vfx:855
             let he_toned = mix(toned, toned * he.keep, vec3<f32>(0.6)); // vfx:856
             let a = smoothstep(0.0, 0.2 / (0.85 * mix(0.5, 2.0, acc.w)), material);
-            let layer = vec4<f32>(he_toned * (vec3<f32>(1.0) + vec3<f32>(8.0, 4.0, 0.0) * bullet.glow), 1.0) * a;
+            let layer = vec4<f32>(he_toned * (vec3<f32>(1.0) + vec3<f32>(8.0, 4.0, 0.0) * bullet.glow) * response.w, 1.0) * a;
             // Each four units integrate one layer. The last sample lies
             // on the clipped surface and only covers the remaining distance.
             let weight = segment_length * 0.25;

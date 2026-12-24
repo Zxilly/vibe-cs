@@ -453,6 +453,74 @@ fn smoke_gpu_uniform_layouts_and_bullet_radius_contract() {
 }
 
 #[test]
+fn he_residual_at_the_receiver_attenuates_smoke_lighting_on_vulkan() {
+    use crate::gpu::test_textures::{read_texture, texture};
+    let gpu = GpuContext::new(None).unwrap();
+    let device = &gpu.device;
+    let source = include_str!("../shaders/smoke_ray.wgsl");
+    let he = &source[source.find("struct HeState").unwrap()..source.find("// vfx:31447").unwrap()];
+    // Sample one blast at its centre with a receiver 0..60 units away.
+    let probe = r"
+        const MAX_BLAST_HOLES = 1u;
+        struct Blast { pos_radius: vec4f, params: vec4f }
+        struct Scene { blasts: array<Blast, 1> }
+        struct Frame { counts: vec4u }
+        const frame = Frame(vec4u(0u, 1u, 0u, 0u));
+        const scene = Scene(array<Blast,1>(Blast(vec4f(0.), vec4f(0., 3.5, 0., 0.))));
+        @group(0) @binding(0) var dst: texture_storage_2d<rgba32float, write>;
+        @compute @workgroup_size(16)
+        fn probe(@builtin(global_invocation_id) id: vec3u) {
+            let he = eval_he(vec3f(0.), 6., f32(id.x) * 4.);
+            textureStore(dst, id.xy, he_surface_lighting(vec3f(3., 4., 0.), he.surface));
+        }
+    ";
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("HE residual receiver probe"),
+        source: wgpu::ShaderSource::Wgsl(format!("{he}\n{probe}").into()),
+    });
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: None,
+        layout: None,
+        module: &module,
+        entry_point: Some("probe"),
+        compilation_options: wgpu::PipelineCompilationOptions::default(),
+        cache: None,
+    });
+    let out = texture(
+        &gpu,
+        "HE receiver",
+        [16, 1],
+        1,
+        wgpu::TextureFormat::Rgba32Float,
+        wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::STORAGE_BINDING,
+    );
+    let view = out.create_view(&wgpu::TextureViewDescriptor::default());
+    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::TextureView(&view),
+        }],
+    });
+    let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    {
+        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &bind, &[]);
+        pass.dispatch_workgroups(1, 1, 1);
+    }
+    gpu.queue.submit([enc.finish()]);
+    let samples = read_texture::<[f32; 4]>(&gpu, &out);
+    for (i, [x, y, z, gain]) in samples.into_iter().enumerate() {
+        // 3.5s is halfway through the seven-second surface ramp.
+        let residual = (0.5 - i as f32 / 24.).max(0.);
+        assert!(Vec3::new(x, y, z).abs_diff_eq(Vec3::new(0.6, 0.8, 0.) * (1. - residual), 1e-5));
+        assert!((gain - (1. - 0.15 * (residual * 20.).min(1.))).abs() < 1e-5);
+    }
+}
+
+#[test]
 fn smoke_ray_uses_the_textured_volume_and_recorded_clock() {
     let wgsl = include_str!("../shaders/smoke_ray.wgsl");
     for needle in [

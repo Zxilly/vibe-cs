@@ -125,6 +125,7 @@ fn profile_mirage_native_present() {
     let mut continuous = Vec::with_capacity(ROUNDS * (track.len() - 1));
     for traversal in 0..WARMUP + ROUNDS {
         let mut samples = Vec::with_capacity(track.len());
+        let mut slowest = (0.0, 0.0);
         let mut peak = (0.0, 0.0, [0.0; 7]);
         let started = Instant::now();
         for &pose in &track {
@@ -150,8 +151,12 @@ fn profile_mirage_native_present() {
                 peak = (t.cpu_prep_ms, pose.tick, t.prep_stage_ms);
             }
             let stages = t.surface_stage_ms.expect("swapchain skipped presentation");
+            let duration = frame.elapsed().as_secs_f64() * 1000.0;
+            if !samples.is_empty() && duration > slowest.0 {
+                slowest = (duration, pose.tick);
+            }
             samples.push([
-                frame.elapsed().as_secs_f64() * 1000.0,
+                duration,
                 t.cpu_prep_ms,
                 t.cpu_encode_ms - stages.iter().sum::<f64>(),
                 stages[0],
@@ -161,6 +166,15 @@ fn profile_mirage_native_present() {
             ]);
         }
         let elapsed = started.elapsed().as_secs_f64();
+        let predictions = std::mem::take(
+            &mut engine
+                .sessions
+                .get_mut(id)
+                .unwrap()
+                .camera
+                .ragdoll_manager
+                .predictions_used,
+        );
         if traversal < WARMUP {
             continue;
         }
@@ -171,6 +185,10 @@ fn profile_mirage_native_present() {
         eprintln!(
             "[PREP] peak_ms={:.3} tick={:.3} stages={:?}",
             peak.0, peak.1, peak.2
+        );
+        eprintln!(
+            "[SLOWEST] round={round} ms={:.3} tick={:.3} predicted_deaths={predictions}",
+            slowest.0, slowest.1
         );
         samples.sort_unstable_by(|a, b| a[0].total_cmp(&b[0]));
         let mean = |i: usize| samples.iter().map(|row| row[i]).sum::<f64>() / n as f64;

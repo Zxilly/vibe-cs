@@ -79,6 +79,104 @@ impl Drop for TestChildHwnd {
     }
 }
 
+/// Exercise the desktop swapchain with the same camera samples as the PNG comparison.
+/// One traversal primes cosmetics and pipelines. Report the seek separately from
+/// continuous playback, with no readback, image encoding or per-frame I/O.
+#[test]
+#[ignore = "requires Mirage alignment replay, camera samples, VPKs and a Vulkan surface"]
+fn profile_mirage_native_present() {
+    use std::time::Instant;
+
+    use crate::{
+        DEFAULT_VIEWPORT_ID,
+        camera::CameraMode,
+        replay_store::{ReplayPlaybackControl, ReplayShot, ReplayViewControl},
+    };
+
+    let env = |name| std::env::var(name).expect(name);
+    let track: Vec<crate::scene::ReplayCameraPose> =
+        serde_json::from_slice(&std::fs::read(env("VIBE_ALIGNMENT_TIMES")).unwrap()).unwrap();
+    let fps = env("VIBE_ALIGNMENT_FPS").parse::<u32>().unwrap();
+    let view = ReplayViewControl {
+        mode: Some(CameraMode::Pov),
+        selected_player_id: Some(env("VIBE_ALIGNMENT_PLAYER_ID")),
+        show_players: true,
+        show_utilities: true,
+        show_bomb: true,
+        shot: Some(ReplayShot {
+            start_tick: track[0].tick.floor() as u64,
+            fps,
+            pov: None,
+        }),
+        ..ReplayViewControl::default()
+    };
+    let (width, height) = (1280, 720);
+    let hwnd = TestChildHwnd::new(width, height);
+    let (width, height) = (width as u32, height as u32);
+    let (mut engine, _) = super::mirage_ao::mirage_replay();
+    let id = DEFAULT_VIEWPORT_ID;
+    engine
+        .attach_surface_for(id, hwnd.child, width, height)
+        .unwrap();
+    let dt = 1.0 / fps as f32;
+    for round in 0..=3 {
+        let mut samples = Vec::with_capacity(track.len());
+        let started = Instant::now();
+        for &pose in &track {
+            let frame = Instant::now();
+            engine.set_replay_control_for(
+                id,
+                ReplayPlaybackControl {
+                    tick: pose.tick,
+                    playing: false,
+                    rate: 1.0,
+                    seek_revision: round + 1,
+                    view: ReplayViewControl {
+                        live_pose: Some(pose),
+                        ..view.clone()
+                    },
+                },
+            );
+            engine
+                .render_frame_to_surface_for(id, width, height, dt)
+                .unwrap();
+            let t = engine.last_frame_timing;
+            let stages = t.surface_stage_ms.expect("swapchain skipped presentation");
+            samples.push([
+                frame.elapsed().as_secs_f64() * 1000.0,
+                t.cpu_prep_ms,
+                t.cpu_encode_ms - stages.iter().sum::<f64>(),
+                stages[0],
+                stages[1],
+                stages[2],
+                stages[3],
+            ]);
+        }
+        let elapsed = started.elapsed().as_secs_f64();
+        if round == 0 {
+            continue;
+        }
+        let seek = samples.remove(0)[0];
+        let n = samples.len();
+        assert!(n > 0);
+        samples.sort_unstable_by(|a, b| a[0].total_cmp(&b[0]));
+        let mean = |i: usize| samples.iter().map(|row| row[i]).sum::<f64>() / n as f64;
+        eprintln!(
+            "[NATIVE] round={round} n={n} fps={:.3} p50={:.3} p95={:.3} prep={:.3} record={:.3} acquire={:.3} finish={:.3} submit={:.3} present={:.3} seek={seek:.3} including_seek_fps={:.3}",
+            1000.0 / mean(0),
+            samples[n / 2][0],
+            samples[(n * 95).div_ceil(100) - 1][0],
+            mean(1),
+            mean(2),
+            mean(3),
+            mean(4),
+            mean(5),
+            mean(6),
+            track.len() as f64 / elapsed,
+        );
+    }
+}
+
 #[test]
 fn native_win32_child_hwnd_presents_1x_and_4x_frames_and_resizes_cleanly() {
     let hwnd = TestChildHwnd::new(320, 180);

@@ -86,7 +86,7 @@ fn installed_mirage_agent_capsules_darken_the_floor() {
     assert!(mean(&on) < mean(&off));
 }
 
-fn mirage_replay() -> (NativeSceneEngine, f64) {
+pub(super) fn mirage_replay() -> (NativeSceneEngine, f64) {
     use crate::replay_store::{NativeReplayData, NativeReplayStore};
     use std::sync::Arc;
 

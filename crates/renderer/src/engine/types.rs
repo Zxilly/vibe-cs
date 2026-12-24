@@ -131,13 +131,16 @@ impl Default for RenderQuality {
     }
 }
 
-/// Wall-clock breakdown of one `render_frame_packet_for` call (diagnostics / benchmarks).
+/// Wall-clock breakdown of one rendered frame (diagnostics / benchmarks).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FrameTiming {
     /// CPU scene prep before command encoding (camera, culling, animation, uniform uploads).
     pub cpu_prep_ms: f64,
     /// CPU command encoding of every pass plus `queue.submit`.
     pub cpu_encode_ms: f64,
+    /// Swapchain acquire, encoder finish, queue submit and present within `cpu_encode_ms`.
+    /// Absent on readback or when the swapchain skipped this frame.
+    pub surface_stage_ms: Option<[f64; 4]>,
     /// Blocking wait for the GPU to finish the frame and map the readback buffer.
     pub gpu_wait_ms: f64,
     /// Row-stride copy of the mapped readback buffer into the output packet.

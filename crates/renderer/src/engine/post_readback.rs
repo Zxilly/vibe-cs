@@ -561,6 +561,7 @@ impl NativeSceneEngine {
         self.last_frame_timing = FrameTiming {
             cpu_prep_ms: ms(t_frame_start, t_encode_start),
             cpu_encode_ms: ms(t_encode_start, t_submitted),
+            surface_stage_ms: None,
             gpu_wait_ms: ms(t_submitted, t_gpu_done),
             readback_copy_ms: ms(t_gpu_done, t_end),
             prep_stage_ms: std::array::from_fn(|i| ms(stage_marks[i], stage_marks[i + 1])),

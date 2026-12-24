@@ -6,6 +6,7 @@
 #![allow(unsafe_code)]
 
 use crate::gpu::GpuContext;
+use std::time::Instant;
 
 const SURFACE_BLIT_WGSL: &str = r"
 @group(0) @binding(0) var src_tex: texture_2d<f32>;
@@ -239,7 +240,8 @@ impl NativeViewportSurface {
         output_view: &wgpu::TextureView,
         width: u32,
         height: u32,
-    ) -> Result<(), String> {
+    ) -> Result<Option<[f64; 4]>, String> {
+        let start = Instant::now();
         let w = width.max(2);
         let h = height.max(2);
         if self.needs_reconfigure || self.config.width != w || self.config.height != h {
@@ -271,7 +273,7 @@ impl NativeViewportSurface {
             }
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
                 queue.submit(Some(encoder.finish()));
-                return Ok(());
+                return Ok(None);
             }
             wgpu::CurrentSurfaceTexture::Validation => {
                 queue.submit(Some(encoder.finish()));
@@ -279,6 +281,7 @@ impl NativeViewportSurface {
             }
         };
 
+        let acquired = Instant::now();
         let need_bg = !matches!(&self.cached_blit_bg, Some((v, _)) if v == output_view);
         if need_bg {
             let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -324,9 +327,19 @@ impl NativeViewportSurface {
             pass.draw(0..3, 0..1);
         }
 
-        queue.submit(Some(encoder.finish()));
+        let recorded = Instant::now();
+        let commands = encoder.finish();
+        let finished = Instant::now();
+        queue.submit(Some(commands));
+        let submitted = Instant::now();
         queue.present(frame);
-        Ok(())
+        let presented = Instant::now();
+        Ok(Some([
+            (acquired - start).as_secs_f64() * 1000.0,
+            (finished - recorded).as_secs_f64() * 1000.0,
+            (submitted - finished).as_secs_f64() * 1000.0,
+            (presented - submitted).as_secs_f64() * 1000.0,
+        ]))
     }
 }
 
@@ -411,7 +424,7 @@ impl super::NativeSceneEngine {
             .surface
             .as_mut()
             .ok_or_else(|| format!("viewport '{viewport_id}' has no attached native surface"))?;
-        surface.present_output(
+        let surface_stage_ms = surface.present_output(
             &self.gpu.device,
             &self.gpu.queue,
             encoder,
@@ -426,6 +439,7 @@ impl super::NativeSceneEngine {
         self.last_frame_timing = super::types::FrameTiming {
             cpu_prep_ms: ms(t_frame_start, t_encode_start),
             cpu_encode_ms: ms(t_encode_start, t_presented),
+            surface_stage_ms,
             gpu_wait_ms: 0.0,
             readback_copy_ms: 0.0,
             prep_stage_ms: std::array::from_fn(|i| ms(stage_marks[i], stage_marks[i + 1])),

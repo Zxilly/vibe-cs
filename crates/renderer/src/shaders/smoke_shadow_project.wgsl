@@ -104,6 +104,7 @@ fn fs_sun(ray: ShadowRay) -> @builtin(frag_depth) f32 {
 
     // The new volume advances all three cell faces together, skipping the
     // entry and the first two intersections. The first face tests index 2.
+    var depth = -1.0;
     for (var i = 2; i < 15; i++) {
         let dist = first + stride * f32(i);
         let pos = start + dir * min(dist.x, min(dist.y, dist.z));
@@ -135,7 +136,10 @@ fn fs_sun(ray: ShadowRay) -> @builtin(frag_depth) f32 {
         let jitter = (random - 0.5) * 8.0;
         let world = point + vec3f(jitter.x, jitter.z, -jitter.y);
         let clip = light.light_view_proj * vec4f(world, 1.0);
-        return saturate(clip.z - 0.0004);
+        depth = saturate(clip.z - 0.0004);
+        break;
     }
-    discard;
+    // FXC requires an explicit SV_Depth return even when the miss discards.
+    if (depth < 0.0) { discard; }
+    return depth;
 }

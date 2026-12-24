@@ -95,7 +95,13 @@ impl GpuContext {
             backends,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         };
-        let instance = wgpu::Instance::new(desc);
+        Self::from_instance(wgpu::Instance::new(desc), cache_dir)
+    }
+
+    pub(crate) fn from_instance(
+        instance: wgpu::Instance,
+        cache_dir: Option<&Path>,
+    ) -> Result<Self, GpuError> {
         let adapter = pick_best_adapter(&instance)?;
         let required_features = base_features(&adapter);
         let (device, queue) = pollster_block_on(adapter.request_device(&device_descriptor(

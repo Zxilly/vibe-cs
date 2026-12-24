@@ -22,6 +22,24 @@ pub(super) fn test_shadow_system(gpu: &GpuContext) -> ShadowSystem {
 }
 
 #[test]
+#[cfg(windows)]
+fn smoke_shadow_depth_compiles_with_dx12_fxc() {
+    // Vulkan-first hosts normally never send fs_sun through FXC. It checks
+    // depth returns after a discarded ray differently from Naga's validator.
+    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+    desc.backends = wgpu::Backends::DX12;
+    desc.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::Fxc;
+    let gpu = match GpuContext::from_instance(wgpu::Instance::new(desc), None) {
+        Ok(gpu) => gpu,
+        Err(crate::gpu::GpuError::NoAdapter) => return,
+        Err(error) => panic!("DX12 device creation failed: {error}"),
+    };
+    assert_eq!(gpu.backend, wgpu::Backend::Dx12);
+    eprintln!("DX12 FXC adapter {}", gpu.adapter_name);
+    let _shadows = test_shadow_system(&gpu);
+}
+
+#[test]
 fn smoke_ray_with_shadow_sample_module_validates_with_naga() {
     let src = smoke_ray_wgsl_source();
     let module = wgpu::naga::front::wgsl::parse_str(&src)

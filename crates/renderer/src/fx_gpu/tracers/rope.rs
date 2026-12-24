@@ -299,7 +299,7 @@ fn variable_radius_ropes_share_a_width_at_each_node() {
 }
 
 #[test]
-fn post_smoke_rope_uses_the_read_only_scene_depth() {
+fn tracer_layers_respect_scene_depth_and_blend_add_through_smoke() {
     use crate::{
         fx_gpu::{
             CombatFrameInput, CombatFxSystem, FxRenderParams, GpuSpriteSheet,
@@ -470,5 +470,18 @@ fn post_smoke_rope_uses_the_read_only_scene_depth() {
     // Halving a normal binary16 value decrements the exponent by one.
     let half = peak(&mut fx, 1., Some(0.5), black);
     assert!(half.abs_diff(full - 0x400) <= 1);
+    assert_eq!(peak(&mut fx, 1., Some(1.), black), 0);
+
+    // The overlay squares texture alpha, so (10/255)^2 is below 0.002.
+    // Its RGB must survive on black. The additive layer derives alpha from
+    // RGB, and the gradient reads only RGB, so both remain unchanged.
+    gpu.queue.write_texture(
+        white.texture().as_image_copy(),
+        &[255, 255, 255, 10],
+        wgpu::TexelCopyBufferLayout::default(),
+        white.texture().size(),
+    );
+    assert_eq!(peak(&mut fx, 1., None, black), full);
+    assert_eq!(peak(&mut fx, 1., Some(0.5), black), half);
     assert_eq!(peak(&mut fx, 1., Some(1.), black), 0);
 }

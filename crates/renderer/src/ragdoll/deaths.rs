@@ -173,6 +173,67 @@ impl RecordedPlayerDeath {
 }
 
 impl RecordedDeaths {
+    /// Only launch a speculative solve for a pawn observed alive on this frame.
+    /// Keep the authoritative death and respawn history untouched.
+    pub(crate) fn preview_death(
+        &self,
+        event: &RenderCombatEvent,
+        snapshot: &SceneFrameSnapshot,
+    ) -> Option<RecordedPlayerDeath> {
+        let RenderCombatEvent::Kill {
+            victim_id, tick, ..
+        } = event
+        else {
+            return None;
+        };
+        if *tick <= snapshot.tick
+            || self.players.contains_key(victim_id)
+            || self.last_live.get(victim_id)?.tick != snapshot.tick
+        {
+            return None;
+        }
+        Some(self.capture_kill(event, &snapshot.players))
+    }
+
+    fn capture_kill(
+        &self,
+        event: &RenderCombatEvent,
+        sampled: &[RenderPlayerState],
+    ) -> RecordedPlayerDeath {
+        let RenderCombatEvent::Kill {
+            tick,
+            victim_id,
+            attacker_id,
+            attacker_position,
+            ..
+        } = event
+        else {
+            unreachable!("only kill events create a recorded death");
+        };
+        let last_live = |id: &str| {
+            self.last_live
+                .get(id)
+                .filter(|live| live.tick <= *tick)
+                .map(|live| &live.player)
+        };
+        let mut death = RecordedPlayerDeath {
+            tick: *tick,
+            attacker_position: attacker_position.or_else(|| {
+                let id = attacker_id.as_deref()?;
+                last_live(id)
+                    .or_else(|| sampled.iter().find(|p| p.id == id))
+                    .map(|p| p.position)
+            }),
+            player: None,
+            event: Some(event.clone()),
+        };
+        death.capture_player(
+            last_live(victim_id),
+            sampled.iter().find(|p| p.id == *victim_id),
+        );
+        death
+    }
+
     /// An airborne corpse inherits the motion seen by the observer. A seek
     /// directly to the death has no history, so keep the packet velocity.
     pub(crate) fn airborne_velocity(&self, id: &str, death: f64, rate: f64) -> Option<[f32; 3]> {
@@ -218,8 +279,6 @@ impl RecordedDeaths {
             let RenderCombatEvent::Kill {
                 tick: death_tick,
                 victim_id,
-                attacker_id,
-                attacker_position,
                 ..
             } = event
             else {
@@ -237,32 +296,7 @@ impl RecordedDeaths {
             {
                 continue;
             }
-            let mut death = RecordedPlayerDeath {
-                tick: *death_tick,
-                attacker_position: attacker_position.or_else(|| {
-                    let id = attacker_id.as_deref()?;
-                    self.last_live
-                        .get(id)
-                        .filter(|live| live.tick <= *death_tick)
-                        .map(|live| live.player.position)
-                        .or_else(|| {
-                            snapshot
-                                .players
-                                .iter()
-                                .find(|p| p.id == id)
-                                .map(|p| p.position)
-                        })
-                }),
-                player: None,
-                event: Some(event.clone()),
-            };
-            death.capture_player(
-                self.last_live
-                    .get(victim_id)
-                    .filter(|live| live.tick <= *death_tick)
-                    .map(|live| &live.player),
-                snapshot.players.iter().find(|p| p.id == *victim_id),
-            );
+            let death = self.capture_kill(event, &snapshot.players);
             self.players.insert(victim_id.clone(), death);
         }
 
@@ -327,6 +361,51 @@ mod tests {
             eye_offset_z: Some(64.0),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn preview_uses_the_last_live_frame_without_publishing_the_death() {
+        let replay = crate::replay_store::playback_fixture();
+        let kill = replay.next_death(112.5, 113.0).unwrap();
+        let mut deaths = RecordedDeaths::default();
+        let mut ragdolls = RagdollManager::default();
+        let mut frame = SceneFrameSnapshot {
+            tick: 112.0,
+            tick_rate: RATE,
+            players: vec![RenderPlayerState {
+                id: "bravo".into(),
+                team: "CT".into(),
+                ..airborne()
+            }],
+            ..Default::default()
+        };
+        assert!(deaths.preview_death(kill, &frame).is_none());
+        deaths.apply(&frame, &mut ragdolls);
+        frame.tick = 112.5;
+        assert!(deaths.preview_death(kill, &frame).is_none());
+        frame.players[0].velocity = [20.0, 40.0, 0.0];
+        deaths.apply(&frame, &mut ragdolls);
+        let preview = deaths.preview_death(kill, &frame).unwrap();
+        assert!(deaths.players.is_empty());
+        assert!(deaths.last_live["bravo"].player.alive);
+        let predicted = preview.player.unwrap();
+        assert!(!predicted.alive);
+        assert_eq!(predicted.position, [12.0, 13.0, 14.0]);
+        assert_eq!(predicted.velocity, frame.players[0].velocity);
+
+        frame.tick = 113.0;
+        frame.players.clear();
+        frame.events.push(kill.clone());
+        let actual = deaths.apply(&frame, &mut ragdolls);
+        assert_eq!(actual[0].position, predicted.position);
+        assert_eq!(actual[0].velocity, predicted.velocity);
+        assert_eq!(actual[0].yaw, predicted.yaw);
+        assert_eq!(actual[0].team, predicted.team);
+        assert_eq!(
+            deaths.players["bravo"].attacker_position,
+            preview.attacker_position
+        );
+        assert!(deaths.preview_death(kill, &frame).is_none());
     }
 
     #[test]

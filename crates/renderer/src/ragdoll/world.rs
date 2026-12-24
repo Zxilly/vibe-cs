@@ -26,18 +26,15 @@ pub(super) fn material(collider: ColliderBuilder) -> ColliderBuilder {
 
 /// Keep the launch area in its own query so that distant terrain cannot
 /// displace nearby faces from the map BVH's capped triangle selection.
-pub(super) struct LowerMap<'a> {
-    surface: &'a dyn RagdollSurfaceQuery,
+pub(super) struct LowerMap {
+    surface: std::sync::Arc<dyn RagdollSurfaceQuery>,
     min: Vec3,
     max: Vec3,
 }
 
-impl LowerMap<'_> {
-    pub(super) fn reached(&self, frame: &[RagdollBodyPose]) -> bool {
-        // Load the next layer as soon as a body enters the launch area's margin.
-        frame
-            .iter()
-            .any(|pose| pose.position.z < self.max.z + DROP_MARGIN)
+impl LowerMap {
+    pub(super) fn reached(&self, lowest_z: f32) -> bool {
+        lowest_z < self.max.z + DROP_MARGIN
     }
 
     pub(super) fn collider(self) -> Option<ColliderBuilder> {
@@ -50,12 +47,12 @@ impl LowerMap<'_> {
     }
 }
 
-pub(super) fn insert_map<'a>(
+pub(super) fn insert_map(
     world: &mut PhysicsWorld,
-    launch: &RagdollLaunch<'a>,
+    launch: &RagdollLaunch<'_>,
     frame: &[RagdollBodyPose],
     velocity: Vec3,
-) -> Option<LowerMap<'a>> {
+) -> Option<LowerMap> {
     let mut min = frame[0].position;
     let mut max = min;
     for pose in frame {
@@ -67,13 +64,14 @@ pub(super) fn insert_map<'a>(
     min = min.with_z(min.z.min(launch.ground_z) - DROP_MARGIN) + sweep.min(Vec3::ZERO) - reach;
     max += sweep.max(Vec3::ZERO) + reach + Vec3::Z * HEADROOM;
     // A horizontal launch can clear a ledge and accelerate down for the entire bake.
-    let mut lower = launch.surface.map(|surface| LowerMap {
+    let mut lower = launch.surface.clone().map(|surface| LowerMap {
         surface,
         min: min + Vec3::Z * (0.5 * world.gravity.z * RAGDOLL_SECONDS.powi(2)),
         max: max.with_z(min.z),
     });
     let geometry = launch
         .surface
+        .as_ref()
         .and_then(|surface| trimesh(surface.local_triangles(min.to_array(), max.to_array())))
         .or_else(|| lower.take().and_then(LowerMap::collider));
     let collider = geometry.unwrap_or_else(|| {
@@ -83,6 +81,7 @@ pub(super) fn insert_map<'a>(
             .max(launch.ground_z);
         let floor = launch
             .surface
+            .as_ref()
             .and_then(|surface| surface.sample_ground(x, y, z, launch.clock.map(|c| c.start_tick)))
             .filter(|z| z.is_finite())
             .unwrap_or(launch.ground_z);
@@ -112,12 +111,9 @@ fn trimesh(triangles: Vec<[[f32; 3]; 3]>) -> Option<ColliderBuilder> {
 }
 
 pub(super) fn insert_corpse(world: &mut PhysicsWorld, corpse: &SettledCorpse) {
-    for (pose, shape) in &corpse.colliders {
-        world.insert_collider(
-            material(ColliderBuilder::new(shape.clone()).position(*pose)),
-            None,
-        );
-    }
+    corpse.for_each_collider(|pose, shape| {
+        world.insert_collider(material(ColliderBuilder::new(shape).position(pose)), None);
+    });
 }
 
 /// Collider tag zero is reserved for static geometry. Body tags are spec indices plus one.

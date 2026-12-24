@@ -42,7 +42,7 @@ impl CorpsePose {
         force_bone: Option<usize>,
         impact_position: Option<[f32; 3]>,
         ground_z: f32,
-        surface: Option<&dyn RagdollSurfaceQuery>,
+        surface: Option<std::sync::Arc<dyn RagdollSurfaceQuery>>,
         clock: Option<RagdollClock>,
         settled_corpses: &[SettledCorpse],
     ) -> Self {

@@ -317,6 +317,27 @@ impl NativeReplayStore {
         self.data.replay.fidelity.tick_rate
     }
 
+    /// Peek without advancing the viewport's event cursor. Simultaneous deaths
+    /// must follow the same victim order used for corpse separation.
+    pub(crate) fn next_death(&self, tick: f64, through: f64) -> Option<&RenderCombatEvent> {
+        fn victim(event: &RenderCombatEvent) -> &str {
+            let RenderCombatEvent::Kill { victim_id, .. } = event else {
+                unreachable!("the death stream only contains kills")
+            };
+            victim_id
+        }
+        let deaths = &self.data.combat.deaths;
+        let first = deaths.partition_point(|death| event_tick(death) <= tick);
+        let at = event_tick(deaths.get(first)?);
+        if at > through || self.rounds.index(tick)? != self.rounds.index(at)? {
+            return None;
+        }
+        deaths[first..]
+            .iter()
+            .take_while(|event| event_tick(event) == at)
+            .min_by_key(|event| victim(event))
+    }
+
     pub fn frame_count(&self) -> usize {
         self.data.replay.fidelity.frame_count
     }

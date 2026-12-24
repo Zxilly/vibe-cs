@@ -86,7 +86,7 @@ pub struct RagdollContact {
 }
 
 /// Map collision inputs in Source Z-up coordinates.
-pub trait RagdollSurfaceQuery {
+pub trait RagdollSurfaceQuery: Send + Sync {
     /// Returns the floor Z height directly below the probe.
     fn sample_ground(&self, x: f32, y: f32, z: f32, tick: Option<f64>) -> Option<f32>;
 

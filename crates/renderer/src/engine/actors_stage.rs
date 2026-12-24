@@ -22,7 +22,7 @@ use super::{
     actor_prep_scratch::ActorPrepScratch,
     actors_ragdoll::{bake_player_corpses, resolve_player_action_and_flinch},
     session::ViewportSession,
-    types::{BvhRagdollSurface, QueuedCosmetic, hash_u32},
+    types::{QueuedCosmetic, hash_u32},
 };
 
 impl NativeSceneEngine {
@@ -44,34 +44,24 @@ impl NativeSceneEngine {
         self.actor_bones_scratch.clear();
         self.ao_proxies.clear();
 
-        {
+        let next_tick = {
             let session = self.sessions.get_mut(viewport_id).expect("session exists");
+            let previous = session.last_processed_tick;
+            let same_round = session.last_round == round_num;
             sync_timeline_and_combat_timers(session, snapshot, tick, tick_rate, round_num);
-        }
+            if same_round || previous.is_none() {
+                next_frame_tick(snapshot, previous)
+            } else {
+                None
+            }
+        };
 
         // Evaluate all players (living + ragdoll corpses) when AnimRig is loaded.
         if snapshot.show_players
             && let Some(rig) = self.anim_rig.as_ref()
         {
             let rig_clone = Arc::clone(rig);
-            let surface = self.map.as_ref().map(|m| BvhRagdollSurface {
-                bvh: &m.collision_bvh,
-            });
-            let session = self.sessions.get_mut(viewport_id).expect("session exists");
-            bake_player_corpses(
-                &mut session.camera.ragdoll_manager,
-                &session.anim_manager,
-                &session.camera.recorded_deaths,
-                &rig_clone,
-                [
-                    self.ct_ragdoll_physics.as_ref(),
-                    self.t_ragdoll_physics.as_ref(),
-                ],
-                surface
-                    .as_ref()
-                    .map(|s| s as &dyn crate::ragdoll::RagdollSurfaceQuery),
-                tick_rate,
-            );
+            bake_player_corpses(self, viewport_id, &rig_clone, tick_rate, None);
 
             for player in snapshot.render_players() {
                 let is_local_pov = player.alive && pov_player_id == Some(player.id.as_str());
@@ -231,6 +221,20 @@ impl NativeSceneEngine {
                     weapons,
                 );
             }
+
+            // Animation and foot IK have now recorded this frame's launch pose.
+            // A predicted solve stays invisible until the actual kill confirms it.
+            let session = self.sessions.get(viewport_id).expect("session exists");
+            if let Some(through) = next_tick
+                && let Some(replay) = &session.replay
+                && let Some(event) = replay.store.next_death(tick, through)
+                && let Some(death) = session
+                    .camera
+                    .recorded_deaths
+                    .preview_death(event, snapshot)
+            {
+                bake_player_corpses(self, viewport_id, &rig_clone, tick_rate, Some(&death));
+            }
         }
 
         self.queue_world_weapons(snapshot, &mut actors.queued_draws);
@@ -275,6 +279,20 @@ impl NativeSceneEngine {
                 .retain(|k, _| queued_draws.iter().any(|q| q.entity_key == *k));
         }
     }
+}
+
+fn next_frame_tick(snapshot: &SceneFrameSnapshot, previous: Option<f64>) -> Option<f64> {
+    let rate = snapshot.tick_rate.max(1.0);
+    let step = previous.map(|previous| snapshot.tick - previous);
+    if step.is_some_and(|step| step <= 0.0 || step > rate * 0.25) {
+        return None;
+    }
+    let interval = snapshot
+        .shot
+        .filter(|shot| shot.fps > 0)
+        .map(|shot| rate / f64::from(shot.fps))
+        .or(step)?;
+    Some(snapshot.tick + interval + 1e-6)
 }
 
 fn sync_timeline_and_combat_timers(
@@ -439,6 +457,31 @@ fn sync_timeline_and_combat_timers(
                 }
             }
             _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SceneFrameSnapshot, next_frame_tick};
+
+    #[test]
+    fn death_lookahead_uses_the_shot_grid_or_one_continuous_frame() {
+        let mut frame = SceneFrameSnapshot {
+            tick: 112.5,
+            tick_rate: 64.0,
+            ..Default::default()
+        };
+        assert!(next_frame_tick(&frame, None).is_none());
+        assert!((next_frame_tick(&frame, Some(112.25)).unwrap() - 112.75).abs() < 1e-5);
+        frame.shot = Some(crate::ReplayShot {
+            start_tick: 100,
+            fps: 128,
+            pov: None,
+        });
+        assert!((next_frame_tick(&frame, Some(112.25)).unwrap() - 113.0).abs() < 1e-5);
+        for previous in [112.5, 113.0, 90.0] {
+            assert!(next_frame_tick(&frame, Some(previous)).is_none());
         }
     }
 }

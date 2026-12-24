@@ -1,5 +1,7 @@
 //! Rapier rigid-body baking in Source units and stable body order.
 
+use std::sync::{Arc, LazyLock, Mutex, mpsc};
+
 use glam::{Quat, Vec3};
 use rapier3d::prelude::{
     ActiveHooks, ColliderBuilder, GenericJoint, GenericJointBuilder, JointAxesMask, JointAxis,
@@ -8,10 +10,10 @@ use rapier3d::prelude::{
 };
 
 use super::{
-    RAGDOLL_HZ, RAGDOLL_NODE_COUNT, RAGDOLL_SECONDS, RagdollBodyPose, RagdollClock, RagdollHitZone,
+    RAGDOLL_HZ, RAGDOLL_NODE_COUNT, RagdollBodyPose, RagdollClock, RagdollHitZone,
     RagdollJointLimits, RagdollJointSpec, RagdollPhysicsSpec, RagdollRig, RagdollSurfaceQuery,
     RagdollTrajectory, SettledCorpse, node,
-    trajectory::{FRAME_STEPS, IMPACT_STEPS, MAX_FRAME_STEPS, step_time},
+    trajectory::{FRAME_STEPS, Frames, IMPACT_STEPS, MAX_FRAME_STEPS, step_time},
     world::{BodyContactFilter, LowerMap, insert_corpse, insert_map, material},
 };
 
@@ -29,7 +31,7 @@ pub struct RagdollLaunch<'a> {
     pub force_bone: Option<usize>,
     pub impact_position: Option<[f32; 3]>,
     pub ground_z: f32,
-    pub surface: Option<&'a dyn RagdollSurfaceQuery>,
+    pub surface: Option<Arc<dyn RagdollSurfaceQuery>>,
     pub clock: Option<RagdollClock>,
     pub settled_corpses: &'a [SettledCorpse],
 }
@@ -196,24 +198,27 @@ pub(super) fn simulate_with_pose(
     }
     apply_impact(&mut world.bodies[handles[struck]], launch, local);
 
-    let mut trajectory = RagdollTrajectory {
-        frames: Vec::with_capacity(FRAME_STEPS + 1),
+    let lowest_z = lowest_body(&frame);
+    let frames = Frames::new(frame);
+    BAKERS
+        .send(Box::new(Bake {
+            world,
+            handles,
+            mass,
+            filter: BodyContactFilter::new(spec),
+            corpses: launch.settled_corpses.to_vec(),
+            lower_map,
+            lowest_z,
+            frames: Arc::clone(&frames),
+        }))
+        .expect("ragdoll workers available");
+    RagdollTrajectory {
+        frames,
         body_by_bone,
         shapes,
         canonical,
         canonical_launch: launch.positions,
-        settled_at: RAGDOLL_SECONDS,
-    };
-    trajectory.frames.push(frame);
-    bake_frames(
-        &mut world,
-        &handles,
-        spec,
-        launch.settled_corpses,
-        lower_map,
-        &mut trajectory,
-    );
-    trajectory
+    }
 }
 
 fn closest_body(frame: &[RagdollBodyPose], point: Vec3) -> usize {
@@ -471,73 +476,138 @@ const SETTLE_LINEAR: f32 = 3.0;
 const SETTLE_ANGULAR: f32 = 0.35;
 const SETTLE_FRAMES: usize = 10;
 
-fn bake_frames(
-    world: &mut PhysicsWorld,
-    handles: &[RigidBodyHandle],
-    spec: &RagdollPhysicsSpec,
-    corpses: &[SettledCorpse],
-    mut lower_map: Option<LowerMap<'_>>,
-    trajectory: &mut RagdollTrajectory,
-) {
-    let filter = BodyContactFilter::new(spec);
-    let mut pending: Vec<_> = corpses.iter().collect();
-    pending.sort_by(|a, b| a.active_after.total_cmp(&b.active_after));
-    let mut pending = pending.into_iter().peekable();
-    let mut quiet = 0;
-    for step in 1..=MAX_FRAME_STEPS {
-        let previous_time = f64::from(step_time(step - 1));
-        while pending
-            .peek()
-            .is_some_and(|corpse| corpse.active_after <= previous_time)
-        {
-            insert_corpse(world, pending.next().expect("corpse just peeked"));
-        }
-        if let Some(collider) = lower_map
-            .take_if(|map| map.reached(&trajectory.frames[step - 1]))
-            .and_then(LowerMap::collider)
-        {
-            world.insert_collider(material(collider), None);
-        }
+struct Bake {
+    world: PhysicsWorld,
+    handles: Vec<RigidBodyHandle>,
+    mass: f32,
+    filter: BodyContactFilter,
+    corpses: Vec<SettledCorpse>,
+    lower_map: Option<LowerMap>,
+    lowest_z: f32,
+    frames: Arc<Frames>,
+}
 
-        world.integration_parameters.dt = if step <= IMPACT_STEPS {
-            0.5 / RAGDOLL_HZ
-        } else {
-            1.0 / RAGDOLL_HZ
-        };
-        world.step_with_events(&filter, &());
-        trajectory.frames.push(
-            handles
+// Dependencies always point to earlier launches. FIFO dispatch guarantees a
+// producer can progress even if the second worker needs its final colliders.
+// Keep this work separate from the render command recording pool.
+static BAKERS: LazyLock<mpsc::SyncSender<Box<Bake>>> = LazyLock::new(|| {
+    let (tx, rx) = mpsc::sync_channel::<Box<Bake>>(32);
+    let jobs = Arc::new(Mutex::new(rx));
+    for index in 0..2 {
+        let jobs = Arc::clone(&jobs);
+        std::thread::Builder::new()
+            .name(format!("ragdoll-{index}"))
+            .spawn(move || {
+                loop {
+                    let job = jobs.lock().unwrap().recv();
+                    let Ok(mut job) = job else { break };
+                    let failed =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.run()))
+                            .is_err();
+                    job.frames.finish(failed);
+                }
+            })
+            .expect("start ragdoll worker");
+    }
+    tx
+});
+
+fn lowest_body(frame: &[RagdollBodyPose]) -> f32 {
+    frame
+        .iter()
+        .map(|p| p.position.z)
+        .fold(f32::INFINITY, f32::min)
+}
+
+impl Bake {
+    fn run(&mut self) {
+        let Self {
+            world,
+            handles,
+            mass,
+            filter,
+            corpses,
+            lower_map,
+            lowest_z,
+            frames,
+        } = self;
+        // No earlier ragdoll can settle before SETTLE_AFTER. For simultaneous
+        // deaths both solvers can advance through impact independently.
+        let mut deferred: Vec<_> = corpses.drain(..).enumerate().collect();
+        deferred.sort_unstable_by(|a, b| a.1.launch_delay_sec.total_cmp(&b.1.launch_delay_sec));
+        let mut pending = Vec::new();
+        let mut quiet = 0;
+        for step in 1..=MAX_FRAME_STEPS {
+            let previous_time = f64::from(step_time(step - 1));
+            // A seek or rejected forecast can drop the last reader.
+            if Arc::strong_count(frames) == 1 {
+                return;
+            }
+            let count = pending.len();
+            while deferred
+                .last()
+                .is_some_and(|(_, c)| previous_time >= f64::from(SETTLE_AFTER) - c.launch_delay_sec)
+            {
+                let (index, corpse) = deferred.pop().unwrap();
+                pending.push((corpse.active_after(), index, corpse));
+            }
+            if pending.len() != count {
+                // Pop from the end, retaining launch order for equal times.
+                pending.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+            }
+            while pending
+                .last()
+                .is_some_and(|(at, _, _)| *at <= previous_time)
+            {
+                insert_corpse(world, &pending.pop().unwrap().2);
+            }
+            if let Some(collider) = lower_map
+                .take_if(|map| map.reached(*lowest_z))
+                .and_then(LowerMap::collider)
+            {
+                world.insert_collider(material(collider), None);
+            }
+
+            world.integration_parameters.dt = if step <= IMPACT_STEPS {
+                0.5 / RAGDOLL_HZ
+            } else {
+                1.0 / RAGDOLL_HZ
+            };
+            world.step_with_events(filter, &());
+            let frame: Vec<_> = handles
                 .iter()
                 .map(|&handle| RagdollBodyPose::from_rapier(*world.bodies[handle].position()))
-                .collect(),
-        );
-        let still = handles.iter().all(|&handle| {
-            let body = &world.bodies[handle];
-            body.linvel().length() < SETTLE_LINEAR && body.angvel().length() < SETTLE_ANGULAR
-        });
-        quiet = if still && step_time(step) >= SETTLE_AFTER {
-            quiet + 1
-        } else {
-            0
-        };
-        if pending.peek().is_none() && quiet >= SETTLE_FRAMES {
-            break;
-        }
-        if step == FRAME_STEPS {
-            // A body tipping off a ledge can still be descending after the normal bake.
-            // Check the centre of mass so a swinging hand alone does not extend it.
-            let mass = spec.bodies.iter().map(|body| body.mass).sum::<f32>();
-            let momentum_z = handles
-                .iter()
-                .map(|&handle| {
-                    let body = &world.bodies[handle];
-                    body.mass() * body.linvel().z
-                })
-                .sum::<f32>();
-            if momentum_z >= -SETTLE_LINEAR * mass {
+                .collect();
+            if lower_map.is_some() {
+                *lowest_z = lowest_body(&frame);
+            }
+            frames.publish(frame);
+            let still = handles.iter().all(|&handle| {
+                let body = &world.bodies[handle];
+                body.linvel().length() < SETTLE_LINEAR && body.angvel().length() < SETTLE_ANGULAR
+            });
+            quiet = if still && step_time(step) >= SETTLE_AFTER {
+                quiet + 1
+            } else {
+                0
+            };
+            if deferred.is_empty() && pending.is_empty() && quiet >= SETTLE_FRAMES {
                 break;
+            }
+            if step == FRAME_STEPS {
+                // A body tipping off a ledge can still be descending after the normal bake.
+                // Check the centre of mass so a swinging hand alone does not extend it.
+                let momentum_z = handles
+                    .iter()
+                    .map(|&handle| {
+                        let body = &world.bodies[handle];
+                        body.mass() * body.linvel().z
+                    })
+                    .sum::<f32>();
+                if momentum_z >= -SETTLE_LINEAR * *mass {
+                    break;
+                }
             }
         }
     }
-    trajectory.settled_at = step_time(trajectory.frames.len() - 1);
 }

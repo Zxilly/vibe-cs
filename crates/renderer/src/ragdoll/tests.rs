@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use glam::{Quat, Vec3};
 use rapier3d::{
@@ -195,15 +195,15 @@ fn ragdoll_bakes_bit_identical_position_and_rotation_frames() {
         native_impact: true,
         force_bone: Some(7),
         impact_position: Some([4.0, -11.0, 58.0]),
-        surface: Some(&Room),
+        surface: Some(Arc::new(Room)),
         ..launch(positions)
     };
     let a = simulate_ragdoll(&rig, &a_launch);
     let b = simulate_ragdoll(&rig, &a_launch);
-    assert_eq!(a.settled_at.to_bits(), b.settled_at.to_bits());
-    assert_eq!(a.frames.len(), b.frames.len());
+    assert_eq!(a.settled_at().to_bits(), b.settled_at().to_bits());
+    assert_eq!(a.frames().len(), b.frames().len());
     assert_eq!(a.sample(0.0), positions);
-    for (frame_a, frame_b) in a.frames.iter().zip(&b.frames) {
+    for (frame_a, frame_b) in a.frames().iter().zip(&b.frames()) {
         for (a, b) in frame_a.iter().zip(frame_b) {
             assert_eq!(
                 a.position.to_array().map(f32::to_bits),
@@ -216,8 +216,8 @@ fn ragdoll_bakes_bit_identical_position_and_rotation_frames() {
         }
     }
     let midpoint = a.sample_bone(0.5 / 120.0, node::HEAD).unwrap();
-    let start = a.frames[0][node::HEAD];
-    let next = a.frames[1][node::HEAD];
+    let start = a.frames()[0][node::HEAD];
+    let next = a.frames()[1][node::HEAD];
     assert_eq!(midpoint.position, start.position.lerp(next.position, 0.5));
     assert_eq!(midpoint.rotation, start.rotation.slerp(next.rotation, 0.5));
 }
@@ -239,7 +239,7 @@ fn planted_feet_do_not_launch_a_leaning_player_during_pose_handoff() {
     let positions = rig.nodes.map(|node| live[node.bone].position.to_array());
     let trajectory = solver::simulate_with_pose(&rig, &launch(positions), &live, &[]);
     assert_eq!(trajectory.sample(0.0), positions);
-    for frame in &trajectory.frames {
+    for frame in &trajectory.frames() {
         let height = frame[node::PELVIS].position.z;
         assert!(height <= pelvis.z + 0.5, "unexpected lift to {height}");
     }
@@ -284,6 +284,7 @@ fn ragdoll_joint_friction_resists_both_twist_and_cone_swing() {
         );
         let airborne = RagdollLaunch {
             ground_z: -50.,
+            surface: hit.surface.clone(),
             ..hit
         };
         assert_eq!(bend(&resisted, &airborne), bend(&free, &airborne));
@@ -329,7 +330,7 @@ fn ragdoll_trimesh_blocks_wall_crossing_and_supports_the_settled_body() {
     let (rig, positions) = synthetic_humanoid_rig();
     let mut launch = RagdollLaunch {
         velocity: [220.0, 0.0, 0.0],
-        surface: Some(&Room),
+        surface: Some(Arc::new(Room)),
         ground_z: -50.0,
         ..launch(positions)
     };
@@ -339,7 +340,7 @@ fn ragdoll_trimesh_blocks_wall_crossing_and_supports_the_settled_body() {
     assert!(open.sample(0.3)[node::PELVIS][0] > 42.0);
     let mut closest = 0.0_f32;
     let mut lowest = f32::INFINITY;
-    for frame in &room.frames {
+    for frame in &room.frames() {
         for (&pose, shape) in frame.iter().zip(&room.shapes) {
             let bounds = shape_bounds(shape, pose.rapier_pose());
             closest = closest.max(bounds.maxs.x);
@@ -354,7 +355,8 @@ fn ragdoll_trimesh_blocks_wall_crossing_and_supports_the_settled_body() {
     let at = |time| Vec3::from_array(room.sample_node(time, node::PELVIS));
     assert!(at(2.0).z < 22.0, "pelvis still elevated: {}", at(2.0).z);
     assert!(at(1.85).distance(at(2.0)) < 2.0, "pelvis still moving");
-    let frame = room.frames.last().unwrap();
+    let frames = room.frames();
+    let frame = frames.last().unwrap();
     let lowest = frame
         .iter()
         .zip(&room.shapes)
@@ -390,7 +392,7 @@ fn ragdoll_trimesh_catches_a_fall_from_a_ledge_without_initial_downward_velocity
     let (rig, positions) = synthetic_humanoid_rig();
     let launch = RagdollLaunch {
         velocity: [170.0, 0.0, 0.0],
-        surface: Some(&Ledge),
+        surface: Some(Arc::new(Ledge)),
         ..launch(positions)
     };
     let trajectory = simulate_ragdoll(&rig, &launch);
@@ -409,8 +411,8 @@ fn ragdoll_continues_an_active_fall_past_the_normal_bake_duration() {
     let trajectory = simulate_ragdoll(&rig, &launch);
     let at = |time| trajectory.sample_node(time, node::PELVIS)[2];
     assert!(at(RAGDOLL_SECONDS) > launch.ground_z + 100.0);
-    assert!(trajectory.settled_at > RAGDOLL_SECONDS);
-    let end = at(trajectory.settled_at);
+    assert!(trajectory.settled_at() > RAGDOLL_SECONDS);
+    let end = at(trajectory.settled_at());
     assert!(
         (launch.ground_z..launch.ground_z + 40.0).contains(&end),
         "pelvis at z={end}"
@@ -438,7 +440,7 @@ fn ragdoll_ground_sample_supplies_a_floor_without_triangles() {
     let (rig, positions) = synthetic_humanoid_rig();
     let positions = positions.map(|[x, y, z]| [x, y, z + 12.0]);
     let launch = RagdollLaunch {
-        surface: Some(&FlatFloorCollider { floor_z: 12.0 }),
+        surface: Some(Arc::new(FlatFloorCollider { floor_z: 12.0 })),
         impulse: [100.0, 10.0, 0.0],
         hit_zone: RagdollHitZone::Head,
         ..launch(positions)
@@ -456,6 +458,7 @@ fn ragdoll_manager_resets_cleanly_on_backward_seek_and_round_change() {
     mgr.sync_timeline(1000.0, Some(1));
     mgr.ensure_corpse(
         "t1",
+        "t",
         &rig,
         &skel,
         &skel.bind,
@@ -471,6 +474,7 @@ fn ragdoll_manager_resets_cleanly_on_backward_seek_and_round_change() {
         None,
         0.0,
         None,
+        false,
     );
     assert_eq!(mgr.len(), 1);
 
@@ -482,6 +486,7 @@ fn ragdoll_manager_resets_cleanly_on_backward_seek_and_round_change() {
     mgr.sync_timeline(1020.0, Some(1));
     mgr.ensure_corpse(
         "t1",
+        "t",
         &rig,
         &skel,
         &skel.bind,
@@ -497,10 +502,96 @@ fn ragdoll_manager_resets_cleanly_on_backward_seek_and_round_change() {
         None,
         0.0,
         None,
+        false,
     );
     assert_eq!(mgr.len(), 1);
     mgr.sync_timeline(1030.0, Some(2));
     assert!(mgr.is_empty());
+}
+
+#[test]
+fn overlapping_deaths_retain_prior_colliders_and_match_serial_sampling() {
+    let (rig, positions) = synthetic_humanoid_rig();
+    let run = |serial: bool| {
+        let mut prior = Vec::new();
+        for i in 0..3 {
+            let input = RagdollLaunch {
+                impulse: [20.0 + i as f32, -5.0, 0.0],
+                settled_corpses: &prior,
+                ..launch(positions)
+            };
+            let trajectory = simulate_ragdoll(&rig, &input);
+            assert_eq!(trajectory.sample(0.0), positions);
+            if i == 2 {
+                drop(prior);
+                return trajectory.frames();
+            }
+            if serial {
+                let _ = trajectory.settled_at();
+            }
+            // One already settled and one simultaneous obstacle on the final launch.
+            prior.push(trajectory.as_settled_corpse(if i == 0 { 4.0 } else { 0.0 }));
+        }
+        unreachable!()
+    };
+    assert_eq!(run(false), run(true));
+}
+
+#[test]
+fn prediction_stays_hidden_and_requires_the_exact_launch() {
+    let (rig, bind_pos) = synthetic_humanoid_rig();
+    let skel = synthetic_skeleton(&bind_pos);
+    let mut mgr = RagdollManager::new();
+    let bake = |mgr: &mut RagdollManager, predict, force| {
+        mgr.ensure_corpse(
+            "t1",
+            "t",
+            &rig,
+            &skel,
+            &skel.bind,
+            [0.0; 3],
+            0.0,
+            1000.0,
+            64.0,
+            [0.0; 3],
+            [force, 0., 0.],
+            false,
+            RagdollHitZone::Chest,
+            None,
+            None,
+            0.,
+            None,
+            predict,
+        );
+    };
+    mgr.sync_timeline(999.5, Some(1));
+    bake(&mut mgr, true, 30.);
+    let predicted = mgr.predicted().unwrap().trajectory.clone();
+    assert!(mgr.get("t1").is_none());
+    mgr.sync_timeline(1000., Some(1));
+    bake(&mut mgr, false, 30.);
+    assert!(Arc::ptr_eq(
+        &predicted.frames,
+        &mgr.get("t1").unwrap().trajectory.frames
+    ));
+    mgr.sync_timeline(999.5, Some(1));
+    bake(&mut mgr, true, 30.);
+    let stale = mgr.predicted().unwrap().trajectory.clone();
+    mgr.sync_timeline(1000., Some(1));
+    bake(&mut mgr, false, 35.);
+    assert!(!Arc::ptr_eq(
+        &stale.frames,
+        &mgr.get("t1").unwrap().trajectory.frames
+    ));
+    mgr.sync_timeline(999.5, Some(1));
+    bake(&mut mgr, true, 30.);
+    assert!(mgr.predicted().is_some());
+    mgr.sync_timeline(998., Some(1));
+    assert!(mgr.predicted().is_none());
+    bake(&mut mgr, true, 30.);
+    assert!(mgr.predicted().is_some());
+    mgr.sync_timeline(999., Some(2));
+    assert!(mgr.predicted().is_none());
 }
 
 fn synthetic_skeleton(bind_pos: &[[f32; 3]; RAGDOLL_NODE_COUNT]) -> NativeKitSkeleton {
@@ -649,7 +740,7 @@ fn ragdoll_authored_hull_starts_at_the_live_transform_and_carries_child_bones() 
         pose.rotation
             .abs_diff_eq(yaw_rotation * local_rotation, 1e-6)
     );
-    assert_eq!(corpse.trajectory.frames[0].len(), 2);
+    assert_eq!(corpse.trajectory.frames()[0].len(), 2);
     let first_step = corpse.trajectory.sample_bone(1.0 / 120.0, body).unwrap();
     assert!(first_step.position.x > pose.position.x + 0.5);
 

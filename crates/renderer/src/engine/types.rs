@@ -170,11 +170,11 @@ pub(super) struct QueuedCosmetic {
     pub(super) entity_key: u64,
 }
 
-pub(super) struct BvhRagdollSurface<'a> {
-    pub(super) bvh: &'a WorldCollisionBvh,
+pub(super) struct BvhRagdollSurface {
+    pub(super) bvh: WorldCollisionBvh,
 }
 
-impl RagdollSurfaceQuery for BvhRagdollSurface<'_> {
+impl RagdollSurfaceQuery for BvhRagdollSurface {
     fn sample_ground(&self, x: f32, y: f32, z: f32, _tick: Option<f64>) -> Option<f32> {
         let world = source_to_world([x, y, z]);
         self.bvh.ground_below(world, 20.0, 256.0).map(|h| h.point.y)

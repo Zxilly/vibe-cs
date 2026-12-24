@@ -1,5 +1,7 @@
 //! Recorded death state, corpse baking, and third-person action timers.
 
+use std::sync::Arc;
+
 use glam::Vec3;
 
 use crate::{
@@ -7,13 +9,11 @@ use crate::{
         AnimRig, FlinchSample, PlayerAnimManager, WeaponActionKind, WeaponActionSample,
         third_person_action_window_sec,
     },
-    ragdoll::{
-        RagdollHitZone, RagdollManager, RagdollPhysicsSpec, RagdollSurfaceQuery, RecordedDeaths,
-    },
+    ragdoll::{RagdollHitZone, RagdollSurfaceQuery, RecordedDeaths, RecordedPlayerDeath},
     scene::{RenderCombatEvent, RenderPlayerState, weapon_name_to_item_def},
 };
 
-use super::session::ViewportSession;
+use super::{NativeSceneEngine, session::ViewportSession, types::BvhRagdollSurface};
 
 /// Client-side ragdolls keep the damage vector's direction and select the
 /// impulse magnitude from the killing weapon and its headshot flag.
@@ -40,32 +40,39 @@ fn damage_impulse(force: [f32; 3], weapon: Option<&str>, headshot: bool) -> [f32
 }
 
 pub(super) fn bake_player_corpses(
-    ragdolls: &mut RagdollManager,
-    animations: &PlayerAnimManager,
-    deaths: &RecordedDeaths,
+    engine: &mut NativeSceneEngine,
+    viewport_id: &str,
     rig: &AnimRig,
-    [ct_physics, t_physics]: [Option<&RagdollPhysicsSpec>; 2],
-    surface: Option<&dyn RagdollSurfaceQuery>,
     tick_rate: f64,
+    prediction: Option<&RecordedPlayerDeath>,
 ) {
     let Some(ragdoll_rig) = &rig.ragdoll_rig else {
         return;
     };
+    let session = engine
+        .sessions
+        .get_mut(viewport_id)
+        .expect("session exists");
+    let ragdolls = &mut session.camera.ragdoll_manager;
+    let animations = &session.anim_manager;
+    let deaths: &RecordedDeaths = &session.camera.recorded_deaths;
     let skeleton = rig.world_skeleton();
-    let mut pending: Vec<_> = deaths
-        .players
-        .iter()
-        .filter(|(id, death)| {
+    let mut pending = Vec::new();
+    if prediction.is_none() {
+        pending.extend(deaths.players.iter().filter_map(|(id, death)| {
+            let player = death.player.as_ref()?;
             ragdolls
                 .get(id)
                 .is_none_or(|corpse| corpse.death_tick != death.tick)
-        })
-        .filter_map(|(_, death)| death.player.as_ref().map(|p| (death, p)))
-        .collect();
-    pending
-        .sort_unstable_by(|(a, p), (b, q)| a.tick.total_cmp(&b.tick).then_with(|| p.id.cmp(&q.id)));
+                .then_some((death, player))
+        }));
+        pending.sort_unstable_by(|(a, p), (b, q)| {
+            a.tick.total_cmp(&b.tick).then_with(|| p.id.cmp(&q.id))
+        });
+    }
 
-    for (death, player) in pending {
+    let preview = prediction.and_then(|death| death.player.as_ref().map(|player| (death, player)));
+    for (death, player) in pending.into_iter().chain(preview) {
         let hit_zone = death.hit_zone();
         let strength = if hit_zone == RagdollHitZone::Head {
             115.0
@@ -129,7 +136,13 @@ pub(super) fn bake_player_corpses(
         }
 
         let [x, y, z] = player.position;
+        let surface = engine.map.as_ref().map(|map| {
+            Arc::new(BvhRagdollSurface {
+                bvh: map.collision_bvh.clone(),
+            }) as Arc<dyn RagdollSurfaceQuery>
+        });
         let ground_z = surface
+            .as_deref()
             .and_then(|s| s.sample_ground(x, y, z, Some(death.tick)))
             .unwrap_or(z);
         let fallback_pose;
@@ -153,9 +166,9 @@ pub(super) fn bake_player_corpses(
             (fallback_pose.as_slice(), player.yaw)
         };
         let physics = if player.team.eq_ignore_ascii_case("ct") {
-            ct_physics
+            engine.ct_ragdoll_physics.as_ref()
         } else if player.team.eq_ignore_ascii_case("t") {
-            t_physics
+            engine.t_ragdoll_physics.as_ref()
         } else {
             None
         };
@@ -167,6 +180,7 @@ pub(super) fn bake_player_corpses(
         let launch_origin = [x, y, z + pelvis];
         ragdolls.ensure_corpse(
             &player.id,
+            &player.team,
             authored_rig.as_ref().unwrap_or(ragdoll_rig),
             skeleton,
             launch_local,
@@ -182,6 +196,7 @@ pub(super) fn bake_player_corpses(
             impact_position,
             ground_z,
             surface,
+            prediction.is_some(),
         );
     }
 }

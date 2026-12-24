@@ -509,6 +509,51 @@ fn decal_history_includes_only_untraced_fire_rays_across_appends_and_seeks() {
 }
 
 #[test]
+fn death_lookahead_is_open_at_the_current_tick_and_stops_at_round_boundaries() {
+    let store = replay(ReplaySupplements::default());
+    assert!(store.next_death(112.25, 112.99).is_none());
+    let kill = store.next_death(112.5, 113.0).unwrap();
+    assert!(matches!(kill, RenderCombatEvent::Kill { victim_id, .. } if victim_id == "bravo"));
+    assert!(store.next_death(113.0, 114.0).is_none());
+    // Another viewport or a backward seek can query the same event again.
+    assert!(std::ptr::eq(kill, store.next_death(112.0, 114.0).unwrap()));
+
+    let split = replay(ReplaySupplements {
+        rounds: Some(vec![
+            ReplayRound {
+                start_tick: 100.0,
+                end_tick: 112.0,
+            },
+            ReplayRound {
+                start_tick: 113.0,
+                end_tick: 148.0,
+            },
+        ]),
+        ..Default::default()
+    });
+    assert!(split.next_death(112.0, 113.0).is_none());
+    assert!(split.next_death(112.5, 113.0).is_none());
+}
+
+#[test]
+fn simultaneous_death_lookahead_matches_the_bake_order() {
+    let mut store = replay(ReplaySupplements::default());
+    let deaths = &mut std::sync::Arc::get_mut(&mut store.data)
+        .unwrap()
+        .combat
+        .deaths;
+    let mut second = deaths[0].clone();
+    let RenderCombatEvent::Kill { victim_id, .. } = &mut second else {
+        panic!("fixture must contain a kill")
+    };
+    *victim_id = "alpha".into();
+    deaths.insert(1, second);
+    assert!(
+        matches!(store.next_death(112.5, 113.0), Some(RenderCombatEvent::Kill { victim_id, .. }) if victim_id == "alpha")
+    );
+}
+
+#[test]
 fn preserves_round_kills_and_tracks_decal_deltas() {
     let replay = replay(ReplaySupplements {
         rounds: Some(rounds()),

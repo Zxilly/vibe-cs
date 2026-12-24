@@ -31,6 +31,23 @@ fn compiles_all_pipelines_and_persists_vulkan_cache() {
     let _ = std::fs::remove_dir_all(&tmp);
 
     let cold = NativeSceneEngine::new_headless(Some(&tmp)).expect("cold headless engine");
+    let samples = cold
+        .gpu
+        .resolve_sample_count(RenderQuality::default().effective_msaa_samples());
+    // A missing count would silently fall back to the only available variant.
+    let set = &cold.pipelines;
+    assert_eq!(
+        std::ptr::eq(set.variant(1), set.variant(samples)),
+        samples == 1
+    );
+    assert_eq!(
+        std::ptr::eq(set.map_full.variant(1), set.map_full.variant(samples)),
+        samples == 1
+    );
+    assert_eq!(
+        std::ptr::eq(set.actor_pbr.variant(1), set.actor_pbr.variant(samples)),
+        samples == 1
+    );
     let hardware = cold.gpu.adapter.get_info().device_type != wgpu::DeviceType::Cpu;
     let cold_ms = cold.pipelines.compile_ms;
     let has_cache = cold.gpu.pipeline_cache.is_some();

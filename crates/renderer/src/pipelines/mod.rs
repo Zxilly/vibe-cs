@@ -12,6 +12,8 @@ mod types;
 
 use std::{collections::HashMap, time::Instant};
 
+use rayon::prelude::*;
+
 use crate::engine::RenderQuality;
 
 use crate::{
@@ -182,11 +184,13 @@ impl PipelineSet {
             variants: HashMap::new(),
             compile_ms: 0.0,
         };
-        // Compile the MSAA variant the default render quality actually uses (1x) instead of the
-        // adapter maximum; other counts compile lazily through `ensure_variant`.
+        // Viewmodels and depth resolve always need 1x. Compile it alongside the default
+        // world count unless the adapter resolved both to the same variant.
         let initial_samples =
             gpu.resolve_sample_count(RenderQuality::default().effective_msaa_samples());
-        set.compile_variant_if_missing(gpu, initial_samples);
+        let mut counts = vec![initial_samples, 1];
+        counts.dedup();
+        set.compile_variants(gpu, &counts);
         let compile_ms = start.elapsed().as_secs_f64() * 1000.0;
         set.compile_ms = compile_ms;
         tracing::info!(
@@ -198,38 +202,41 @@ impl PipelineSet {
     }
 
     pub fn ensure_variant(&mut self, gpu: &GpuContext, samples: u32) {
-        if self.compile_variant_if_missing(gpu, samples) {
+        let resolved = gpu.resolve_sample_count(samples);
+        // The shared variant is inserted last, after its map and actor pipelines are ready.
+        if !self.variants.contains_key(&resolved) {
+            self.compile_variants(gpu, &[resolved]);
             gpu.persist_pipeline_cache();
         }
     }
 
-    pub(crate) fn compile_variant_if_missing(&mut self, gpu: &GpuContext, samples: u32) -> bool {
-        let resolved = gpu.resolve_sample_count(samples);
-        let this = &*self;
-        let (map_variant, (actor_variant, sampled)) = rayon::join(
-            || this.map_full.compile_variant_if_missing(gpu, resolved),
-            || {
-                rayon::join(
-                    || this.actor_pbr.compile_variant_if_missing(gpu, resolved),
+    fn compile_variants(&mut self, gpu: &GpuContext, counts: &[u32]) {
+        let compiled = counts
+            .par_iter()
+            .map(|&samples| {
+                let (map, (actor, shared)) = rayon::join(
+                    || self.map_full.compile_variant_if_missing(gpu, samples),
                     || {
-                        (!this.variants.contains_key(&resolved))
-                            .then(|| this.compile_variant(gpu, resolved))
+                        rayon::join(
+                            || self.actor_pbr.compile_variant_if_missing(gpu, samples),
+                            || self.compile_variant(gpu, samples),
+                        )
                     },
-                )
-            },
-        );
-        let compiled = map_variant.is_some() || actor_variant.is_some() || sampled.is_some();
-        if let Some(variant) = map_variant {
-            self.map_full.insert_variant(resolved, variant);
+                );
+                (samples, map, actor, shared)
+            })
+            .collect::<Vec<_>>();
+        for (samples, map, actor, shared) in compiled {
+            if let Some(variant) = map {
+                self.map_full.insert_variant(samples, variant);
+            }
+            if let Some(variant) = actor {
+                self.actor_pbr.insert_variant(samples, variant);
+            }
+            self.variants.insert(samples, shared);
         }
-        if let Some(variant) = actor_variant {
-            self.actor_pbr.insert_variant(resolved, variant);
-        }
-        if let Some(variant) = sampled {
-            self.variants.insert(resolved, variant);
-        }
-        compiled
     }
+
     #[must_use]
     pub fn variant(&self, samples: u32) -> &SampledPipelines {
         self.variants

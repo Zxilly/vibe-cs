@@ -344,9 +344,7 @@ impl NativeSceneEngine {
             )
         };
 
-        // Ensure pipeline variants for `samples` and `1` (for viewmodel / depth resolve) are ready.
         self.pipelines.ensure_variant(&self.gpu, samples);
-        self.pipelines.ensure_variant(&self.gpu, 1);
 
         // The host drains on worker notification. A headless engine without
         // a command pump processes completed loads at its next explicit frame.

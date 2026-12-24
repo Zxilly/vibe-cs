@@ -36,13 +36,10 @@ impl NativeSceneEngine {
 
     /// Creates an engine using an initialized [`GpuContext`] and target RGBA8 format.
     pub fn from_gpu(gpu: GpuContext, output_format: wgpu::TextureFormat) -> Self {
-        let (mut pipelines, actor_motion) = rayon::join(
+        let (pipelines, actor_motion) = rayon::join(
             || PipelineSet::new(&gpu),
             || crate::post_gpu::ActorMotionPass::new(&gpu.device),
         );
-        pipelines.compile_variant_if_missing(&gpu, 1);
-        pipelines
-            .compile_variant_if_missing(&gpu, RenderQuality::default().effective_msaa_samples());
         let (shadows, (fallback_actor_lighting, fallbacks)) = rayon::join(
             || {
                 ShadowSystem::new(
@@ -434,11 +431,8 @@ impl NativeSceneEngine {
     }
 
     pub(super) fn prewarm_pipelines(&mut self, quality: RenderQuality) {
-        let samples = self
-            .gpu
-            .resolve_sample_count(quality.effective_msaa_samples());
-        self.pipelines.ensure_variant(&self.gpu, 1);
-        self.pipelines.ensure_variant(&self.gpu, samples);
+        self.pipelines
+            .ensure_variant(&self.gpu, quality.effective_msaa_samples());
     }
 
     pub fn reset_camera_for(&mut self, viewport_id: &str) {

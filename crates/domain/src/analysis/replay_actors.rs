@@ -37,7 +37,7 @@ pub struct ReplayAim {
     pub yaw: u16,
     pub pitch: u16,
     pub weapon_drop: u8,
-    /// UNORM8 control from AimCS, independent of the locomotion crouch blend.
+    /// UNORM8 control from `AimCS`, independent of the locomotion crouch blend.
     pub crouch: u8,
 }
 
@@ -49,7 +49,7 @@ pub struct ReplayAim {
 pub struct ReplayPose {
     pub samples: Vec<ReplayPoseSample>,
     pub velocity: Option<[f32; 3]>,
-    /// Absolute skeleton yaw in degrees, independent of the AimCS task.
+    /// Absolute skeleton yaw in degrees, independent of the `AimCS` task.
     pub body_yaw: Option<f32>,
     pub aim: Option<ReplayAim>,
     /// Model-space weapon actions, including both sides of a weapon switch.

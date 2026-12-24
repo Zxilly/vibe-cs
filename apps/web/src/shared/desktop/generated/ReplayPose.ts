@@ -10,7 +10,7 @@ export type ReplayPose = {
   samples: Array<ReplayPoseSample>;
   velocity: [number, number, number] | null;
   /**
-   * Absolute skeleton yaw in degrees, independent of the AimCS task.
+   * Absolute skeleton yaw in degrees, independent of the `AimCS` task.
    */
   body_yaw: number | null;
   aim: ReplayAim | null;

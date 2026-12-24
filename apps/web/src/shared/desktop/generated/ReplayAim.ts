@@ -9,7 +9,7 @@ export type ReplayAim = {
   pitch: number;
   weapon_drop: number;
   /**
-   * UNORM8 control from AimCS, independent of the locomotion crouch blend.
+   * UNORM8 control from `AimCS`, independent of the locomotion crouch blend.
    */
   crouch: number;
 };

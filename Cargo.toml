@@ -127,6 +127,20 @@ opt-level = 3
 [profile.dev.package.wgpu]
 opt-level = 2
 
+# Encoder validation and native command recording run in the backend crates.
+[profile.dev.package.wgpu-core]
+opt-level = 2
+
+[profile.dev.package.wgpu-hal]
+opt-level = 2
+
+# The replay bakes ragdoll trajectories synchronously on the death tick.
+[profile.dev.package.rapier3d]
+opt-level = 3
+
+[profile.dev.package.parry3d]
+opt-level = 3
+
 [profile.dev.package.png]
 opt-level = 3
 

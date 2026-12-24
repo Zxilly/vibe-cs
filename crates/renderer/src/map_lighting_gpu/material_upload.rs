@@ -68,6 +68,7 @@ pub struct GpuMapMaterialExtended {
     pub no_shadow_cast: bool,
     pub uniform_buf: wgpu::Buffer,
     pub bind_group: wgpu::BindGroup,
+    pub depth_bind_group: wgpu::BindGroup,
     pub uniforms: MapMaterialUniforms,
 }
 
@@ -81,6 +82,35 @@ impl std::fmt::Debug for GpuMapMaterialExtended {
 }
 
 impl GpuMapMaterialExtended {
+    /// Only the model and flags, cutout alpha and foliage wind are needed by
+    /// map prepasses and casters. Keep the same buffer for prop and fade updates.
+    pub(crate) fn create_depth_bind_group(
+        device: &wgpu::Device,
+        pipelines: &MapFullPipelines,
+        uniforms: &wgpu::Buffer,
+        base: &wgpu::TextureView,
+        foliage: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("map-depth-mat-bg"),
+            layout: &pipelines.depth_material_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniforms.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(base),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 14,
+                    resource: wgpu::BindingResource::TextureView(foliage),
+                },
+            ],
+        })
+    }
+
     /// Builds and uploads a complete Source 2 material into `@group(1)` for `map_full.wgsl`.
     #[allow(clippy::too_many_arguments)]
     pub fn upload(
@@ -536,12 +566,20 @@ impl GpuMapMaterialExtended {
                 },
             ],
         });
+        let depth_bind_group = Self::create_depth_bind_group(
+            device,
+            pipelines,
+            &uniform_buf,
+            &state.tex_base,
+            &state.tex_foliage_vol,
+        );
         let bucket = resolve_draw_bucket(mat);
         Self {
             bucket,
             no_shadow_cast: mat.no_shadow_cast,
             uniform_buf,
             bind_group,
+            depth_bind_group,
             uniforms: state.u,
         }
     }

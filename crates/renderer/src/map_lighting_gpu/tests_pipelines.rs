@@ -427,12 +427,39 @@ fn map_full_pipelines_ibl_local_lights_sky_effects_and_ropes_compile_and_draw_on
 
     let shadows = crate::shadows_gpu::ShadowSystem::new(
         &gpu,
-        &pipelines.material_bgl,
+        &pipelines.depth_material_bgl,
         &pipelines.material_bgl,
     );
     let mut enc = gpu
         .device
         .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    {
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("map-lighting-depth-pass"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &depth_view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        pass.set_bind_group(0, &frame_bg, &[]);
+        pass.set_bind_group(1, &gpu_mat.depth_bind_group, &[]);
+        pass.set_bind_group(2, &gpu_lighting.lighting_bg, &[]);
+        pass.set_vertex_buffer(0, map_vb.slice(..));
+        pass.set_index_buffer(map_ib.slice(..), wgpu::IndexFormat::Uint32);
+        for pipeline in [
+            &variant.depth_prepass_front,
+            &variant.depth_prepass_cutout_front,
+        ] {
+            pass.set_pipeline(pipeline);
+            pass.draw_indexed(0..3, 0, 0..1);
+        }
+    }
     {
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("map-lighting-smoke-pass"),

@@ -300,7 +300,7 @@ fn combat_fx_60hz_casing_bounce_90hz_debris_c4_tempo_and_vulkan_render() {
     let maps = crate::map_lighting_gpu::MapFullPipelines::new_uncompiled(&gpu, &shadow_bgl);
     let lighting = crate::map_lighting_gpu::upload_fallback_actor_lighting(&gpu, &maps);
     let shadows =
-        crate::shadows_gpu::ShadowSystem::new(&gpu, &maps.material_bgl, &actors.material_bgl);
+        crate::shadows_gpu::ShadowSystem::new(&gpu, &maps.depth_material_bgl, &actors.material_bgl);
     let (width, height) = (128u32, 128u32);
     let hdr_tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("test-fx-hdr"),

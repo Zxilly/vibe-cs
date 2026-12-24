@@ -32,7 +32,7 @@ fn vulkan_shadow_pipelines_consumer_shader_cache_and_depth_readback_verify() {
     let actor_pipelines = ActorPbrPipelines::new(&gpu, &shadow_bgl);
     let mut shadows = ShadowSystem::new(
         &gpu,
-        &map_pipelines.material_bgl,
+        &map_pipelines.depth_material_bgl,
         &actor_pipelines.material_bgl,
     );
 
@@ -318,6 +318,13 @@ fn vulkan_shadow_pipelines_consumer_shader_cache_and_depth_readback_verify() {
         material: GpuMapMaterialExtended {
             bucket: ExtendedDrawBucket::Standard(DrawBucket::OpaqueDouble),
             no_shadow_cast: false,
+            depth_bind_group: GpuMapMaterialExtended::create_depth_bind_group(
+                &gpu.device,
+                &map_pipelines,
+                &u_buf,
+                &fallbacks.white_view,
+                &fallback_vol,
+            ),
             uniform_buf: u_buf,
             bind_group: batch_bg,
             uniforms: mat_uniforms,

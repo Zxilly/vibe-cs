@@ -137,7 +137,7 @@ pub(super) fn draw_map_shadow_batches<'a>(
             pass.set_bind_group(0, pass_bg, &[]);
             current_cutout = Some(is_cutout);
         }
-        pass.set_bind_group(1, &batch.material.bind_group, &[]);
+        pass.set_bind_group(1, &batch.material.depth_bind_group, &[]);
         if bound_vb != Some(&batch.vertex_buffer) {
             pass.set_vertex_buffer(0, batch.vertex_buffer.slice(..));
             bound_vb = Some(&batch.vertex_buffer);

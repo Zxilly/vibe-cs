@@ -115,7 +115,7 @@ fn pre_shading_sao_samples_independent_world_and_viewmodel_depth_with_white_fall
     let shadow_layout = create_shadow_sample_bgl(&gpu.device);
     let mut actors = ActorPbrPipelines::new(&gpu, &shadow_layout);
     let maps = MapFullPipelines::new(&gpu, &shadow_layout);
-    let shadows = ShadowSystem::new(&gpu, &maps.material_bgl, &actors.material_bgl);
+    let shadows = ShadowSystem::new(&gpu, &maps.depth_material_bgl, &actors.material_bgl);
     let mut stack = PostProcessStack::new(&gpu);
     let mut proxies = super::AoProxies::new(
         &gpu,

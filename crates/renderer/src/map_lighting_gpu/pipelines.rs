@@ -55,6 +55,7 @@ pub struct MapFullColorPipelines {
 pub struct MapFullPipelines {
     pub frame_bgl: wgpu::BindGroupLayout,
     pub material_bgl: wgpu::BindGroupLayout,
+    pub depth_material_bgl: wgpu::BindGroupLayout,
     pub lighting_bgl: wgpu::BindGroupLayout,
     pub sky_effect_bgl: wgpu::BindGroupLayout,
     pub rope_bgl: wgpu::BindGroupLayout,
@@ -64,6 +65,7 @@ pub struct MapFullPipelines {
     pub(super) sky_shader: wgpu::ShaderModule,
     pub(super) rope_shader: wgpu::ShaderModule,
     pub(super) map_full_pl: wgpu::PipelineLayout,
+    pub(super) map_depth_pl: wgpu::PipelineLayout,
     pub(super) sky_effect_pl: wgpu::PipelineLayout,
     pub(super) rope_pl: wgpu::PipelineLayout,
     pub(super) ambient_particle_pl: wgpu::PipelineLayout,
@@ -168,7 +170,28 @@ impl MapFullPipelines {
             ],
         });
 
-        // Group 1: Extended Material (Uniforms + 13 2D textures + 1 3D foliage noise volume)
+        // Both the full and depth-only vertex paths evaluate foliage wind.
+        let foliage = wgpu::BindGroupLayoutEntry {
+            binding: 14,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D3,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let depth_material_bgl =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("map-depth-mat-bgl"),
+                entries: &[
+                    ubo(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
+                    tex2d(1, wgpu::ShaderStages::FRAGMENT, true),
+                    foliage,
+                ],
+            });
+
+        // Group 1: Extended material used by the colour passes.
         let material_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("map-full-mat-bgl"),
             entries: &[
@@ -186,16 +209,7 @@ impl MapFullPipelines {
                 tex2d(11, wgpu::ShaderStages::FRAGMENT, true),
                 tex2d(12, wgpu::ShaderStages::FRAGMENT, true),
                 tex2d(13, wgpu::ShaderStages::FRAGMENT, true),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 14,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D3,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
+                foliage,
                 tex2d(15, wgpu::ShaderStages::FRAGMENT, true),
                 tex2d(16, wgpu::ShaderStages::FRAGMENT, true),
                 tex2d(17, wgpu::ShaderStages::FRAGMENT, true),
@@ -208,6 +222,15 @@ impl MapFullPipelines {
         // Group 2: Local IBL + Baked Local Lights + Fog + Wet Weather
         let lighting_bgl = super::lighting_layout::create_map_lighting_bgl(device);
 
+        let map_depth_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("map-depth-pl"),
+            bind_group_layouts: &[
+                Some(&frame_bgl),
+                Some(&depth_material_bgl),
+                Some(&lighting_bgl),
+            ],
+            immediate_size: 0,
+        });
         let map_full_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("map-full-pl"),
             bind_group_layouts: &[
@@ -309,6 +332,7 @@ impl MapFullPipelines {
         Self {
             frame_bgl,
             material_bgl,
+            depth_material_bgl,
             lighting_bgl,
             sky_effect_bgl,
             rope_bgl,
@@ -317,6 +341,7 @@ impl MapFullPipelines {
             sky_shader,
             rope_shader,
             map_full_pl,
+            map_depth_pl,
             sky_effect_pl,
             rope_pl,
             ambient_particle_pl,

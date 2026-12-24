@@ -221,7 +221,7 @@ impl MapFullPipelines {
         let make_depth_prepass = |label: &str, cull_mode: Option<wgpu::Face>, cutout: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
-                layout: Some(&self.map_full_pl),
+                layout: Some(&self.map_depth_pl),
                 vertex: wgpu::VertexState {
                     module: &self.map_full_shader,
                     entry_point: Some("vs_main"),

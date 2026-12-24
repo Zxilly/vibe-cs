@@ -44,7 +44,7 @@ impl NativeSceneEngine {
             || {
                 ShadowSystem::new(
                     &gpu,
-                    &pipelines.map_full.material_bgl,
+                    &pipelines.map_full.depth_material_bgl,
                     &pipelines.actor_pbr.material_bgl,
                 )
             },

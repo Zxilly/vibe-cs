@@ -63,7 +63,7 @@ fn smoke_projects_interpolated_depth_then_clears_after_the_last_cloud() {
     let actor_pipelines = ActorPbrPipelines::new(&gpu, &shadow_bgl);
     let mut shadows = ShadowSystem::new(
         &gpu,
-        &map_pipelines.material_bgl,
+        &map_pipelines.depth_material_bgl,
         &actor_pipelines.material_bgl,
     );
 

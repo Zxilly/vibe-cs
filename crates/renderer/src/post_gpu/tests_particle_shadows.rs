@@ -104,7 +104,7 @@ fn filtered_particle_blue_limits_faded_csm_independently_of_sao() {
     let layout = create_shadow_sample_bgl(device);
     let actors = ActorPbrPipelines::new(&gpu, &layout);
     let maps = MapFullPipelines::new(&gpu, &layout);
-    let mut shadows = ShadowSystem::new(&gpu, &maps.material_bgl, &actors.material_bgl);
+    let mut shadows = ShadowSystem::new(&gpu, &maps.depth_material_bgl, &actors.material_bgl);
     let camera = CameraRig::default().matrices(1.0);
     let frame = ShadowFrameInput::from_engine_mode(ShadowMode::All, &camera, glam::Vec3::Y, None);
     shadows.prepare_frame(&gpu.queue, &frame);

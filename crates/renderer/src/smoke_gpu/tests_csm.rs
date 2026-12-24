@@ -18,7 +18,7 @@ pub(super) fn test_shadow_system(gpu: &GpuContext) -> ShadowSystem {
     let layout = create_shadow_sample_bgl(&gpu.device);
     let actors = ActorPbrPipelines::new(gpu, &layout);
     let maps = MapFullPipelines::new(gpu, &layout);
-    ShadowSystem::new(gpu, &maps.material_bgl, &actors.material_bgl)
+    ShadowSystem::new(gpu, &maps.depth_material_bgl, &actors.material_bgl)
 }
 
 #[test]

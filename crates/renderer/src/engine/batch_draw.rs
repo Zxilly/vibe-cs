@@ -410,12 +410,14 @@ fn build_culled_world_bundle(
             if !shared_groups_bound {
                 encoder.set_bind_group(0, frame_bg, &[]);
                 encoder.set_bind_group(2, lighting_bg, &[]);
-                encoder.set_bind_group(3, shadow_bg, &[]);
+                if filter != BatchFilter::OpaqueDepthPrepass {
+                    encoder.set_bind_group(3, shadow_bg, &[]);
+                }
                 shared_groups_bound = true;
             }
             current_pipeline = Some(pipeline_key);
         }
-        encoder.set_bind_group(1, &batch.material.bind_group, &[]);
+        encoder.set_bind_group(1, material_bind_group(batch, filter), &[]);
         if bound_vb != Some(&batch.vertex_buffer) {
             encoder.set_vertex_buffer(0, batch.vertex_buffer.slice(..));
             bound_vb = Some(&batch.vertex_buffer);
@@ -450,6 +452,14 @@ fn build_culled_world_bundle(
     Some(Arc::new(encoder.finish(&wgpu::RenderBundleDescriptor {
         label: Some(label),
     })))
+}
+
+fn material_bind_group(batch: &GpuBatch, filter: BatchFilter) -> &wgpu::BindGroup {
+    if filter == BatchFilter::OpaqueDepthPrepass {
+        &batch.material.depth_bind_group
+    } else {
+        &batch.material.bind_group
+    }
 }
 
 fn select_batch_pipeline(
@@ -556,17 +566,19 @@ fn draw_batch_list_with_overlay_mode<'a>(
         if current_pipeline != Some(pipeline_key) {
             let pipeline = select_batch_pipeline(pipelines, bucket, batch.overlay, filter);
             pass.set_pipeline(pipeline);
-            // Every map-full / depth-prepass pipeline shares the same layout for groups 0, 2 and 3.
+            // All buckets within one filter share their pass bindings.
             if !shared_groups_bound {
                 pass.set_bind_group(0, frame_bg, &[]);
                 pass.set_bind_group(2, lighting_bg, &[]);
-                pass.set_bind_group(3, shadow_bg, &[]);
+                if filter != BatchFilter::OpaqueDepthPrepass {
+                    pass.set_bind_group(3, shadow_bg, &[]);
+                }
                 shared_groups_bound = true;
             }
             current_pipeline = Some(pipeline_key);
         }
 
-        pass.set_bind_group(1, &batch.material.bind_group, &[]);
+        pass.set_bind_group(1, material_bind_group(batch, filter), &[]);
         if bound_vb != Some(&batch.vertex_buffer) {
             pass.set_vertex_buffer(0, batch.vertex_buffer.slice(..));
             bound_vb = Some(&batch.vertex_buffer);

@@ -84,7 +84,7 @@ fn static_sun_cache_reuses_cascades_during_follow_camera_motion() {
     let shadow_bgl = create_shadow_sample_bgl(&gpu.device);
     let map = MapFullPipelines::new(&gpu, &shadow_bgl);
     let actors = ActorPbrPipelines::new(&gpu, &shadow_bgl);
-    let mut shadows = ShadowSystem::new(&gpu, &map.material_bgl, &actors.material_bgl);
+    let mut shadows = ShadowSystem::new(&gpu, &map.depth_material_bgl, &actors.material_bgl);
     let camera = |x| {
         let eye = Vec3::new(x, 0.0, 0.0);
         let fov_y_rad = std::f32::consts::FRAC_PI_2;

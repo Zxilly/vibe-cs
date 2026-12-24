@@ -38,7 +38,7 @@ struct ActorPbrMaterialShadowUniforms {
 @group(0) @binding(0) var<uniform> pass_u: ShadowPassUniforms;
 @group(0) @binding(1) var shadow_alpha_sampler: sampler;
 
-// Map / dynamic prop batch bindings (matches `MapFullPipelines::material_bgl`)
+// Map / dynamic prop batch bindings (matches `MapFullPipelines::depth_material_bgl`)
 @group(1) @binding(0) var<uniform> batch: MapMaterialShadowUniforms;
 @group(1) @binding(1) var tex_base: texture_2d<f32>;
 

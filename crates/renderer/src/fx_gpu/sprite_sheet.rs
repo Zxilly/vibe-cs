@@ -165,15 +165,8 @@ impl GpuSpriteSheet {
             false,
             gpu.has_bc_compression,
         );
-        let mut sheet = Self::from_native_with_layers(
-            gpu,
-            layout,
-            base,
-            true,
-            view.as_ref(),
-            layer,
-            label,
-        );
+        let mut sheet =
+            Self::from_native_with_layers(gpu, layout, base, true, view.as_ref(), layer, label);
         if sheet.has_native_texture && view.is_some() {
             sheet.motion = Some(MotionAtlas {
                 sequences: flow.sheet.sequences.clone(),

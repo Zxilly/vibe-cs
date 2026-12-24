@@ -682,9 +682,11 @@ fn engine_world_publishes_ranked_clusters_and_resolved_targets() {
             mapped_at_creation: false,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         });
-        encoder.copy_buffer_to_buffer(grid, 0, &read, 0, grid.size());
+        encoder
+            .tail
+            .copy_buffer_to_buffer(grid, 0, &read, 0, grid.size());
         drop(clusters);
-        engine.gpu.queue.submit([encoder.finish()]);
+        engine.gpu.queue.submit(encoder.finish());
         read.slice(..)
             .map_async(wgpu::MapMode::Read, |r| r.unwrap());
         engine
@@ -721,7 +723,7 @@ fn engine_world_publishes_ranked_clusters_and_resolved_targets() {
     engine.session_mut(id_b).quality.msaa_samples = 1;
     let epoch_before_b = engine.map.as_ref().unwrap().cull_epoch;
     let (enc_b, ..) = engine.encode_full_frame_for(id_b, 64, 64, 0.0);
-    engine.gpu.queue.submit([enc_b.finish()]);
+    engine.gpu.queue.submit(enc_b.finish());
     let epoch_after_b = engine.map.as_ref().unwrap().cull_epoch;
     assert!(epoch_after_b > epoch_before_b);
     let world_a = &engine.sessions[id].targets.as_ref().unwrap().world_passes;
@@ -736,7 +738,7 @@ fn engine_world_publishes_ranked_clusters_and_resolved_targets() {
         "Viewport A cluster cache must invalidate when Viewport B bumps map.cull_epoch"
     );
     let (enc_a2, ..) = engine.encode_full_frame_for(id, 64, 64, 0.0);
-    engine.gpu.queue.submit([enc_a2.finish()]);
+    engine.gpu.queue.submit(enc_a2.finish());
     let world_a = &engine.sessions[id].targets.as_ref().unwrap().world_passes;
     assert!(
         world_a

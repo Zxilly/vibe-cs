@@ -236,7 +236,7 @@ impl NativeViewportSurface {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        mut encoder: wgpu::CommandEncoder,
+        mut encoder: super::FrameCommands,
         output_view: &wgpu::TextureView,
         width: u32,
         height: u32,
@@ -264,7 +264,7 @@ impl NativeViewportSurface {
                     wgpu::CurrentSurfaceTexture::Success(tex)
                     | wgpu::CurrentSurfaceTexture::Suboptimal(tex) => tex,
                     other => {
-                        queue.submit(Some(encoder.finish()));
+                        queue.submit(encoder.finish());
                         return Err(format!(
                             "swapchain acquire failed after reconfigure: {other:?}"
                         ));
@@ -272,11 +272,11 @@ impl NativeViewportSurface {
                 }
             }
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
-                queue.submit(Some(encoder.finish()));
+                queue.submit(encoder.finish());
                 return Ok(None);
             }
             wgpu::CurrentSurfaceTexture::Validation => {
-                queue.submit(Some(encoder.finish()));
+                queue.submit(encoder.finish());
                 return Err("swapchain validation error during acquire".to_owned());
             }
         };
@@ -306,7 +306,7 @@ impl NativeViewportSurface {
             .create_view(&wgpu::TextureViewDescriptor::default());
 
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.tail.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("native-surface-blit-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &surf_view,
@@ -330,7 +330,7 @@ impl NativeViewportSurface {
         let recorded = Instant::now();
         let commands = encoder.finish();
         let finished = Instant::now();
-        queue.submit(Some(commands));
+        queue.submit(commands);
         let submitted = Instant::now();
         queue.present(frame);
         let presented = Instant::now();
@@ -410,7 +410,7 @@ impl super::NativeSceneEngine {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn finish_frame_present(
         &mut self,
-        encoder: wgpu::CommandEncoder,
+        encoder: super::FrameCommands,
         viewport_id: &str,
         output_w: u32,
         output_h: u32,

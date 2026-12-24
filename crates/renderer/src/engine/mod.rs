@@ -12,6 +12,7 @@ mod cosmetics;
 mod decals_stage;
 mod depth_prepass;
 mod depth_pyramid;
+mod frame_commands;
 mod headless;
 pub(crate) mod jitter;
 mod karis_resolve;
@@ -61,6 +62,7 @@ use crate::{
 };
 
 use self::cosmetics::resolve_model_ref_parts;
+use self::frame_commands::FrameCommands;
 pub(crate) use self::types::compute_aperture_rect;
 pub use self::{
     session::ViewportSession,
@@ -167,38 +169,24 @@ impl NativeSceneEngine {
         )
     }
 
-    pub(super) fn encode_full_frame_for(
+    fn encode_full_frame_for(
         &mut self,
         viewport_id: &str,
         css_width: u32,
         css_height: u32,
         dt_sec: f32,
-    ) -> (
-        wgpu::CommandEncoder,
-        u32,
-        u32,
-        Instant,
-        Instant,
-        [Instant; 8],
-    ) {
+    ) -> (FrameCommands, u32, u32, Instant, Instant, [Instant; 8]) {
         self.encode_frame(viewport_id, css_width, css_height, dt_sec, false)
     }
 
-    pub(super) fn encode_frame(
+    fn encode_frame(
         &mut self,
         viewport_id: &str,
         css_width: u32,
         css_height: u32,
         dt_sec: f32,
         live_present: bool,
-    ) -> (
-        wgpu::CommandEncoder,
-        u32,
-        u32,
-        Instant,
-        Instant,
-        [Instant; 8],
-    ) {
+    ) -> (FrameCommands, u32, u32, Instant, Instant, [Instant; 8]) {
         self.encode_world_frame(
             viewport_id,
             css_width,
@@ -217,14 +205,7 @@ impl NativeSceneEngine {
         dt_sec: f32,
         live_present: bool,
         world: &WorldFrameInputs<'_>,
-    ) -> (
-        wgpu::CommandEncoder,
-        u32,
-        u32,
-        Instant,
-        Instant,
-        [Instant; 8],
-    ) {
+    ) -> (FrameCommands, u32, u32, Instant, Instant, [Instant; 8]) {
         let t_frame_start = Instant::now();
         let _ = self.ensure_viewport(viewport_id);
         self.refresh_replay_snapshot(viewport_id, t_frame_start, live_present);
@@ -240,7 +221,7 @@ impl NativeSceneEngine {
                 &WorldFrameInputs::default(),
                 Instant::now(),
             );
-            self.gpu.queue.submit([encoder.finish()]);
+            self.gpu.queue.submit(encoder.finish());
             self.resume_after_flash_prime(viewport_id);
         }
         self.encode_world_frame_body(
@@ -262,14 +243,7 @@ impl NativeSceneEngine {
         dt_sec: f32,
         world: &WorldFrameInputs<'_>,
         t_frame_start: Instant,
-    ) -> (
-        wgpu::CommandEncoder,
-        u32,
-        u32,
-        Instant,
-        Instant,
-        [Instant; 8],
-    ) {
+    ) -> (FrameCommands, u32, u32, Instant, Instant, [Instant; 8]) {
         let mut stage_marks = [t_frame_start; 8];
 
         // ── 1. Step camera, compute render/output dimensions, aperture & mode ──
@@ -510,12 +484,12 @@ impl NativeSceneEngine {
         );
         let t_encode_start = Instant::now();
         stage_marks[7] = t_encode_start;
-        let mut encoder = self
-            .gpu
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("vibe-cs-full-frame-encoder"),
-            });
+        // Native temporal upscalers submit work mid-frame. Keep their input
+        // passes in the same encoder so dispatch cannot overtake its producers.
+        let mut commands = FrameCommands::new(
+            &self.gpu.device,
+            self.map.is_some() && !quality.temporal_upscaler_active(),
+        );
 
         {
             let resolve = |model: &types::ModelRef| {
@@ -580,19 +554,22 @@ impl NativeSceneEngine {
                         .shadow_skin_bind_group(&self.gpu.device, self.shadows.actor_skin_bgl()),
                 });
             self.shadows.render_map_shadows(
-                &mut encoder,
+                &mut commands.tail,
                 self.map.as_ref(),
                 actor_shadow_list,
                 viewmodel_shadow_list,
                 &session.smoke_system,
             );
 
+            if run_depth_prepass {
+                commands.split(&self.gpu.device, "vibe-cs-clusters-depth-sao");
+            }
             let world_vis_ranges: &[BatchVisibilityResult] = self
                 .map
                 .as_ref()
                 .map_or(&[], |m| m.visibility.last_results());
             self.encode_world_passes(
-                &mut encoder,
+                &mut commands,
                 viewport_id,
                 aperture,
                 &cam,
@@ -605,7 +582,7 @@ impl NativeSceneEngine {
             );
             self.pass_trace.mark("world");
             self.encode_water_and_pre_smoke_vfx(
-                &mut encoder,
+                &mut commands.tail,
                 viewport_id,
                 aperture,
                 samples,
@@ -618,8 +595,9 @@ impl NativeSceneEngine {
         }
 
         self.pass_trace.mark("smoke-post-overlay");
-        let encoder = self.encode_smoke_post_and_overlay(
-            encoder,
+        commands.split(&self.gpu.device, "vibe-cs-smoke-post-overlay");
+        commands.tail = self.encode_smoke_post_and_overlay(
+            commands.tail,
             viewport_id,
             &cam,
             aperture,
@@ -643,7 +621,7 @@ impl NativeSceneEngine {
         self.pass_trace.finish_frame();
         self.actor_prep = actors;
         (
-            encoder,
+            commands,
             output_w,
             output_h,
             t_frame_start,

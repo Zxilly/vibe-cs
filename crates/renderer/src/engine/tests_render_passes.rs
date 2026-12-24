@@ -19,7 +19,7 @@ use crate::{
 };
 
 use super::super::{
-    NativeSceneEngine,
+    FrameCommands, NativeSceneEngine,
     types::{DEFAULT_VIEWPORT_ID, ModelRef, RenderQuality, compute_aperture_rect},
 };
 
@@ -33,10 +33,11 @@ struct Pixel {
 // Probe the actual sampled depth and HDR views without extra production texture usages.
 fn read_scene(
     gpu: &GpuContext,
-    mut encoder: wgpu::CommandEncoder,
+    mut commands: FrameCommands,
     color: &wgpu::TextureView,
     depth: &wgpu::TextureView,
 ) -> Vec<Pixel> {
+    let encoder = &mut commands.tail;
     let device = &gpu.device;
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("test-hdr-depth-probe"),
@@ -110,7 +111,7 @@ fn read_scene(
         pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
     }
     encoder.copy_buffer_to_buffer(&result, 0, &staging, 0, size);
-    gpu.queue.submit(Some(encoder.finish()));
+    gpu.queue.submit(commands.finish());
     let slice = staging.slice(..);
     slice.map_async(wgpu::MapMode::Read, |result| {
         result.expect("map test pixels");
@@ -239,13 +240,10 @@ fn viewmodel_gpu_preserves_hardware_coverage_and_resolves_cutout_depth() {
         let targets = engine.sessions[viewport].targets.as_ref().unwrap();
         assert_eq!(targets.vm_msaa.is_some(), samples > 1);
         let scene_alpha = if samples > 1 { 0.75 } else { 1.0 };
-        let mut encoder = engine
-            .gpu
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let mut encoder = FrameCommands::new(&engine.gpu.device, false);
         // The scene already contains volumetric smoke at this point in the frame.
         {
-            let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let _pass = encoder.tail.begin_render_pass(&wgpu::RenderPassDescriptor {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &targets.resolve_hdr_view,
                     depth_slice: None,
@@ -264,7 +262,7 @@ fn viewmodel_gpu_preserves_hardware_coverage_and_resolves_cutout_depth() {
             });
         }
         engine.encode_viewmodel_and_muzzle(
-            &mut encoder,
+            &mut encoder.tail,
             viewport,
             aperture,
             Some(&ModelRef::DefaultCt),

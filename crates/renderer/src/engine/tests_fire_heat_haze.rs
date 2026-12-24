@@ -8,7 +8,7 @@ use crate::{
 };
 
 use super::{
-    super::super::{types::compute_aperture_rect, uniforms_stage::FrameDrawPrep},
+    super::super::{FrameCommands, types::compute_aperture_rect, uniforms_stage::FrameDrawPrep},
     DEFAULT_VIEWPORT_ID, NativeSceneEngine, Pixel, quality, read_scene, supported_samples,
 };
 
@@ -102,10 +102,7 @@ fn fire_gpu_native_scene_copies_opaque_hdr_for_active_heat_haze() {
                 &targets.resolve_hdr_view,
                 targets.sampled_depth_view(),
             );
-            let encoder = engine
-                .gpu
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            let encoder = FrameCommands::new(&engine.gpu.device, false);
             let opaque = read_scene(
                 &engine.gpu,
                 encoder,
@@ -148,10 +145,7 @@ fn render_flames_without_haze(
     let viewport = DEFAULT_VIEWPORT_ID;
     let session = &engine.sessions[viewport];
     let targets = session.targets.as_ref().unwrap();
-    let mut encoder = engine
-        .gpu
-        .device
-        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    let mut encoder = FrameCommands::new(&engine.gpu.device, false);
     engine.encode_shadow_and_opaque_passes(
         &mut encoder,
         viewport,
@@ -169,7 +163,7 @@ fn render_flames_without_haze(
         },
     );
     {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.tail.begin_render_pass(&wgpu::RenderPassDescriptor {
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: targets
                     .msaa_hdr_view
@@ -191,10 +185,10 @@ fn render_flames_without_haze(
         });
         session.fire_system.render_field(&mut pass);
     }
-    targets.resolve_msaa_hdr(&mut encoder);
+    targets.resolve_msaa_hdr(&mut encoder.tail);
     session.fire_system.encode_sprites(
         &engine.gpu.device,
-        &mut encoder,
+        &mut encoder.tail,
         &targets.inferno_influence_view,
         &targets.resolve_hdr_view,
         [0, 0, edge, edge],
@@ -278,10 +272,7 @@ fn smoke_hides_distant_fire_but_preserves_nearby_fire_and_bloom() {
             };
             let direct = probe(encoder, &targets.resolve_hdr_view);
             let bloom = probe(
-                engine
-                    .gpu
-                    .device
-                    .create_command_encoder(&wgpu::CommandEncoderDescriptor::default()),
+                FrameCommands::new(&engine.gpu.device, false),
                 &targets.fire_bloom_view,
             );
             [direct, bloom]

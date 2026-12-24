@@ -500,7 +500,7 @@ impl NativeSceneEngine {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn finish_frame_readback(
         &mut self,
-        mut encoder: wgpu::CommandEncoder,
+        mut encoder: super::FrameCommands,
         viewport_id: &str,
         output_w: u32,
         output_h: u32,
@@ -511,7 +511,7 @@ impl NativeSceneEngine {
         // Copy final RGBA8 frame into CPU readback staging buffer.
         let session = self.sessions.get(viewport_id).expect("session exists");
         let targets = session.targets.as_ref().expect("targets initialized");
-        encoder.copy_texture_to_buffer(
+        encoder.tail.copy_texture_to_buffer(
             targets.output_tex.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
                 buffer: &targets.staging_buf,
@@ -527,7 +527,7 @@ impl NativeSceneEngine {
                 depth_or_array_layers: 1,
             },
         );
-        self.gpu.queue.submit(Some(encoder.finish()));
+        self.gpu.queue.submit(encoder.finish());
         let t_submitted = Instant::now();
 
         let slice = targets.staging_buf.slice(..);

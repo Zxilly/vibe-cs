@@ -45,7 +45,7 @@ impl NativeSceneEngine {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn encode_shadow_and_opaque_passes(
         &self,
-        encoder: &mut wgpu::CommandEncoder,
+        commands: &mut super::FrameCommands,
         viewport_id: &str,
         aperture: ApertureRect,
         _width: u32,
@@ -60,7 +60,7 @@ impl NativeSceneEngine {
             .camera
             .matrices(aperture.scene_aspect);
         self.encode_world_passes(
-            encoder,
+            commands,
             viewport_id,
             aperture,
             &cam,
@@ -76,7 +76,7 @@ impl NativeSceneEngine {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn encode_world_passes<'a>(
         &'a self,
-        encoder: &mut wgpu::CommandEncoder,
+        commands: &mut super::FrameCommands,
         viewport_id: &str,
         aperture: ApertureRect,
         cam: &CameraMatrices,
@@ -87,6 +87,7 @@ impl NativeSceneEngine {
         shadow_cosmetic_draws: &'a [ShadowCosmeticDraw<'a>],
         draw_prep: &'a FrameDrawPrep,
     ) {
+        let encoder = &mut commands.tail;
         let session = &self.sessions[viewport_id];
         let targets = session
             .targets
@@ -227,6 +228,8 @@ impl NativeSceneEngine {
                 (None, None)
             };
 
+        commands.split(device, "vibe-cs-world-water-transparency");
+        let encoder = &mut commands.tail;
         // #13 Static Opaque + Dynamic Props, #14 Static Overlays, #8 Inferno Upscale.
         {
             let mut pass = targets.world_pass(

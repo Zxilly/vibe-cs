@@ -6,6 +6,56 @@ use crate::{
 
 use super::*;
 
+fn triangle_batch(positions: Vec<[f32; 3]>, triangle: [u32; 3]) -> MapRenderBatch {
+    MapRenderBatch {
+        distance_fade: None,
+        material: String::new(),
+        surface: surface(),
+        response: MapMaterialResponse::default(),
+        overlay: false,
+        overlay_order: 0,
+        positions,
+        normals: Vec::new(),
+        tangents: Vec::new(),
+        uvs: Vec::new(),
+        tints: Vec::new(),
+        uvs2: Vec::new(),
+        paint: Vec::new(),
+        colors: Vec::new(),
+        light: BatchLight::Vertex(Vec::new()),
+        triangles: vec![triangle],
+    }
+}
+
+#[test]
+fn actor_grid_matches_serial_sampling_across_partial_slices_and_a_short_last_chunk() {
+    let far = [26., 24., 22.].map(|n| n * ACTOR_GRID_STEP);
+    let mut source = source(atlas(2, |x, _| FACES[usize::from(x)]));
+    let probes = load(
+        &mut source,
+        &[
+            volume([0.; 3], [0; 3], [4, 4, 1]),
+            volume(far, [4, 0, 0], [4, 4, 1]),
+        ],
+        None,
+    );
+    let batches = [triangle_batch(
+        vec![[0.; 3], [0., far[1], 0.], far],
+        [0, 1, 2],
+    )];
+    let sample = |threads| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| probes.actor_lighting(&batches).unwrap())
+    };
+    let serial = sample(1);
+    assert_eq!(serial.dimensions, [29, 27, 25]);
+    assert_ne!(serial.data.first(), serial.data.last());
+    assert_eq!(sample(4), serial);
+}
+
 #[test]
 fn bakes_each_vertex_with_the_area_weighted_normal_of_its_faces() {
     // A floor triangle and a wall a quarter of its size share an edge.
@@ -28,24 +78,7 @@ fn bakes_each_vertex_with_the_area_weighted_normal_of_its_faces() {
     let mut source = source(atlas(1, |_, face| FACES[face]));
     let probes = load(&mut source, &[volume([0.0; 3], [0; 3], [4, 4, 1])], None);
     for (triangle, face) in [([0, 1, 2], 2), ([0, 2, 1], 5)] {
-        let mut batch = MapRenderBatch {
-            distance_fade: None,
-            material: String::new(),
-            surface: surface(),
-            response: MapMaterialResponse::default(),
-            overlay: false,
-            overlay_order: 0,
-            positions: positions[..3].to_vec(),
-            normals: Vec::new(),
-            tangents: Vec::new(),
-            uvs: Vec::new(),
-            tints: Vec::new(),
-            uvs2: Vec::new(),
-            paint: Vec::new(),
-            colors: Vec::new(),
-            light: BatchLight::Vertex(Vec::new()),
-            triangles: vec![triangle],
-        };
+        let mut batch = triangle_batch(positions[..3].to_vec(), triangle);
         // All three corners stay inside the box when lifted off the surface.
         assert_eq!(probes.bake(&mut Blocks::new(), &mut batch), 0);
         let expected = encode(Sample {

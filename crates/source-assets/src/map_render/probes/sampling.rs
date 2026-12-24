@@ -1,4 +1,6 @@
 //! Probe volume sampling, vertex baking, actor grids, and native `RGB9_E5` extraction.
+use rayon::prelude::*;
+
 use crate::{
     Result,
     bc6h::decode_bc6h_block,
@@ -62,11 +64,18 @@ impl Probes {
         if !step.is_finite() {
             return None;
         }
-        let mut blocks = Blocks::new();
-        let mut data = Vec::with_capacity(dimensions.iter().product::<u32>() as usize);
-        for z in 0..dimensions[2] {
-            for y in 0..dimensions[1] {
-                for x in 0..dimensions[0] {
+        let [width, height, depth] = dimensions.map(|n| n as usize);
+        let mut data = vec![[0; 4]; width * height * depth];
+        // Each sampler keeps a 7.5 MiB block cache. Budget at least 4096
+        // cells per cache and split whole rows across the map workers.
+        let chunks = (data.len() / 4096).clamp(1, rayon::current_num_threads());
+        let rows_per_chunk = (height * depth).div_ceil(chunks);
+        let fill = |(index, cells): (usize, &mut [[u8; 4]])| {
+            let mut blocks = Blocks::new();
+            for (offset, row) in cells.chunks_exact_mut(width).enumerate() {
+                let line = index * rows_per_chunk + offset;
+                let (y, z) = (line % height, line / height);
+                for (x, cell) in row.iter_mut().enumerate() {
                     #[allow(
                         clippy::cast_precision_loss,
                         reason = "the grid has at most 262144 cells"
@@ -75,14 +84,21 @@ impl Probes {
                         std::array::from_fn(|axis| origin[axis] + [x, y, z][axis] as f32 * step);
                     let (a, _) = self.sample(&mut blocks, point, [DIAGONAL; 3]);
                     let (b, _) = self.sample(&mut blocks, point, [-DIAGONAL; 3]);
-                    data.push(encode_grid(Sample {
+                    *cell = encode_grid(Sample {
                         irradiance: std::array::from_fn(|i| {
                             f32::midpoint(a.irradiance[i], b.irradiance[i])
                         }),
                         sun: a.sun,
-                    }));
+                    });
                 }
             }
+        };
+        if chunks == 1 {
+            fill((0, &mut data));
+        } else {
+            data.par_chunks_mut(width * rows_per_chunk)
+                .enumerate()
+                .for_each(fill);
         }
         Some(ActorLighting {
             origin,

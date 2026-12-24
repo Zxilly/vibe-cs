@@ -19,6 +19,8 @@ fn consecutive_frames_preserve_the_exact_death_tick_and_full_ragdoll_on_the_wire
     replay.fidelity.start_tick = 9;
     replay.fidelity.end_tick = 11;
     replay.fidelity.dynamic_props = None;
+    // The shared fixture tracks dropped weapons through tick 22, beyond this three-tick clip.
+    replay.death_events[0].dropped_weapons.clear();
     replay.bullet_traces.clear();
     replay.he_detonations.clear();
     replay.frames[1].weapon_fires.pop();

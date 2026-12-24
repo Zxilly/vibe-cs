@@ -1203,6 +1203,7 @@ fn eval_baked_local_lights(
     shadow_sample: vec4<f32>,
     has_transmissive: bool,
     trans_normal: vec3<f32>,
+    generic_specular: bool,
 ) -> LocalLightsOut {
     let count = min(u32(lighting.ibl_flags.w + 0.5), MAX_ACTIVE_LOCAL_LIGHTS);
     let cluster = local_light_cluster(world_pos);
@@ -1210,7 +1211,7 @@ fn eval_baked_local_lights(
     var diffuse = vec3<f32>(0.0);
     var specular = vec3<f32>(0.0);
     var transmitted = vec3<f32>(0.0);
-    let ndotv = clamp(dot(normal, view_dir), 0.0, 1.0);
+    let ndotv = max(0.0, dot(spec_normal, view_dir));
 
     for (var k: u32 = 0u; k < iter_count; k = k + 1u) {
         let i = local_light_slot(cluster, k);
@@ -1349,9 +1350,16 @@ fn eval_baked_local_lights(
             let h = normalize(light_dir + view_dir); // :1620
             let ndoth = dot(h, spec_normal); // :1621 dot(H, n2)
             let l_ldoth = max(0.0, dot(light_dir, h)); // :1622
-            let l_r4 = (l_r * l_r) * (l_r * l_r); // :1624-1625
-            let l_d = ((ndoth * ndoth) * (l_r4 - 1.0)) + 1.0; // :1626
-            specular = specular + (f0 * (l_r4 / (((l_d * l_d) * (l_ldoth * l_ldoth)) * ((l_r * 4.0) + 2.0)))) * ndotl * rad; // :1627
+            if (generic_specular) {
+                // csgo_lightmappedgeneric quality one, dyn 4 (_9842, _24199).
+                // Local lights share the sun BRDF but have their own roughness floor.
+                let brdf = csgo_sun_fresnel(f0, l_ldoth) * csgo_sun_ggx(l_r, ndoth, ndotl, ndotv);
+                specular += brdf * ndotl * rad;
+            } else {
+                let l_r4 = (l_r * l_r) * (l_r * l_r); // :1624-1625
+                let l_d = ((ndoth * ndoth) * (l_r4 - 1.0)) + 1.0; // :1626
+                specular = specular + (f0 * (l_r4 / (((l_d * l_d) * (l_ldoth * l_ldoth)) * ((l_r * 4.0) + 2.0)))) * ndotl * rad; // :1627
+            }
         }
     }
 
@@ -1971,7 +1979,7 @@ fn shade_glass(in: VertexOutput, geom_n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, 
     let r2 = r * r;
     let r4 = r2 * r2;
     let d = no_h * no_h * (r4 - 1.0) + 1.0;
-    let local = eval_baked_local_lights(in.world_pos, n, n, 0.0, v, r, f0, vec4<f32>(0.0), false, geom_n);
+    let local = eval_baked_local_lights(in.world_pos, n, n, 0.0, v, r, f0, vec4<f32>(0.0), false, geom_n, false);
     var specular = local.specular;
     let no_l = max(0.0, dot(n, l));
     if (no_l > 0.0) {
@@ -2958,6 +2966,7 @@ fn shade_surface(in: VertexOutput, front_facing: bool) -> vec4<f32> {
         shadow_sample,
         has_transmissive,
         base_n,
+        is_generic && direct_specular,
     );
     let sun_light = frame.sun_color.rgb * (sun_vis * sun_gate); // :1361 _16809 = PVL._m9 * shadow (gated by :1317)
     var direct_diffuse = sun_diff * sun_light + local_out.diffuse; // :1363 _24880 (+ local _16324)

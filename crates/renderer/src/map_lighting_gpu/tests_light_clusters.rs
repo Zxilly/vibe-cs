@@ -47,10 +47,26 @@ fn probe_shader(src: &str) -> String {
         "@group(2) @binding(15) var<uniform> light_clusters",
         "return (cell[k >> 2u] >> ((k & 3u) * 8u)) & 0xFFu;\n}",
     );
+    let shading = shader_slice(
+        src,
+        "struct LocalLightsOut {",
+        "return LocalLightsOut(diffuse, specular, transmitted);\n}",
+    );
+    let shadow = crate::shadows_gpu::SHADOW_SAMPLE_WGSL;
+    let ggx = shader_slice(shadow, "fn csgo_sun_ggx(", "\n}");
+    let fresnel = shader_slice(shadow, "fn csgo_sun_fresnel(", "\n}");
     format!(
         "{light}\n{uniforms}\n@group(2) @binding(0) var<uniform> lighting: LightingUniforms;\n\
-         @group(2) @binding(6) var<storage, read> local_lights: array<GpuLocalLight>;\n{lookup}\n{}",
+         @group(2) @binding(6) var<storage, read> local_lights: array<GpuLocalLight>;\n\
+         {lookup}\n{ggx}\n{fresnel}\n{shading}\n{}",
         r"
+// Unshadowed omnidirectional lights, no cookie or barn projection.
+struct ProbeFrame { sky_color: vec4<f32>, };
+const frame = ProbeFrame(vec4<f32>(0.0));
+fn sample_local_shadow_atlas(i: i32, p: vec3<f32>, n: vec3<f32>) -> f32 { return 1.0; }
+fn project_cookie(layer: i32, ndc: vec2<f32>) -> vec3<f32> { return vec3<f32>(1.0); }
+fn soft_edge(p: vec2<f32>, core: vec2<f32>, roundness: f32) -> f32 { return 1.0; }
+
 @group(0) @binding(0) var<storage, read> probes: array<vec4<f32>>;
 @group(0) @binding(1) var<storage, read_write> out_words: array<u32>;
 
@@ -73,9 +89,14 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             mask = mask | (1u << u32(lt.weight_pad.z + 0.5));
         }
     }
-    out_words[gid.x * 3u] = mask;
-    out_words[gid.x * 3u + 1u] = visited;
-    out_words[gid.x * 3u + 2u] = bitcast<u32>(cluster);
+    let n = vec3<f32>(0., 0., 1.);
+    let v = vec3<f32>(-0.8, 0., 0.6);
+    let lit = eval_baked_local_lights(p, n, n, 0., v, 0.25, vec3<f32>(0.04),
+        vec4<f32>(0.), false, n, (gid.x & 1u) == 0u);
+    out_words[gid.x * 4u] = mask;
+    out_words[gid.x * 4u + 1u] = visited;
+    out_words[gid.x * 4u + 2u] = bitcast<u32>(cluster);
+    out_words[gid.x * 4u + 3u] = bitcast<u32>(lit.specular.x / lit.diffuse.x);
 }
 "
     )
@@ -125,11 +146,12 @@ fn clustered_local_lights_shade_beyond_sixteen_on_vulkan() {
     let template = lighting.baked_local_lights[1].clone();
     lighting.baked_local_lights = (0..LIGHT_COUNT)
         .map(|i| {
-            let w = light_world(i);
+            let w = light_world(i) + Vec3::new(4.0, 0.0, 3.0);
             let mut lt = template.clone();
             // Source (Z-up) -> world (Y-up): world = (sx, sz, -sy).
             lt.position = [w.x, -w.z, w.y];
             lt.range = LIGHT_RANGE;
+            lt.min_roughness = 0.5;
             lt.baked_shadow_index = None;
             lt
         })
@@ -196,7 +218,7 @@ fn clustered_local_lights_shade_beyond_sixteen_on_vulkan() {
         contents: bytemuck::cast_slice(&probes),
         usage: wgpu::BufferUsages::STORAGE,
     });
-    let out_size = (LIGHT_COUNT * 3 * 4) as u64;
+    let out_size = (LIGHT_COUNT * 4 * 4) as u64;
     let out_buf = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("probe-out"),
         size: out_size,
@@ -263,8 +285,8 @@ fn clustered_local_lights_shade_beyond_sixteen_on_vulkan() {
     )
     .to_vec();
 
-    for i in 0..LIGHT_COUNT {
-        let (mask, visited, cluster) = (words[i * 3], words[i * 3 + 1], words[i * 3 + 2] as i32);
+    for (i, &[mask, visited, cluster, ratio]) in words.as_chunks::<4>().0.iter().enumerate() {
+        let cluster = cluster as i32;
         assert!(cluster >= 0, "probe {i} must resolve to a cluster cell");
         assert_eq!(
             mask,
@@ -275,5 +297,14 @@ fn clustered_local_lights_shade_beyond_sixteen_on_vulkan() {
             (visited as usize) < LIGHT_COUNT / 2,
             "probe {i} iterated {visited} lights; cluster culling must skip distant lights"
         );
+        // N.H = 1, N.L = N.V = L.H = 0.6. The light raises roughness to
+        // 0.5, so D = 16 and k = 0.28125. Dividing cancels attenuation.
+        let expected = if i.is_multiple_of(2) {
+            (0.04 + 0.96 * 0.4_f32.powi(5)) * 16.0 / (4.0 * 0.7125 * 0.7125)
+        } else {
+            0.04 * 16.0 / (0.6 * 0.6 * 4.0)
+        };
+        let measured = f32::from_bits(ratio);
+        assert!((measured - expected).abs() < 1e-4, "probe {i}: {measured}");
     }
 }

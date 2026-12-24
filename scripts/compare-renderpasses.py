@@ -41,6 +41,8 @@ except ImportError as exc:  # pragma: no cover - exercised by the CLI only
 
 
 PASS_SUFFIXES = {".png", ".tga", ".exr", ".jpg", ".jpeg"}
+EXR_HEADER_LIMIT = 64 * 1024
+EXR_COORDINATE_LIMIT = (2**31 - 1) // 2  # OpenEXRCore validate_image_dimensions
 IGNORED_PARTS = {"diff", "__pycache__"}
 IDENTITY_FIELDS = (
     "gameBuild",
@@ -192,52 +194,45 @@ def percentile(values: list[int], fraction: float) -> int:
 
 
 def exr_dimensions(path: Path) -> list[int] | None:
-    """Read an OpenEXR data-window size without requiring an EXR decoder.
-
-    Pillow builds in CI commonly omit OpenEXR support.  The header is still
-    useful for proving that two depth captures have the same extent, and the
-    encoded-byte fallback below can establish an exact match when their SHA256
-    digests are equal.  Malformed or non-EXR input deliberately returns None.
-    """
+    """Read a single-part OpenEXR data window without decoding the pixels."""
     try:
         with path.open("rb") as stream:
-            if stream.read(4) != b"\x76\x2f\x31\x01":
+            header = stream.read(EXR_HEADER_LIMIT)
+        magic, version = struct.unpack_from("<II", header)
+        # Single-part images can use tiles (0x200) and long names (0x400).
+        if magic != 20_000_630 or (version & ~(0x200 | 0x400)) != 2:
+            return None
+        name_limit = 255 if version & 0x400 else 31
+        dimensions = None
+        offset = 8
+        while True:
+            name_end = header.index(b"\0", offset, offset + name_limit + 1)
+            if name_end == offset:
+                # Even attributes after dataWindow must fit before the terminator.
+                return dimensions
+            name = header[offset:name_end]
+            offset = name_end + 1
+            type_end = header.index(b"\0", offset, offset + name_limit + 1)
+            if type_end == offset:
                 return None
-            stream.read(4)  # version and flags
-            while True:
-                name = bytearray()
-                while True:
-                    byte = stream.read(1)
-                    if not byte:
-                        return None
-                    if byte == b"\0":
-                        break
-                    name.extend(byte)
-                if not name:
-                    break
-                type_name = bytearray()
-                while True:
-                    byte = stream.read(1)
-                    if not byte:
-                        return None
-                    if byte == b"\0":
-                        break
-                    type_name.extend(byte)
-                size_bytes = stream.read(4)
-                if len(size_bytes) != 4:
+            type_name = header[offset:type_end]
+            size, = struct.unpack_from("<i", header, type_end + 1)
+            offset = type_end + 5
+            if size < 0 or offset + size > len(header):
+                return None
+            if name == b"dataWindow":
+                if dimensions is not None or type_name != b"box2i" or size != 16:
                     return None
-                size = struct.unpack("<I", size_bytes)[0]
-                value = stream.read(size)
-                if len(value) != size:
+                x_min, y_min, x_max, y_max = struct.unpack_from("<4i", header, offset)
+                if not (
+                    -EXR_COORDINATE_LIMIT < x_min <= x_max < EXR_COORDINATE_LIMIT
+                    and -EXR_COORDINATE_LIMIT < y_min <= y_max < EXR_COORDINATE_LIMIT
+                ):
                     return None
-                if name == b"dataWindow" and type_name == b"box2i" and size == 16:
-                    x_min, y_min, x_max, y_max = struct.unpack("<4i", value)
-                    width, height = x_max - x_min + 1, y_max - y_min + 1
-                    if width > 0 and height > 0:
-                        return [width, height]
-    except (OSError, struct.error):
+                dimensions = [x_max - x_min + 1, y_max - y_min + 1]
+            offset += size
+    except (OSError, ValueError, struct.error):
         return None
-    return None
 
 
 def encoded_only_result(reference: Path, candidate: Path) -> dict[str, Any]:
@@ -246,33 +241,9 @@ def encoded_only_result(reference: Path, candidate: Path) -> dict[str, Any]:
     candidate_hash = sha256(candidate)
     reference_dimensions = exr_dimensions(reference)
     candidate_dimensions = exr_dimensions(candidate)
-    if reference_hash == candidate_hash:
-        result: dict[str, Any] = {
-            "status": "ok",
-            "comparisonMode": "encoded-bytes",
-            "exactEncodedBytes": True,
-            "referenceSha256": reference_hash,
-            "candidateSha256": candidate_hash,
-            "exactRatio": 1.0,
-            "changedRatio": 0.0,
-            "meanAbsoluteChannelError": 0.0,
-            "meanAbsoluteLinearRgbError": 0.0,
-            "rmseRgb": 0.0,
-            "edgeMeanAbsoluteError": 0.0,
-        }
-        if reference_dimensions:
-            result["dimensions"] = reference_dimensions
-            result["pixels"] = reference_dimensions[0] * reference_dimensions[1]
-        if reference_dimensions:
-            result["referenceDimensions"] = reference_dimensions
-        if candidate_dimensions:
-            result["candidateDimensions"] = candidate_dimensions
-        return result
-    result = {
-        "status": "unsupported-format",
+    result: dict[str, Any] = {
         "comparisonMode": "encoded-bytes",
-        "exactEncodedBytes": False,
-        "error": "EXR comparison requires an EXR-capable Pillow build or conversion to PNG/TGA before comparison",
+        "exactEncodedBytes": reference_hash == candidate_hash,
         "referenceSha256": reference_hash,
         "candidateSha256": candidate_hash,
     }
@@ -280,8 +251,25 @@ def encoded_only_result(reference: Path, candidate: Path) -> dict[str, Any]:
         result["referenceDimensions"] = reference_dimensions
     if candidate_dimensions:
         result["candidateDimensions"] = candidate_dimensions
-    if reference_dimensions and candidate_dimensions:
+    if not reference_dimensions or not candidate_dimensions:
+        result["status"] = "unsupported-format"
+        result["error"] = "Missing, malformed or unsupported EXR header within the first 64 KiB"
+    elif reference_hash != candidate_hash:
+        result["status"] = "unsupported-format"
+        result["error"] = "EXR comparison requires an EXR-capable Pillow build or conversion to PNG/TGA before comparison"
         result["dimensionsMatch"] = reference_dimensions == candidate_dimensions
+    else:
+        result.update({
+            "status": "ok",
+            "dimensions": reference_dimensions,
+            "pixels": reference_dimensions[0] * reference_dimensions[1],
+            "exactRatio": 1.0,
+            "changedRatio": 0.0,
+            "meanAbsoluteChannelError": 0.0,
+            "meanAbsoluteLinearRgbError": 0.0,
+            "rmseRgb": 0.0,
+            "edgeMeanAbsoluteError": 0.0,
+        })
     return result
 
 
@@ -498,7 +486,7 @@ def main() -> int:
         failures.append(f"extra passes: {', '.join(extra)}")
     for name in sorted(set(reference_passes) & set(candidate_passes)):
         # Preserve nested render-pass directories. HLAE commonly emits
-        # screen/00000.tga and depth/00000.tga, which must not overwrite one
+        # screen/00000.tga and vibeDepth/00000.exr, which must not overwrite one
         # another in the diff output.
         diff_path = args.diff_dir / Path(name).with_suffix(".diff.png") if args.diff_dir else None
         colour_space = str(reference_manifest.get("colorSpace", reference_meta.get("colorSpace", "srgb")))

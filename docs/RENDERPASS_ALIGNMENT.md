@@ -31,25 +31,22 @@ The managed HLAE runtime is prepared with the pinned bootstrap command.
 pnpm hlae:bootstrap
 ```
 
-HLAE writes named streams below each take. A multi-stream take has this shape.
-The managed stream names stay alphanumeric because the current Source 2 hook
-rejects underscores in stream identifiers.
+The managed session currently records the screen only. The artifact validator
+also accepts multi-stream takes for diagnostics. HLAE writes each named stream
+in its own directory. The Source 2 hook requires alphanumeric stream names.
 
 ```text
 takeNNNN/
   screen/00000.tga
   vibeWorld/00000.tga
-  vibeDepth/00000.tga
+  vibeDepth/00000.exr
   audio.wav
 ```
 
-The managed artifact validator accepts TGA world streams and OpenEXR depth
-frames. The depth stream is retained for diagnostics and is not sent to the
-screen encoder.
+With `depthF` and `afxClassic`, HLAE's [OpenEXR writer](https://github.com/advancedfx/advancedfx/blob/v2.193.2/shared/OpenExrOutput.cpp#L35-L46)
+records a float32 Z channel. Only `screen` goes to the MP4 encoder.
+`vibeWorld` and `vibeDepth` remain available for diagnostics during staging.
 
-The application validates every stream and keeps `screen` as the sequence sent
-to the MP4 encoder. `vibeWorld` and `vibeDepth` remain available in the take
-directory for pass-level diagnostics while the capture job is still staged.
 HLAE must be launched through the managed isolated profile with
 `-afxDisableSteamStorage` and a job-owned `USRLOCALCSGO` directory. The global
 Steam CS2 configuration is never a capture workspace.
@@ -82,11 +79,14 @@ pnpm renderpass:compare -- `
 encoded-byte MAE, sRGB-linearized MAE, RMSE, edge error, exact-pixel coverage,
 changed-pixel bounds and SHA-256 values. Nested stream names are retained in
 the diff output, so `screen/00000` and `vibeDepth/00000` cannot overwrite one
-another. When Pillow has no EXR decoder, the comparator still reads each
-OpenEXR `dataWindow`. Identical EXR bytes are reported as an exact encoded-byte
-match with both SHA-256 values. Different EXR bytes produce an explicit
-`unsupported-format` result with hashes and any parsed dimensions, so a pixel
-threshold is never inferred from an undecoded depth frame.
+another. When Pillow has no EXR decoder, the comparator checks the
+[OpenEXR attribute list](https://openexr.com/en/latest/OpenEXRFileLayout.html#component-three-header)
+and reads `dataWindow` for single-part scanline and tiled images. The list
+must end within the first 64 KiB. Pixel data can extend beyond that limit.
+The fallback reports an exact encoded-byte match only when both headers pass
+these checks and the SHA-256 hashes agree. It does not decode the pixels or
+verify their completeness. Other cases return `unsupported-format` with both
+hashes and any available dimensions.
 
 ## Evidence boundary
 

@@ -134,6 +134,8 @@ pub struct ShadowFrameInput<'a> {
     pub quality: ShadowQuality,
     /// A visible first-person palette is available for this camera.
     pub viewmodel_visible: bool,
+    /// Static world depth for lightmapped maps lives in the full-size near layers.
+    pub has_lm_shadows: bool,
     /// Whether the 2脳2 local dynamic light shadow atlas is enabled for this frame.
     pub enable_local_shadows: bool,
     pub camera: &'a CameraMatrices,
@@ -171,6 +173,7 @@ impl<'a> ShadowFrameInput<'a> {
         Self {
             quality: ShadowQuality::from(mode),
             viewmodel_visible: false,
+            has_lm_shadows: false,
             enable_local_shadows: mode == ShadowMode::All,
             camera,
             camera_near: 4.0,

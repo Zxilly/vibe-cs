@@ -229,7 +229,7 @@ impl ShadowSystem {
                 SUN_CASCADE_CROSSFADE,
                 active_cascades as f32,
                 selected_points.len() as f32,
-                0.0,
+                f32::from(input.has_lm_shadows),
             ],
             sun_cascade_splits: cascade_distances,
             local_matrices,

@@ -2,14 +2,17 @@ use glam::Vec3;
 
 use super::*;
 use crate::{
+    camera::CameraRig,
+    engine::ShadowMode,
     gpu::GpuContext,
     pipelines::{DEPTH_FORMAT, HDR_FORMAT},
+    shadows_gpu::ShadowFrameInput,
 };
 
 #[test]
 fn networked_cs2_smoke_occludes_background_and_rolls_over_time() {
     let gpu = GpuContext::new(None).expect("headless Vulkan GPU context");
-    let shadows = super::tests_csm::test_shadow_system(&gpu);
+    let mut shadows = super::tests_csm::test_shadow_system(&gpu);
     let mut sys = VolumetricSmokeSystem::new_procedural(&gpu);
 
     // Realistic CS2 SmokeDensity byte range (density ~ 12.5/50 => byte 64) filling a sphere.
@@ -83,6 +86,18 @@ fn networked_cs2_smoke_occludes_background_and_rolls_over_time() {
     let eye = Vec3::new(0.0, 0.0, 340.0);
     let view = crate::camera::look_at_rh(eye, Vec3::ZERO, Vec3::Y);
     let proj = crate::camera::perspective_rh(60_f32.to_radians(), w as f32 / h as f32, 4.0, 8000.0);
+    let sun_dir = Vec3::new(0.4, 0.8, 0.4).normalize();
+    let mut rig = CameraRig::default();
+    rig.set_orbit_target(Vec3::ZERO, 0., 0., eye.z, false);
+    let cam = rig.matrices(w as f32 / h as f32);
+    let mut frame = ShadowFrameInput::from_engine_mode(ShadowMode::Sun, &cam, sun_dir, None);
+    frame.has_lm_shadows = true;
+    assert!(shadows.prepare_frame(&gpu.queue, &frame).sun_enabled);
+    let mut encoder = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    shadows.render_sun_cascades(&mut encoder, &[], &[], &[], None, None, None);
+    gpu.queue.submit(Some(encoder.finish()));
     let render_at = |sys: &mut VolumetricSmokeSystem, t: f32, red: f64| {
         let mut enc = gpu
             .device
@@ -124,7 +139,7 @@ fn networked_cs2_smoke_occludes_background_and_rolls_over_time() {
             &SmokeRenderParams {
                 inv_view_proj: (proj * view).inverse(),
                 eye_pos: eye,
-                sun_dir: Vec3::new(0.4, 0.8, 0.4).normalize(),
+                sun_dir,
                 sun_color: Vec3::splat(1.2),
                 sky_color: Vec3::new(0.3, 0.4, 0.5),
                 ground_color: Vec3::new(0.2, 0.2, 0.2),
@@ -229,6 +244,54 @@ fn networked_cs2_smoke_occludes_background_and_rolls_over_time() {
     sys.update_clouds(&gpu.queue, &[make_cloud(7.5)]);
     render_at(&mut sys, 7.5, 8.0);
     let hdr_t1 = read_tex(&hdr_tex, 1024);
+    // Simulate a lightmapped map with an opaque roof in the two full-size
+    // world layers. No caster is present in the dynamic or ordinary layers.
+    let mut encoder = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    for layer in 4..6 {
+        let view = shadows
+            .static_sun_depth_texture()
+            .create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2),
+                base_array_layer: layer,
+                array_layer_count: Some(1),
+                ..Default::default()
+            });
+        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(0.),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+    }
+    gpu.queue.submit(Some(encoder.finish()));
+    render_at(&mut sys, 7.5, 8.0);
+    let shaded = read_tex(&hdr_tex, 1024);
+    // The billowing normals can turn individual pixels away from the sun.
+    // Compare the entire lit surface with the same cloud and simulation time.
+    let red_sum = |image: &[u8]| {
+        image
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|pixel| {
+                f64::from(lighting::f16_to_f32(u16::from_le_bytes([
+                    pixel[0], pixel[1],
+                ])))
+            })
+            .sum::<f64>()
+    };
+    let (lit, shadowed) = (red_sum(&hdr_t1), red_sum(&shaded));
+    assert!(
+        shadowed < lit,
+        "roof should shade smoke: {shadowed} vs {lit}"
+    );
     sys.update_clouds(&gpu.queue, &[]);
     assert!(sys.active_moments().is_none());
     assert!(sys.prepare_moments(&gpu.device, w, h).is_none());

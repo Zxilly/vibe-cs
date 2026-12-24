@@ -139,7 +139,7 @@ pub struct ShadowSystemUniforms {
     pub sun_up_local_count: [f32; 4],
     /// Forward camera view-depth dot vector (`dot(vec4(world_pos, 1.0), sun_view_depth)`).
     pub sun_view_depth: [f32; 4],
-    /// `[cascade_crossfade_width, active_cascade_count, point_light_count, unused]`.
+    /// `[cascade_crossfade_width, active_cascade_count, point_light_count, has_lm_shadows]`.
     pub sun_crossfade_counts: [f32; 4],
     /// View-depth end of each sun cascade (unused trailing cascades repeat the last split).
     pub sun_cascade_splits: [f32; 4],

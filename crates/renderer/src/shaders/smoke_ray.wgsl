@@ -79,11 +79,15 @@ fn field_density(cloud: SmokeCloudGpu, uvw: vec3<f32>, edge_weight: f32) -> f32 
 }
 
 fn sample_cloud_light(cloud: SmokeCloudGpu, uvw: vec3<f32>) -> vec4<f32> {
-    let clamped = uvw; // vfx:586 samples LPV at the TexA coordinate
+    // upload_light_slot skips probe-less clouds. Match bake_smoke_light's
+    // neutral irradiance and visibility instead of reading a stale atlas slot.
+    if (cloud.light_flags.x == 0.0) {
+        return vec4<f32>(1.0);
+    }
     return textureSampleLevel(
         smoke_light_atlas_3d,
         linear_clamp,
-        cloud_atlas_uvw(cloud.origin_slot.w, clamped),
+        cloud_atlas_uvw(cloud.origin_slot.w, uvw),
         0.0,
     );
 }
@@ -275,10 +279,17 @@ const SMOKE_CSM_POISSON_25: array<vec2<f32>, 25> = array<vec2<f32>, 25>(
 // smoke_volume_cs (w10c_smoke_volume_cs_vrf.vfx:32205-32385). Bindings come from the appended
 // shared `shadow_sample.wgsl` @group(3) module (forward-Z, LessEqual compare, so Valve's
 // `saturate(z + bias)` becomes `saturate(z - bias)`; the bias is the ShadowSystem constant bias).
-// Each tap = min(dynamic, static) cascade depth, exactly as `shadow_tap_sun_cascade`.
+// Smoke has no lightmap. On lightmapped maps render_map_shadows caches world
+// casters only in the two full-size near layers, independently of the dynamic viewport.
 fn smoke_csm_tap(uv: vec2<f32>, layer: i32, scale: f32, ref_z: f32) -> f32 {
     let dyn_lit = textureSampleCompareLevel(shadow_sun_depth, shadow_cmp_sampler, uv * scale, layer, ref_z);
-    let static_lit = textureSampleCompareLevel(shadow_sun_static_depth, shadow_cmp_sampler, uv * scale, layer, ref_z);
+    let baked = shadow_u.sun_crossfade_counts.w > 0.0;
+    if (baked && layer >= BAKED_SHADOW_CASCADES) {
+        return dyn_lit;
+    }
+    let world_layer = select(layer, NEAR_STATIC_LAYER + layer, baked);
+    let world_uv = select(uv * scale, uv, baked);
+    let static_lit = textureSampleCompareLevel(shadow_sun_static_depth, shadow_cmp_sampler, world_uv, world_layer, ref_z);
     return min(dyn_lit, static_lit);
 }
 

@@ -124,6 +124,7 @@ impl NativeSceneEngine {
         shadow_in.enable_local_shadows = quality.shadow_mode == ShadowMode::All;
         shadow_in.clip_plane = clip_plane;
         shadow_in.map_generation = map_gen;
+        shadow_in.has_lm_shadows = self.map.as_ref().is_some_and(|map| map.has_lm_shadows);
         shadow_in.local_lights = local_lights;
         shadow_in.dynamic_casters = dynamic_casters;
         shadow_in.point_lights = point_lights;

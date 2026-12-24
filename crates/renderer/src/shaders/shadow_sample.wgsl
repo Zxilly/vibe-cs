@@ -29,7 +29,7 @@ struct ShadowSystemUniforms {
     sun_up_local_count: vec4<f32>,
     // View-depth row: view_depth = dot(vec4(world_pos, 1.0), sun_view_depth)
     sun_view_depth: vec4<f32>,
-    // [cascade_crossfade_width, active_cascade_count, dynamic_point_light_count, unused]
+    // [cascade_crossfade_width, active_cascade_count, dynamic_point_light_count, has_lm_shadows]
     sun_crossfade_counts: vec4<f32>,
     // View-depth end of each sun cascade
     sun_cascade_splits: vec4<f32>,

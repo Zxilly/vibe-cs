@@ -124,17 +124,27 @@ fn parse_native_pcm_wav(mut file: fs::File, path: &Path) -> PlatformResult<Nativ
                                 "PCM WAV contains duplicate fmt chunks".to_owned(),
                             ));
                         }
-                        if chunk_bytes != 16 {
+                        if !matches!(chunk_bytes, 16 | 18) {
                             return Err(PlatformError::InvalidInput(
-                                "PCM WAV fmt chunk must use the 16-byte PCM layout".to_owned(),
+                                "PCM WAV fmt chunk must contain 16 or 18 bytes".to_owned(),
                             ));
                         }
                         let mut bytes = [0_u8; 16];
-                        file.seek(SeekFrom::Start(data_offset))
-                            .and_then(|_| file.read_exact(&mut bytes))
-                            .map_err(|error| {
-                                crate::io_error("reading PCM WAV fmt chunk", path, error)
+                        file.read_exact(&mut bytes).map_err(|error| {
+                            crate::io_error("reading PCM WAV fmt chunk", path, error)
+                        })?;
+                        // WAVEFORMATEX appends cbSize to the standard PCM fields.
+                        if chunk_bytes == 18 {
+                            let mut cb_size = [0; 2];
+                            file.read_exact(&mut cb_size).map_err(|error| {
+                                crate::io_error("reading PCM WAV cbSize", path, error)
                             })?;
+                            if u16::from_le_bytes(cb_size) != 0 {
+                                return Err(PlatformError::InvalidInput(
+                                    "PCM WAV fmt chunk must have zero cbSize".to_owned(),
+                                ));
+                            }
+                        }
                         format = Some(parse_pcm_format(bytes)?);
                     }
                     b"data" => {

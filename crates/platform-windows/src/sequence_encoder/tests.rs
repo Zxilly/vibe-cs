@@ -253,6 +253,41 @@ fn native_pcm_wav_inspection_accepts_bounded_stereo_pcm16() {
     assert_eq!(info.data_bytes, 19_200);
 }
 
+fn pcm16_wav_with_extended_fmt(fmt_size: u32, cb_size: u16) -> Vec<u8> {
+    let mut bytes = pcm16_wav_bytes(48_000, 2, 32_768);
+    let padded_size = usize::try_from(fmt_size.next_multiple_of(2)).unwrap();
+    bytes.splice(36..36, vec![0; padded_size - 16]);
+    bytes[36..38].copy_from_slice(&cb_size.to_le_bytes());
+    bytes[16..20].copy_from_slice(&fmt_size.to_le_bytes());
+    let riff_size = u32::try_from(bytes.len() - 8).unwrap();
+    bytes[4..8].copy_from_slice(&riff_size.to_le_bytes());
+    bytes
+}
+
+#[test]
+fn native_pcm_wav_inspection_accepts_pcm_waveformatex_without_extra_data() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("movie.wav");
+    std::fs::write(&path, pcm16_wav_with_extended_fmt(18, 0)).unwrap();
+
+    let source = wav::open_native_pcm_wav(&path).unwrap();
+    assert_eq!(source.data_offset, 46);
+    assert_eq!(source.info.sample_frame_count, 32_768);
+    assert_eq!(source.info.data_bytes, 131_072);
+}
+
+#[test]
+fn native_pcm_wav_inspection_rejects_partial_or_nonempty_format_extensions() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("movie.wav");
+    for (fmt_size, cb_size) in [(17, 0), (18, 1), (20, 2)] {
+        std::fs::write(&path, pcm16_wav_with_extended_fmt(fmt_size, cb_size)).unwrap();
+
+        let error = inspect_native_pcm_wav(&path).unwrap_err();
+        assert!(matches!(error, PlatformError::InvalidInput(_)));
+    }
+}
+
 #[test]
 fn native_pcm_wav_inspection_rejects_truncated_and_inconsistent_chunks() {
     let directory = tempfile::tempdir().unwrap();

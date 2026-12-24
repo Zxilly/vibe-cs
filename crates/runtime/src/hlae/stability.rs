@@ -1,11 +1,8 @@
-use std::{
-    fs,
-    path::Path,
-    time::{Duration, SystemTime},
-};
+use std::{path::Path, time::Duration};
 
 use vibe_cs_hlae::{
     HlaeCaptureArtifactError, HlaeTakeExpectation, HlaeTakeInventory, inspect_hlae_take,
+    snapshot_hlae_take,
 };
 use vibe_cs_platform_windows::ProcessCancellation;
 
@@ -41,20 +38,6 @@ pub enum HlaeTakeStabilityError {
     TimedOut { timeout: Duration },
     #[error(transparent)]
     Capture(#[from] HlaeCaptureArtifactError),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum HlaeTakeSnapshotKind {
-    Frame(usize),
-    Audio,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct HlaeTakeSnapshotEntry {
-    name: String,
-    kind: HlaeTakeSnapshotKind,
-    byte_length: u64,
-    modified_at: SystemTime,
 }
 
 /// Waits until an HLAE take and all of its image streams have stopped changing on disk.
@@ -148,167 +131,4 @@ fn validate_hlae_take_stability_policy(
         ));
     }
     Ok(())
-}
-
-fn snapshot_hlae_take(
-    managed_output_root: &Path,
-    take_directory: &Path,
-    expectation: HlaeTakeExpectation,
-) -> Result<Vec<HlaeTakeSnapshotEntry>, HlaeTakeStabilityError> {
-    let managed_metadata = fs::symlink_metadata(managed_output_root).map_err(capture_io)?;
-    if managed_metadata.file_type().is_symlink()
-        || metadata_is_reparse_point(&managed_metadata)
-        || !managed_metadata.is_dir()
-    {
-        return capture_invalid("managed output root must be a regular non-link directory");
-    }
-    let take_metadata = fs::symlink_metadata(take_directory).map_err(capture_io)?;
-    if take_metadata.file_type().is_symlink()
-        || metadata_is_reparse_point(&take_metadata)
-        || !take_metadata.is_dir()
-    {
-        return capture_invalid("HLAE take must be a regular non-link directory");
-    }
-    let managed_output_root = dunce::canonicalize(managed_output_root).map_err(capture_io)?;
-    let take_directory = dunce::canonicalize(take_directory).map_err(capture_io)?;
-    if take_directory == managed_output_root || !take_directory.starts_with(&managed_output_root) {
-        return capture_invalid("take directory must be a strict descendant of the managed root");
-    }
-
-    let mut entries = Vec::new();
-    let mut stream_count = 0_usize;
-    for entry in fs::read_dir(&take_directory).map_err(capture_io)? {
-        let entry = entry.map_err(capture_io)?;
-        let metadata = fs::symlink_metadata(entry.path()).map_err(capture_io)?;
-        if metadata.file_type().is_symlink() || metadata_is_reparse_point(&metadata) {
-            return capture_invalid(format!(
-                "unexpected symlink take artifact: {}",
-                entry.path().display()
-            ));
-        }
-        let name = entry.file_name().into_string().map_err(|_| {
-            HlaeTakeStabilityError::Capture(HlaeCaptureArtifactError::Invalid(
-                "take artifact names must be UTF-8".to_owned(),
-            ))
-        })?;
-        if metadata.is_dir() {
-            stream_count += 1;
-            if stream_count > 16 {
-                return capture_invalid("HLAE take contains too many streams");
-            }
-            snapshot_hlae_stream(&entry.path(), &name, expectation, &mut entries)?;
-            continue;
-        }
-        if !metadata.is_file() {
-            return capture_invalid(format!(
-                "unexpected non-file take artifact: {}",
-                entry.path().display()
-            ));
-        }
-        let kind = if name == "audio.wav" {
-            HlaeTakeSnapshotKind::Audio
-        } else {
-            HlaeTakeSnapshotKind::Frame(parse_hlae_frame_name(&name)?)
-        };
-        entries.push(HlaeTakeSnapshotEntry {
-            name,
-            kind,
-            byte_length: metadata.len(),
-            modified_at: metadata.modified().map_err(capture_io)?,
-        });
-        if entries.len()
-            > expectation
-                .maximum_frames
-                .saturating_mul(17)
-                .saturating_add(1)
-        {
-            return capture_invalid("HLAE take exceeds its bounded direct-entry budget");
-        }
-    }
-    entries.sort_unstable();
-    Ok(entries)
-}
-
-fn snapshot_hlae_stream(
-    directory: &Path,
-    stream_name: &str,
-    expectation: HlaeTakeExpectation,
-    entries: &mut Vec<HlaeTakeSnapshotEntry>,
-) -> Result<(), HlaeTakeStabilityError> {
-    if stream_name.is_empty() || stream_name == "." || stream_name == ".." || stream_name.len() > 64
-    {
-        return capture_invalid(format!("invalid HLAE stream name: {stream_name:?}"));
-    }
-    let mut frame_count = 0_usize;
-    for entry in fs::read_dir(directory).map_err(capture_io)? {
-        let entry = entry.map_err(capture_io)?;
-        let metadata = fs::symlink_metadata(entry.path()).map_err(capture_io)?;
-        if metadata.file_type().is_symlink()
-            || metadata_is_reparse_point(&metadata)
-            || !metadata.is_file()
-        {
-            return capture_invalid(format!(
-                "unexpected {stream_name} stream artifact: {}",
-                entry.path().display()
-            ));
-        }
-        let frame_name = entry.file_name().into_string().map_err(|_| {
-            HlaeTakeStabilityError::Capture(HlaeCaptureArtifactError::Invalid(format!(
-                "{stream_name} stream artifact names must be UTF-8"
-            )))
-        })?;
-        let index = parse_hlae_frame_name(&frame_name)?;
-        frame_count += 1;
-        if frame_count > expectation.maximum_frames {
-            return capture_invalid(format!("HLAE {stream_name} stream exceeds its frame limit"));
-        }
-        entries.push(HlaeTakeSnapshotEntry {
-            name: format!("{stream_name}/{frame_name}"),
-            kind: HlaeTakeSnapshotKind::Frame(index),
-            byte_length: metadata.len(),
-            modified_at: metadata.modified().map_err(capture_io)?,
-        });
-    }
-    Ok(())
-}
-
-fn parse_hlae_frame_name(name: &str) -> Result<usize, HlaeTakeStabilityError> {
-    let Some(stem) = name.strip_suffix(".tga") else {
-        return capture_invalid(format!("unexpected take artifact: {name}"));
-    };
-    if stem.len() < 5 || !stem.bytes().all(|byte| byte.is_ascii_digit()) {
-        return capture_invalid(format!("invalid HLAE frame name: {name}"));
-    }
-    let index = stem.parse::<usize>().map_err(|_| {
-        HlaeTakeStabilityError::Capture(HlaeCaptureArtifactError::Invalid(format!(
-            "invalid HLAE frame index: {name}"
-        )))
-    })?;
-    if format!("{index:05}") != stem {
-        return capture_invalid(format!("non-canonical HLAE frame name: {name}"));
-    }
-    Ok(index)
-}
-
-fn capture_io(error: std::io::Error) -> HlaeTakeStabilityError {
-    HlaeCaptureArtifactError::Io(error).into()
-}
-
-#[cfg(windows)]
-fn metadata_is_reparse_point(metadata: &fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt as _;
-
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-    metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-}
-
-#[cfg(not(windows))]
-fn metadata_is_reparse_point(_metadata: &fs::Metadata) -> bool {
-    false
-}
-
-fn capture_invalid<T>(message: impl Into<String>) -> Result<T, HlaeTakeStabilityError> {
-    Err(HlaeTakeStabilityError::Capture(
-        HlaeCaptureArtifactError::Invalid(message.into()),
-    ))
 }

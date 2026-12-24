@@ -50,7 +50,7 @@ fn rejects_invalid_or_unbounded_observed_capture_spans() {
 }
 
 #[test]
-fn reserves_the_larger_openexr_depth_staging_budget() {
+fn reserves_the_larger_openexr_depth_and_pcm_staging_budgets() {
     let mut screen = CaptureSettings {
         fps: 60,
         width: 320,
@@ -65,6 +65,7 @@ fn reserves_the_larger_openexr_depth_staging_budget() {
     let screen_estimate = estimate_hlae_capture_span_resources(0, 64, 64.0, &screen).unwrap();
 
     screen.layers.depth = true;
+    screen.record_wav = true;
     let with_depth = estimate_hlae_capture_span_resources(0, 64, 64.0, &screen).unwrap();
 
     assert_eq!(screen_estimate.layer_count, 1);
@@ -73,6 +74,7 @@ fn reserves_the_larger_openexr_depth_staging_budget() {
     // One EXR frame includes a bounded header and reserves 16 bytes per pixel.
     let expected_depth_frame = 320_u64 * 240 * 16 + 64 * 1024;
     let frames = with_depth.maximum_frame_count as u64;
+    assert_eq!(with_depth.audio_bytes, frames * (192_000 / 60) + 46);
     assert_eq!(
         with_depth.video_bytes - screen_estimate.video_bytes,
         expected_depth_frame * frames
@@ -167,30 +169,62 @@ fn binds_hlae_multi_stream_take_and_keeps_screen_as_encoder_frames() {
     assert_eq!(inventory.passes["screen"].frames, inventory.frames);
 }
 
+#[path = "../../tests/fixtures/depth.rs"]
+mod depth;
+
+static DEPTH_EXR: std::sync::LazyLock<Vec<u8>> =
+    std::sync::LazyLock::new(|| depth::depth_frame(128, 128, false));
+const DEPTH_HEADER_LEN: usize = 277;
+
 #[test]
-fn accepts_openexr_depth_frames_in_the_named_depth_stream() {
+fn snapshots_allow_incomplete_frames_but_reject_mixed_stream_formats() {
+    let root = tempfile::tempdir().unwrap();
+    let take = root.path().join("take0000");
+    let depth = take.join("vibeDepth");
+    fs::create_dir_all(&depth).unwrap();
+    let expectation = HlaeTakeExpectation {
+        width: 128,
+        height: 128,
+        require_audio: false,
+        maximum_frames: 2,
+    };
+    let snapshot = || snapshot_hlae_take(root.path(), &take, expectation);
+    let empty = snapshot().unwrap();
+    fs::write(depth.join("00001.exr"), &DEPTH_EXR[..DEPTH_HEADER_LEN]).unwrap();
+    let partial = snapshot().unwrap();
+    assert_ne!(empty, partial);
+    fs::write(depth.join("00001.exr"), &*DEPTH_EXR).unwrap();
+    assert_ne!(partial, snapshot().unwrap());
+    fs::write(depth.join("00000.tga"), []).unwrap();
+    assert!(
+        snapshot()
+            .unwrap_err()
+            .to_string()
+            .contains("mixed image formats")
+    );
+}
+
+#[test]
+fn accepts_openexr_depth_frames_larger_than_the_header_limit() {
     let temporary = tempfile::tempdir().unwrap();
     let managed = temporary.path().join("captures");
     let take = managed.join("job-1").join("take0000");
     fs::create_dir_all(take.join("screen")).unwrap();
     fs::create_dir_all(take.join("vibeDepth")).unwrap();
-    write_tga(&take.join("screen/00000.tga"), 1, 1, &[1, 2, 3]);
-    let mut exr = vec![0x76, 0x2f, 0x31, 0x01, 0, 0, 0, 0];
-    exr.extend_from_slice(b"dataWindow\0box2i\0");
-    exr.extend_from_slice(&16_u32.to_le_bytes());
-    exr.extend_from_slice(&0_i32.to_le_bytes());
-    exr.extend_from_slice(&0_i32.to_le_bytes());
-    exr.extend_from_slice(&0_i32.to_le_bytes());
-    exr.extend_from_slice(&0_i32.to_le_bytes());
-    exr.push(0);
-    fs::write(take.join("vibeDepth/00000.exr"), exr).unwrap();
+    write_tga(
+        &take.join("screen/00000.tga"),
+        128,
+        128,
+        &vec![0; 128 * 128 * 3],
+    );
+    fs::write(take.join("vibeDepth/00000.exr"), &*DEPTH_EXR).unwrap();
 
     let inventory = inspect_hlae_take(
         &managed,
         &take,
         HlaeTakeExpectation {
-            width: 1,
-            height: 1,
+            width: 128,
+            height: 128,
             require_audio: false,
             maximum_frames: 60,
         },
@@ -208,35 +242,122 @@ fn accepts_openexr_depth_frames_in_the_named_depth_stream() {
 }
 
 #[test]
-fn rejects_openexr_data_window_that_overflows_capture_dimensions() {
+fn requires_the_openexr_header_terminator_within_the_first_64_kib() {
     let temporary = tempfile::tempdir().unwrap();
-    let managed = temporary.path().join("captures");
-    let take = managed.join("job-1").join("take0000");
-    fs::create_dir_all(take.join("screen")).unwrap();
-    fs::create_dir_all(take.join("vibeDepth")).unwrap();
-    write_tga(&take.join("screen/00000.tga"), 1, 1, &[1, 2, 3]);
-    let mut exr = vec![0x76, 0x2f, 0x31, 0x01, 0, 0, 0, 0];
-    exr.extend_from_slice(b"dataWindow\0box2i\0");
-    exr.extend_from_slice(&16_u32.to_le_bytes());
-    exr.extend_from_slice(&i32::MIN.to_le_bytes());
-    exr.extend_from_slice(&0_i32.to_le_bytes());
-    exr.extend_from_slice(&i32::MAX.to_le_bytes());
-    exr.extend_from_slice(&0_i32.to_le_bytes());
-    exr.push(0);
-    fs::write(take.join("vibeDepth/00000.exr"), exr).unwrap();
+    let path = temporary.path().join("00000.exr");
+    for header_size in [65_536, 65_537] {
+        let mut exr = DEPTH_EXR[..DEPTH_HEADER_LEN - 1].to_vec();
+        exr.extend_from_slice(b"comments\0string\0");
+        let padding = header_size - exr.len() - 4 - 1;
+        exr.extend_from_slice(&u32::try_from(padding).unwrap().to_le_bytes());
+        exr.resize(header_size - 1, b'x');
+        exr.push(0);
+        // Moving the header end also moves every scan line block.
+        let offsets_end = DEPTH_HEADER_LEN + 128 * 8;
+        for &entry in DEPTH_EXR[DEPTH_HEADER_LEN..offsets_end].as_chunks::<8>().0 {
+            let offset = u64::from_le_bytes(entry);
+            exr.extend_from_slice(
+                &(offset + (header_size - DEPTH_HEADER_LEN) as u64).to_le_bytes(),
+            );
+        }
+        exr.extend_from_slice(&DEPTH_EXR[offsets_end..]);
+        fs::write(&path, exr).unwrap();
 
-    let error = inspect_hlae_take(
-        &managed,
-        &take,
-        HlaeTakeExpectation {
-            width: 1,
-            height: 1,
-            require_audio: false,
-            maximum_frames: 60,
-        },
-    )
-    .unwrap_err();
+        let result = validate_exr_file(&path, 128, 128);
+        if header_size == 65_536 {
+            result.unwrap();
+        } else {
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("header is truncated")
+            );
+        }
+    }
+}
 
+#[test]
+fn rejects_openexr_without_a_terminator_or_with_wrong_dimensions() {
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("00000.exr");
+    fs::write(&path, &DEPTH_EXR[..DEPTH_HEADER_LEN - 1]).unwrap();
+    let error = validate_exr_file(&path, 128, 128).unwrap_err();
+    assert!(error.to_string().contains("header is truncated"));
+
+    fs::write(&path, &*DEPTH_EXR).unwrap();
+    let error = validate_exr_file(&path, 1, 1).unwrap_err();
+    assert!(error.to_string().contains("dataWindow disagrees"));
+}
+
+#[test]
+fn checks_openexr_scanline_table_and_payload_separately_from_the_header() {
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("00000.exr");
+    let zip = depth::depth_frame(17, 19, true);
+    for (frame, width, height) in [(DEPTH_EXR.as_slice(), 128, 128), (&zip, 17, 19)] {
+        fs::write(&path, frame).unwrap();
+        validate_exr_file(&path, width, height).unwrap();
+        for len in [DEPTH_HEADER_LEN, DEPTH_HEADER_LEN + 7, frame.len() - 1] {
+            fs::write(&path, &frame[..len]).unwrap();
+            assert!(
+                validate_exr_file(&path, width, height).is_err(),
+                "accepted {len} bytes"
+            );
+        }
+        let mut missing_offset = frame.to_vec();
+        missing_offset[DEPTH_HEADER_LEN..DEPTH_HEADER_LEN + 8].fill(0);
+        fs::write(&path, missing_offset).unwrap();
+        assert!(validate_exr_file(&path, width, height).is_err());
+    }
+}
+
+#[test]
+fn rejects_openexr_with_ambiguous_or_non_depth_headers() {
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("00000.exr");
+    let find = |key: &[u8]| DEPTH_EXR.windows(key.len()).position(|v| v == key).unwrap();
+    for (key, replacement) in [
+        (&b"Z\0\x02"[..], &b"R\0\x02"[..]),
+        (b"Z\0\x02", b"Z\0\x01"),
+        (
+            b"compression\0compression\0\x01\0\0\0\0",
+            b"compression\0compression\0\x01\0\0\0\xff",
+        ),
+        (
+            b"channels\0chlist\0\x13\0\0\0",
+            b"channels\0chlist\0\xff\xff\xff\xff",
+        ),
+        (b"lineOrder\0lineOrder\0", b"lineOrder\0bogusType\0"),
+    ] {
+        let mut frame = DEPTH_EXR.to_vec();
+        let offset = find(key);
+        frame[offset..offset + key.len()].copy_from_slice(replacement);
+        fs::write(&path, frame).unwrap();
+        assert!(
+            validate_exr_file(&path, 128, 128).is_err(),
+            "accepted {replacement:?}"
+        );
+    }
+    let window = b"dataWindow\0box2i\0";
+    let offset = find(window);
+    let mut frame = DEPTH_EXR.to_vec();
+    frame.splice(
+        8..8,
+        DEPTH_EXR[offset..offset + window.len() + 4 + 16]
+            .iter()
+            .copied(),
+    );
+    fs::write(&path, frame).unwrap();
+    let error = validate_exr_file(&path, 128, 128).unwrap_err();
+    assert!(error.to_string().contains("duplicate"));
+
+    let mut frame = DEPTH_EXR.to_vec();
+    let start = offset + window.len() + 4;
+    frame[start..start + 4].copy_from_slice(&i32::MIN.to_le_bytes());
+    frame[start + 8..start + 12].copy_from_slice(&i32::MAX.to_le_bytes());
+    fs::write(&path, frame).unwrap();
+    let error = validate_exr_file(&path, 128, 128).unwrap_err();
     assert!(error.to_string().contains("dataWindow width is invalid"));
 }
 

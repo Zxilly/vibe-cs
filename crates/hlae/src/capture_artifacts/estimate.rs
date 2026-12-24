@@ -10,9 +10,9 @@ use super::{
 // bookkeeping.  Reserve a conservative 16 bytes per pixel for it so the
 // staging preflight cannot under-account a multi-layer capture merely because
 // all layers happened to use the same pixel dimensions.
-const TGA_FRAME_OVERHEAD_BYTES: u64 = 18;
 const EXR_FRAME_BYTES_PER_PIXEL: u64 = 16;
-const EXR_FRAME_HEADER_BYTES: u64 = 64 * 1024;
+// RIFF/WAVE, the larger PCM WAVEFORMATEX fmt chunk, and the data header.
+const PCM_WAV_OVERHEAD_BYTES: u64 = 12 + 8 + 18 + 8;
 
 /// Bounded frame-count evidence derived from the ticks HLAE actually observed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,11 +154,11 @@ pub fn estimate_hlae_capture_span_resources(
         .map_err(|_| HlaeError::InvalidPlan("capture frame count is unsupported".to_owned()))?;
     let tga_frame_bytes = pixels
         .checked_mul(4)
-        .and_then(|bytes| bytes.checked_add(TGA_FRAME_OVERHEAD_BYTES))
+        .and_then(|bytes| bytes.checked_add(super::HLAE_TGA_HEADER_BYTES as u64))
         .ok_or_else(|| HlaeError::InvalidPlan("capture frame bytes overflow".to_owned()))?;
     let exr_frame_bytes = pixels
         .checked_mul(EXR_FRAME_BYTES_PER_PIXEL)
-        .and_then(|bytes| bytes.checked_add(EXR_FRAME_HEADER_BYTES))
+        .and_then(|bytes| bytes.checked_add(super::exr::MAX_HEADER_BYTES as u64))
         .ok_or_else(|| HlaeError::InvalidPlan("capture depth frame bytes overflow".to_owned()))?;
     let tga_layers = u64::from(u8::from(capture.layers.screen))
         .checked_add(u64::from(u8::from(capture.layers.world)))
@@ -184,7 +184,7 @@ pub fn estimate_hlae_capture_span_resources(
             .and_then(|frames| frames.checked_mul(192_000))
             .and_then(|bytes| bytes.checked_add(u64::from(capture.fps) - 1))
             .map(|bytes| bytes / u64::from(capture.fps))
-            .and_then(|bytes| bytes.checked_add(44))
+            .and_then(|bytes| bytes.checked_add(PCM_WAV_OVERHEAD_BYTES))
             .ok_or_else(|| HlaeError::InvalidPlan("capture audio bytes overflow".to_owned()))?
     } else {
         0

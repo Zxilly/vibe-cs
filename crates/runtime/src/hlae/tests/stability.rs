@@ -3,6 +3,9 @@ use std::{io::Write as _, path::Path, time::Duration};
 use vibe_cs_hlae::HlaeTakeExpectation;
 use vibe_cs_platform_windows::ProcessCancellation;
 
+#[path = "../../../../hlae/tests/fixtures/depth.rs"]
+mod depth;
+
 use super::{
     super::{HlaeTakeStabilityError, HlaeTakeStabilityPolicy, wait_for_stable_hlae_take},
     create_directory_link, write_test_tga,
@@ -236,6 +239,47 @@ async fn take_stability_rejects_a_linked_take_even_when_its_target_is_managed() 
 
     assert!(matches!(error, HlaeTakeStabilityError::Capture(_)));
     assert!(error.to_string().contains("regular non-link directory"));
+}
+
+#[tokio::test]
+async fn take_stability_accepts_exr_only_in_the_depth_stream() {
+    let root = tempfile::tempdir().unwrap();
+    let take = root.path().join("take0000");
+    std::fs::create_dir_all(take.join("screen")).unwrap();
+    std::fs::create_dir_all(take.join("vibeDepth")).unwrap();
+    write_test_tga(&take.join("screen/00000.tga"), 128, 128);
+    let depth = take.join("vibeDepth/00000.exr");
+    std::fs::write(&depth, depth::depth_frame(128, 128, false)).unwrap();
+    let expectation = HlaeTakeExpectation {
+        width: 128,
+        height: 128,
+        require_audio: false,
+        maximum_frames: 1,
+    };
+    let policy = HlaeTakeStabilityPolicy {
+        poll_interval: Duration::from_millis(2),
+        required_unchanged_polls: 2,
+        timeout: Duration::from_secs(1),
+    };
+    let cancellation = ProcessCancellation::default();
+    let wait = || wait_for_stable_hlae_take(root.path(), &take, expectation, policy, &cancellation);
+    let inventory = wait().await.unwrap();
+    assert_eq!(inventory.frames, inventory.passes["screen"].frames);
+    assert_eq!(
+        inventory.passes["vibeDepth"].frames,
+        [dunce::canonicalize(&depth).unwrap()]
+    );
+
+    for name in ["00000.exr", "screen/00000.exr", "vibeDepth/000000.exr"] {
+        let path = take.join(name);
+        std::fs::copy(&depth, &path).unwrap();
+        let error = wait().await.unwrap_err();
+        assert!(
+            error.to_string().contains(name.rsplit('/').next().unwrap()),
+            "{error}"
+        );
+        std::fs::remove_file(path).unwrap();
+    }
 }
 
 #[tokio::test]

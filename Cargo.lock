@@ -7641,6 +7641,7 @@ name = "vibe-cs-hlae"
 version = "0.1.0"
 dependencies = [
  "dunce",
+ "flate2",
  "getrandom 0.4.3",
  "hex",
  "serde",
@@ -7744,6 +7745,7 @@ dependencies = [
  "bzip2",
  "chrono",
  "dunce",
+ "flate2",
  "futures-util",
  "hex",
  "lz4_flex",

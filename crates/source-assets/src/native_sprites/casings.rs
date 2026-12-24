@@ -87,15 +87,15 @@ impl NativeCasings {
         {
             return Err(invalid());
         }
-        let material = match self.materials.iter().position(|m| m.path == draw.material) {
-            Some(index) => index,
-            None => {
+        let material =
+            if let Some(index) = self.materials.iter().position(|m| m.path == draw.material) {
+                index
+            } else {
                 let index = self.materials.len();
                 self.materials
                     .push(NativeCasingMaterial::read(package, draw.material)?);
                 index
-            }
-        };
+            };
         let index = self.models.len();
         self.models.push(NativeCasingModel {
             path: path.to_owned(),
@@ -133,9 +133,13 @@ impl NativeCasingMaterial {
         let color = decode_vtex_mip_chain(&texture("g_tColor")?, 256)?;
         let normal = decode_model_rg(&texture("g_tNormal")?, 512, TextureUse::NormalRoughness)?;
         let ao = decode_vtex_mask_chain(&texture("g_tAmbientOcclusion")?, 256)?;
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "VMAT float parameters use single precision"
+        )]
         let metalness = param("m_floatParams", "g_flMetalness")?
             .field("m_flValue")?
-            .float()?;
+            .float()? as f32;
         Ok(Self {
             path,
             color: texture_from_vtex_mips(Encoding::of_vtex(color.encoding), color.mips),
@@ -144,7 +148,7 @@ impl NativeCasingMaterial {
                 normal.mips,
             ),
             occlusion: texture_from_vtex_mips(Encoding::R8, ao),
-            metalness: metalness as f32,
+            metalness,
         })
     }
 }

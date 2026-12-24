@@ -1,6 +1,6 @@
 use crate::{Cs2AssetStore, Encoding};
 
-use super::{MuzzleLayer, ParticleBias, particles, sheet::read_sequences};
+use super::{MotionScale, MuzzleLayer, ParticleBias, particles, sheet::read_sequences};
 
 #[test]
 fn resolve_noise_is_optional_without_core() {
@@ -292,7 +292,7 @@ fn loads_installed_native_utility_sprites() {
         for (index, path) in paths.into_iter().enumerate() {
             let native = crate::vtex::read_vtex_archive_level(&package, path, 256).unwrap();
             let offset = (index % 2) * 1024 + (index / 2) * 64 * 2048;
-            for (row, bytes) in native.data.chunks_exact(1024).enumerate() {
+            for (row, bytes) in native.data.as_chunks::<1024>().0.iter().enumerate() {
                 let start = offset + row * 2048;
                 assert_eq!(&mip.data[start..start + 1024], bytes, "{path} row {row}");
             }
@@ -378,7 +378,7 @@ fn loads_installed_native_utility_sprites() {
     let resource = crate::Resource::parse(&bytes).unwrap();
     let graph = crate::decode_kv3(resource.required(*b"DATA").unwrap().data).unwrap();
     for name in ["m_Emitters", "m_Children"] {
-        assert!(graph.get(name).unwrap().array().unwrap().is_empty());
+        assert_eq!(graph.get(name).unwrap().array().unwrap(), []);
     }
     assert!(graph.get("m_nInitialParticles").is_none());
 
@@ -397,7 +397,6 @@ fn loads_installed_native_utility_sprites() {
     assert_eq!(sprites.blood_trail_low.sequences.len(), 4);
     assert_eq!(sprites.blood_trail_med.sequences.len(), 4);
     assert_eq!(sprites.blood_trail_high.sequences.len(), 3);
-    use super::MotionScale;
     for (base, motion, texels, levels) in [
         (
             &sprites.blood_trail_low,
@@ -429,10 +428,9 @@ fn loads_installed_native_utility_sprites() {
             [base.texture.mips.len(), motion.sheet.texture.mips.len()],
             levels
         );
-        assert_eq!(
-            motion.uv_scale,
-            [texels / base.width() as f32, texels / base.height() as f32]
-        );
+        let expected = [base.width(), base.height()]
+            .map(|size| texels / f32::from(u16::try_from(size).unwrap()));
+        assert_eq!(motion.uv_scale, expected);
         assert!(motion.sheet.texture.linear);
         assert!(!base.texture.linear);
         assert_eq!(motion.sheet.texture.encoding, Encoding::Bc3);
@@ -466,7 +464,7 @@ fn loads_installed_native_utility_sprites() {
     let mip = &atlas.mips[0];
     assert_eq!((mip.width, mip.height), (64, 5));
     let (rows, rest) = mip.data.as_chunks::<256>();
-    assert!(rest.is_empty());
+    assert_eq!(rest, b"");
     for (i, crc) in [
         (0, 0x9cc8_39ba),
         (1, 0x6f7d_5c7e),

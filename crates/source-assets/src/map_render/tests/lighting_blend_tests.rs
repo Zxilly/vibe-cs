@@ -201,7 +201,7 @@ fn keeps_effect_vertex_colors_and_defaults_unpainted_draws_to_white() {
         [[0, 2, 0, 255], [0, 3, 0, 255], [0, 4, 0, 255]]
     );
     assert_eq!(batch.colors[3..], [[255; 4]; 3]);
-    assert!(batch.paint.is_empty());
+    assert_eq!(batch.paint, [] as [[u8; 4]; 0]);
 }
 
 #[test]

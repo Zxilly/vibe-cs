@@ -396,8 +396,8 @@ pub type ParticleVector = [f32; 3];
 /// Hermite spline knots `[x, y, slope_in, slope_out]` sorted by strictly increasing `x`.
 pub type ParticleCurve = Vec<[f32; 4]>;
 
-/// The signed m_flBiasParameter from a PF_TYPE_RANDOM_BIASED input.
-/// This differs from the unit-space m_flBias on an operator.
+/// The signed `m_flBiasParameter` from a `PF_TYPE_RANDOM_BIASED` input.
+/// This differs from the unit-space `m_flBias` on an operator.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum ParticleBias {
     Standard(f32),
@@ -431,7 +431,7 @@ pub struct DistanceAlpha {
     pub curve: ParticleCurve,
 }
 
-/// Two-colour C_OP_RenderTrails ribbons emitted from a muzzle.
+/// Two-colour `C_OP_RenderTrails` ribbons emitted from a muzzle.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ParticleTrail {
     pub count: u32,
@@ -447,7 +447,7 @@ pub struct ParticleTrail {
     pub bloom_layers: Arc<[TrailBloomLayer]>,
 }
 
-/// An evenly spaced C_INIT_RingWave in the muzzle attachment's local space.
+/// An evenly spaced `C_INIT_RingWave` in the muzzle attachment's local space.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct TrailRing {
     pub particles_per_orbit: f32,
@@ -455,8 +455,8 @@ pub struct TrailRing {
     pub pitch_degrees: f32,
 }
 
-/// A bloom-only RenderTrails shares its particle with the visible trail.
-/// The middle pistol layer samples flame_omni on the same frame clock.
+/// A bloom-only `RenderTrails` shares its particle with the visible trail.
+/// The middle pistol layer samples `flame_omni` on the same frame clock.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TrailBloomLayer {
     pub flame: bool,
@@ -557,7 +557,7 @@ pub enum MuzzleLayer {
     BloomSteam(f32),
 }
 
-/// ANIMMOTIONVEC defaults to the motion VTEX's signed MotionVecMax.
+/// ANIMMOTIONVEC defaults to the motion VTEX's signed `MotionVecMax`.
 /// Some renderers override it independently for each axis, in color texels.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum MotionScale {
@@ -594,7 +594,7 @@ fn muzzle_layer(renderer: &Kv3Value, texture: &str) -> Option<f32> {
 pub struct ParticleProfile {
     pub life: Option<ParticleRange>,
     pub life_bias: Option<ParticleBias>,
-    /// Normalized starting age from C_INIT_AgeNoise.
+    /// Normalized starting age from `C_INIT_AgeNoise`.
     pub age_noise: Option<ParticleRange>,
     pub radius: Option<ParticleRange>,
     pub radius_bias: Option<ParticleBias>,
@@ -605,11 +605,11 @@ pub struct ParticleProfile {
     pub pov_alpha2_scale: Option<f32>,
     pub alpha_scale: Option<f32>,
     pub roll_degrees: Option<ParticleRange>,
-    /// Model yaw at emission, from C_INIT_InitFloat attribute 12.
+    /// Model yaw at emission, from `C_INIT_InitFloat` attribute 12.
     pub casing_yaw_degrees: Option<ParticleRange>,
-    /// Spin about the vertical axis from C_OP_RotateVector, in degrees/s.
+    /// Spin about the vertical axis from `C_OP_RotateVector`, in degrees/s.
     pub rotation_rate: Option<ParticleRange>,
-    /// The C_OP_RenderModels entry in NativeCasings::models, before particle scaling.
+    /// The `C_OP_RenderModels` entry in `NativeCasings::models`, before particle scaling.
     pub casing_model: Option<usize>,
     pub color: Option<[ParticleVector; 2]>,
     pub color_fade: Option<ParticleVector>,
@@ -723,7 +723,8 @@ fn pistol_scales(parent: &Kv3Value, value: &Kv3Value) -> Option<[f32; 2]> {
             "PF_MAP_TYPE_REMAP" => {
                 let [lo, hi] = pair(value, "m_flInput0", "m_flInput1")?;
                 let [start, end] = pair(value, "m_flOutput0", "m_flOutput1")?;
-                (hi != lo).then(|| start + (end - start) * ((x - lo) / (hi - lo)).clamp(0., 1.))
+                let span = hi - lo;
+                (span != 0.).then(|| start + (end - start) * ((x - lo) / span).clamp(0., 1.))
             }
             _ => None,
         }
@@ -1231,9 +1232,9 @@ impl ParticleProfile {
                     return None;
                 }
                 let emitter = operator(emitters, "C_OP_InstantaneousEmitter")?;
-                let emitted = number(emitter, "m_nParticlesToEmit")?;
+                let requested = particle_count(number(emitter, "m_nParticlesToEmit")?);
                 Some(ParticleTrail {
-                    count: (emitted as u32).min(count("m_nMaxParticles")?),
+                    count: requested.min(count("m_nMaxParticles")?),
                     head_color: vector(op.get("m_vecHeadColorScale")?)?,
                     tail_color: vector(op.get("m_vecTailColorScale")?)?,
                     radius_taper: number(op, "m_flRadiusTaper")?,
@@ -1332,12 +1333,21 @@ impl ParticleProfile {
                 if amount.get("m_nType")?.string().ok()? != "PF_TYPE_PARTICLE_DETAIL_LEVEL" {
                     return None;
                 }
-                let requested = number(amount, "m_flLOD2")?.round() as u32;
+                let requested = particle_count(number(amount, "m_flLOD2")?.round());
                 Some(requested.min(count("m_nMaxParticles")?))
             }),
             max_particles: count("m_nMaxParticles"),
         }
     }
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "VPCF float counts truncate toward zero and saturate to the unsigned range"
+)]
+fn particle_count(value: f32) -> u32 {
+    value as u32
 }
 
 /// Spritecard bakes each gradient in byte sRGB at i / 64. GPU filtering
@@ -1350,9 +1360,9 @@ fn gradient_bytes(gradient: &Kv3Value) -> Option<Vec<u8>> {
     if stops.len() < 2 || !stops.array_windows().all(|[a, b]| a.0 < b.0) {
         return None;
     }
-    let mut data = Vec::with_capacity(GRADIENT_WIDTH as usize * 4);
+    let mut data = Vec::with_capacity(usize::from(GRADIENT_WIDTH) * 4);
     for i in 0..GRADIENT_WIDTH {
-        let x = i as f32 / GRADIENT_WIDTH as f32;
+        let x = f32::from(i) / f32::from(GRADIENT_WIDTH);
         let hi = stops
             .partition_point(|(pos, _)| *pos < x)
             .clamp(1, stops.len() - 1);
@@ -1360,6 +1370,11 @@ fn gradient_bytes(gradient: &Kv3Value) -> Option<Vec<u8>> {
         let (b, right) = stops[hi];
         let t = ((x - a) / (b - a)).clamp(0., 1.);
         for (lo, hi) in left.into_iter().zip(right) {
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "Spritecard truncates interpolated sRGB values to saturated bytes"
+            )]
             data.push((lo + (hi - lo) * t) as u8);
         }
         data.push(255);
@@ -1367,15 +1382,15 @@ fn gradient_bytes(gradient: &Kv3Value) -> Option<Vec<u8>> {
     Some(data)
 }
 
-const GRADIENT_WIDTH: u32 = 64;
+const GRADIENT_WIDTH: u16 = 64;
 
 fn gradient_atlas(rows: Vec<Vec<u8>>) -> NativeTexture {
     NativeTexture {
         encoding: Encoding::Rgba8,
         linear: false,
         mips: vec![NativeMip {
-            width: GRADIENT_WIDTH,
-            height: rows.len() as u32,
+            width: u32::from(GRADIENT_WIDTH),
+            height: u32::try_from(rows.len()).expect("fixed sprite gradients fit the atlas height"),
             data: rows.into_iter().flatten().collect(),
         }],
     }

@@ -270,7 +270,7 @@ pub struct NativeUtilitySprites {
     pub scope_lens: NativeTexture,
     pub scope_line_blur: NativeTexture,
     pub tracer: NativeTexture,
-    /// The two RenderTrails layers use separate 64-texel color lookups.
+    /// The two `RenderTrails` layers use separate 64-texel color lookups.
     pub tracer_gradients: [NativeTexture; 2],
     pub tracer_rope: NativeTexture,
     pub tracer_tintable: NativeTexture,

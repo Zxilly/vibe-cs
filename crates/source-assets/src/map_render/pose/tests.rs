@@ -230,7 +230,10 @@ fn model_sequence_preserves_independent_bone_scaling() {
         )),
         ..Default::default()
     };
-    assert!(model.first_frame_bones("absent").unwrap().is_empty());
+    assert_eq!(
+        model.first_frame_bones("absent").unwrap(),
+        [] as [[[f32; 4]; 3]; 0]
+    );
     let pose = model.first_frame_bones("thrown").unwrap();
     assert_eq!(pose.len(), 3);
     assert_eq!(pose[0], Transform::IDENTITY.0);

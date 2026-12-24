@@ -35,7 +35,7 @@ fn receiver(attribute: &Kv3Value) -> Result<Receiver> {
             "solid" | "window" | "CONTENTS_SOLID" | "CONTENTS_SOLID_NO_BLOCK_LOS"
                 if kind != Receiver::Sky =>
             {
-                kind = Receiver::Solid
+                kind = Receiver::Solid;
             }
             _ => {}
         }

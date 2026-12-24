@@ -275,7 +275,7 @@ fn assemble_native_scene_preserves_full_lighting_sky_props_visibility_and_ambien
 
     let scene = assemble_native_scene(
         NativeInput {
-            shot_geometry: Default::default(),
+            shot_geometry: std::sync::Arc::default(),
             batches: vec![batch],
             visibility: None,
             dynamic_props: vec![DynamicProp {

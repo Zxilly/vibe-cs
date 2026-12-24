@@ -197,7 +197,7 @@ pub(super) fn read_blood_atlas(package: &VpkArchive, paths: [&str; 4]) -> Result
         }
         let x = index % 2 * ROW_BYTES;
         let y = index / 2 * data.len() / 2;
-        for (row, bytes) in tile.data.chunks_exact(ROW_BYTES).enumerate() {
+        for (row, bytes) in tile.data.as_chunks::<ROW_BYTES>().0.iter().enumerate() {
             let offset = y + row * 2 * ROW_BYTES + x;
             data[offset..offset + ROW_BYTES].copy_from_slice(bytes);
         }

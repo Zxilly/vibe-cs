@@ -63,7 +63,7 @@ pub fn create_map_lighting_bgl(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("map-full-lighting-bgl"),
         entries: &[
-            ubo(0, wgpu::ShaderStages::FRAGMENT),
+            ubo(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
             tex2d(1, wgpu::ShaderStages::FRAGMENT, true), // ibl_atlas (Rgb9e5Ufloat)
             wgpu::BindGroupLayoutEntry {
                 binding: 2,

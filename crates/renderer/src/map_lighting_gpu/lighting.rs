@@ -62,6 +62,12 @@ impl std::fmt::Debug for GpuMapLighting {
     }
 }
 
+/// Map vertices already include the atlas scale. Recover the original
+/// `R16G16_UNORM` codes before hashing, without shifting the sampled UVs.
+pub(super) fn lightmap_hash_scale(uv_scale: [f32; 2]) -> [f32; 2] {
+    uv_scale.map(|scale| f32::from(u16::MAX) / scale)
+}
+
 impl GpuMapLighting {
     /// Uploads all lighting, local IBL, BRDF LUT, local lights + cookies, fog, and wet weather
     /// resources from [`NativeMapScene`] directly to the GPU.
@@ -150,7 +156,7 @@ impl GpuMapLighting {
         let has_world_fog_cube = world_fog_cube.is_some();
         let world_fog_cube_view = world_fog_cube.unwrap_or_else(|| fallbacks.cube_view.clone());
 
-        let uniforms = build_lighting_uniforms(
+        let mut uniforms = build_lighting_uniforms(
             &ibl_meta,
             has_brdf_lut,
             initial_count,
@@ -161,6 +167,9 @@ impl GpuMapLighting {
             0.0,
             lighting.wet_weather.as_ref(),
         );
+        if let Some(atlas) = &lighting.lightmap {
+            uniforms.wet_extra[2..].copy_from_slice(&lightmap_hash_scale(atlas.uv_scale));
+        }
         let uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("map-lighting-uniforms"),
             contents: bytemuck::bytes_of(&uniforms),

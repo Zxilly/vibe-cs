@@ -5,6 +5,40 @@
 const SHADER: &str = include_str!("../shaders/map_full.wgsl");
 
 #[test]
+fn lightmap_hash_recovers_unscaled_vertex_codes_on_both_axes() {
+    use super::lighting::lightmap_hash_scale;
+
+    // The Mirage atlas spans 7 * 8192 codes. Exercise a different V scale
+    // too, so a single scale applied to both components cannot pass.
+    let max = f32::from(u16::MAX);
+    let scales = [max / (7.0 * 8192.0), 0.75];
+    let unpack = lightmap_hash_scale(scales);
+    for (scale, factor) in scales.into_iter().zip(unpack) {
+        for code in 0..=u16::MAX {
+            let raw = f32::from(code) / max;
+            let atlas_uv = raw * scale;
+            let recovered = (atlas_uv * factor).round() / max;
+            assert_eq!(raw.to_bits(), recovered.to_bits(), "{scale} at {code}");
+        }
+    }
+}
+
+#[test]
+fn baked_shadows_keep_small_atlases_and_collapsed_charts_on_the_plain_tap() {
+    for term in [
+        "@interpolate(perspective, centroid) lm_uv: vec4<f32>",
+        "round(uv * lighting.wet_extra.zw)",
+        "vec4<f32>(in.lm_uv, lightmap_vertex_hash(in.lm_uv))",
+        "let lm_hash_width = fwidth(in.lm_uv.zw);",
+        "sample_lightmap_shadows(in.lm_uv.xy, lm_dx, lm_dy, lm_hash_width)",
+        "dims.x <= 4096u || min(hash_width.x, hash_width.y) <= 0.1",
+        "return textureSampleGrad(lm_shadows, samp_clamp, uv, dx, dy);",
+    ] {
+        assert!(SHADER.contains(term), "missing {term}");
+    }
+}
+
+#[test]
 fn map_full_with_lightmap_tail_validates_with_naga() {
     use wgpu::naga;
     let src = format!("{SHADER}\n{}", crate::shadows_gpu::SHADOW_SAMPLE_WGSL);

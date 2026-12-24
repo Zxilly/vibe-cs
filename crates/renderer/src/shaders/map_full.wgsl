@@ -313,7 +313,7 @@ struct LightingUniforms {
 
     // Wet weather: x = coverage, y = drying, z = rain, w = ripples
     wet_weather: vec4<f32>,
-    // x = wind_dir_rad, y = has_fog_cube, z = 0, w = 0
+    // x = wind_dir_rad, y = has_fog_cube, zw = atlas UV to UNORM16 for the lightmap hash
     wet_extra: vec4<f32>,
     // Main-camera view-projection locating the fragment's local-light froxel cluster.
     cluster_view_proj: mat4x4<f32>,
@@ -493,7 +493,7 @@ struct VertexOutput {
     @location(1) world_normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
     @location(3) uv2: vec2<f32>,
-    @location(4) @interpolate(perspective, centroid) lm_uv: vec2<f32>,
+    @location(4) @interpolate(perspective, centroid) lm_uv: vec4<f32>, // xy atlas UV, zw hash
     @location(5) tint: vec4<f32>,
     @location(6) vlight: vec4<f32>,
     @location(7) paint: vec4<f32>,
@@ -693,10 +693,25 @@ fn generic_directional_irradiance(irradiance: vec3<f32>, packed: vec3<f32>, tang
     return ambient + ((irradiance - ambient) / direction.z) * max(0.0, dot(direction, tangent_n));
 }
 
-// `SampleLightmapShadowsBicubic`: a cubic B-spline over the baked shadow atlas, folded
-// into four bilinear taps (Sigg & Hadwiger). The weights sum to one per axis.
-fn sample_lightmap_shadows_bicubic(uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
-    let size = vec2<f32>(textureDimensions(lm_shadows, 0));
+// CS2 uses the interpolated vertex hash to detect triangles mapped to a
+// single lightmap row, column or point. Keep the original UV for sampling.
+fn lightmap_vertex_hash(uv: vec2<f32>) -> vec2<f32> {
+    let codes = round(uv * lighting.wet_extra.zw);
+    let bits = bitcast<vec2<u32>>(codes / 65535.0);
+    let a = bits ^ (bits << vec2<u32>(13u));
+    let b = a ^ (a >> vec2<u32>(17u));
+    let hi = (b ^ (b << vec2<u32>(5u))) >> vec2<u32>(9u);
+    return vec2<f32>(hi) * (65535.0 / 8388608.0);
+}
+
+// csgo_lightmappedgeneric PS 0x1826 dyn 4, lightmap 8.2. Narrow atlases
+// and collapsed charts use one clamped tap instead of the four-tap spline.
+fn sample_lightmap_shadows(uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, hash_width: vec2<f32>) -> vec4<f32> {
+    let dims = textureDimensions(lm_shadows, 0);
+    if (dims.x <= 4096u || min(hash_width.x, hash_width.y) <= 0.1) {
+        return textureSampleGrad(lm_shadows, samp_clamp, uv, dx, dy);
+    }
+    let size = vec2<f32>(dims);
     let texel = uv * size - 0.5;
     let base = floor(texel);
     let f = texel - base;
@@ -1824,7 +1839,7 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     }
     out.uv = base_uv;
     out.uv2 = in.uv2;
-    out.lm_uv = in.lm_uv;
+    out.lm_uv = vec4<f32>(in.lm_uv, lightmap_vertex_hash(in.lm_uv));
     out.tint = vec4<f32>(srgb_to_linear(in.tint.rgb), in.tint.a);
     out.vlight = vec4<f32>(in.vlight.rgb * in.vlight.rgb * 25.0, in.vlight.a);
     out.paint = in.paint;
@@ -1940,7 +1955,7 @@ fn shade_glass(in: VertexOutput, geom_n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, 
 
     var ambient = vec3<f32>(0.0);
     if ((mat.flags.x & 2u) != 0u && frame.sun_dir.w > 0.5) {
-        ambient = textureSample(lm_irradiance, samp_clamp, in.lm_uv).rgb;
+        ambient = textureSample(lm_irradiance, samp_clamp, in.lm_uv.xy).rgb;
     } else if ((mat.flags.x & 32u) != 0u) {
         ambient = in.vlight.rgb;
     } else if (probe_params.face_size_and_count.w > 0.0 || probe_params.grid_origin_has_grid.w > 0.0) {
@@ -2095,8 +2110,9 @@ fn shade_surface(in: VertexOutput, front_facing: bool) -> vec4<f32> {
     let view_dir = normalize(frame.eye_pos.xyz - in.world_pos);
     let sun_dir = normalize(frame.sun_dir.xyz);
 
-    let lm_dx = dpdx(in.lm_uv);
-    let lm_dy = dpdy(in.lm_uv);
+    let lm_dx = dpdx(in.lm_uv.xy);
+    let lm_dy = dpdy(in.lm_uv.xy);
+    let lm_hash_width = fwidth(in.lm_uv.zw);
     if (is_glass) {
         return shade_glass(in, base_n, view_dir, sun_dir, backface_flip);
     }
@@ -2104,7 +2120,7 @@ fn shade_surface(in: VertexOutput, front_facing: bool) -> vec4<f32> {
     // Pre-sample baked lightmap & shadow mask
     var shadow_sample = vec4<f32>(0.0);
     if (use_lm && frame.sky_color.w > 0.5) {
-        shadow_sample = sample_lightmap_shadows_bicubic(in.lm_uv, lm_dx, lm_dy);
+        shadow_sample = sample_lightmap_shadows(in.lm_uv.xy, lm_dx, lm_dy, lm_hash_width);
     }
 
     // Water fast-branch
@@ -2112,7 +2128,7 @@ fn shade_surface(in: VertexOutput, front_facing: bool) -> vec4<f32> {
         var irr = mix(frame.ground_color.rgb, frame.sky_color.rgb, base_n.y * 0.5 + 0.5);
         var s_vis: f32 = 1.0;
         if (use_lm) {
-            irr = textureSample(lm_irradiance, samp_clamp, in.lm_uv).rgb;
+            irr = textureSample(lm_irradiance, samp_clamp, in.lm_uv.xy).rgb;
             if (frame.sky_color.w > 0.5) {
                 s_vis = clamp(1.0 - dot(shadow_sample, frame.shadow_mask), 0.0, 1.0);
             }
@@ -2807,12 +2823,12 @@ fn shade_surface(in: VertexOutput, front_facing: bool) -> vec4<f32> {
     var sun_vis: f32 = 1.0;
 
     if (use_lm) {
-        let lm_irr = textureSample(lm_irradiance, samp_clamp, in.lm_uv).rgb;
+        let lm_irr = textureSample(lm_irradiance, samp_clamp, in.lm_uv.xy).rgb;
         var irr = lm_irr;
         if (frame.sun_color.w > 0.5) {
             let dir_tbn = build_tbn(in.world_pos, base_n, in.uv, authored_tangent);
             let tangent_n = normalize(transpose(dir_tbn) * shade_n);
-            let lm_dir = textureSample(lm_directional, samp_clamp, in.lm_uv).rgb;
+            let lm_dir = textureSample(lm_directional, samp_clamp, in.lm_uv.xy).rgb;
             if (is_generic) {
                 let curvature = length(fwidth(base_n)) / length(fwidth(in.world_pos));
                 irr = generic_directional_irradiance(lm_irr, lm_dir, tangent_n, curvature);

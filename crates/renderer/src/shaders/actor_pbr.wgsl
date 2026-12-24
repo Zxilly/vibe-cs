@@ -145,7 +145,7 @@ struct LightingUniforms {
 
     // Wet weather: x = coverage, y = drying, z = rain, w = ripples
     wet_weather: vec4<f32>,
-    // x = wind_dir_rad, y = has_fog_cube, z = 0, w = 0
+    // x = wind_dir_rad, y = has_fog_cube, zw = atlas UV to UNORM16 for the lightmap hash
     wet_extra: vec4<f32>,
     // Main-camera view-projection locating the fragment's local-light froxel cluster.
     cluster_view_proj: mat4x4<f32>,

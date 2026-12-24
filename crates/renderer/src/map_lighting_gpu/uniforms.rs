@@ -211,6 +211,7 @@ pub struct LightingUniforms {
     pub fog_cube_r1: [f32; 4],
     pub fog_cube_r2: [f32; 4],
     pub wet_weather: [f32; 4],
+    /// Wind direction, fog cube flag and the two lightmap UV unpack factors.
     pub wet_extra: [f32; 4],
     /// Main-camera view-projection used to locate a fragment's light cluster cell.
     pub cluster_view_proj: [[f32; 4]; 4],

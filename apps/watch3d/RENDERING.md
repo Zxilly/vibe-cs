@@ -102,15 +102,22 @@ Serve the map's `quality.glbuf` as a standalone gzip file
 (`Content-Type: application/octet-stream`, no `Content-Encoding`). The browser
 decompresses the index and verifies the scene revision before using it.
 
-For close shots, `surfaceStream.ts` ranks 256-unit cells by projected
-area and UV coverage within the active map cut. It reads at most two
-packs concurrently and promotes at most one image per frame, with a
-10 ms minimum interval. Estimates for additional GPU textures including
+For close shots, `surfaceStream.ts` selects 256-unit cells by projected
+area and UV coverage within the active map cut. A separate delivery
+order favors central color detail and short transfers. The first three
+pack reads may split a large peripheral image from a central one. Once
+an image is resident, up to five reads can overlap. Contiguous images
+share a single HTTP byte range. Cache Storage supplies overlapping
+bytes from earlier shots. A server returning 200 instead of 206 costs
+one full pack, which is retained for later requests. Network requests
+always use the original URL. No more than one image is installed per
+frame, with a 10 ms minimum interval. Estimates for GPU textures including
 mips are capped at 96 MiB on High and 192 MiB on Ultra, or one third of
 those values on coarse pointers. This excludes base images, pending
 decodes and driver overhead. Returning to a wide shot stops new requests
-and retains the bounded working set. Changing quality or maps frees the
-HD images. The validated index stays in memory while the same map's
+and retains the bounded working set. High and Ultra retain shared mips
+within the new budget. Medium releases HD images. The validated index
+stays in memory while the same map's
 base detail textures remain bound (Medium through Ultra). Switching to
 Low or unloading the map releases both.
 
@@ -207,4 +214,13 @@ are fetched again. That sample includes reconfiguring the renderer.
 requests, frame intervals, image promotions and the peak texture budget.
 `firstMs` and `lastMs` measure until the first and last observed texture
 replacements. Neither measures initial map load or GPU presentation.
+After the 4 Mbps sample, the harness fixes the water animation and
+replays the observed texture replacements at the final camera. It reads
+the central 40% of each dimension and compares RGB values with the
+fully loaded frame. `center.halfMs` and `center.clearMs` mark the first
+promotion after which mean absolute error stays below 50% and 10% of
+the initial difference. Pixel readback is outside the timing run.
+`bytes`, `abortedBytes` and `indexBytes` distinguish successful HD data,
+discarded partial bodies and the spatial index. `peakNetwork` counts
+overlapping browser transfers and `peakActive` includes local reads.
 Compare `waiting.png` with `loaded.png` to inspect the fallback image.

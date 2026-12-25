@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright-core';
 import { approachB, instrumentNuke } from './renderer-harness.mjs';
+import { centerDetail } from './center-detail.mjs';
 
 const [, , port = '5178', output] = process.argv;
 const out = output ?? await mkdtemp(join(tmpdir(), 'watch3d-stream-'));
@@ -34,7 +35,7 @@ function recordRequests(cdp) {
     const file = new URL(request.url).pathname.split('/').at(-1);
     const pack = /^hd-[a-f0-9]+\.glbuf$/.test(file);
     if (!pack && file !== 'quality.glbuf') return;
-    const item = { phase, file, pack, start: timestamp * 1000, received: 0 };
+    const item = { phase, file, pack, range: request.headers.Range, start: timestamp * 1000, received: 0 };
     report.requests.push(item);
     inflight.set(requestId, item);
   });
@@ -61,7 +62,8 @@ function recordRequests(cdp) {
 function startSample() {
   const start = performance.now();
   const times = [], promotions = [];
-  let last = start, peakActive = 0, peakBytes = 0, count = 0, firstFrames, raf;
+  let last = start, peakActive = 0, peakReady = 0, peakBytes = 0, count = 0, firstFrames, raf;
+  const seen = new WeakSet();
   function frame() {
     const now = performance.now();
     times.push(now - last);
@@ -69,11 +71,14 @@ function startSample() {
     const stream = arena.sandbox.detail.stream;
     if (stream) {
       peakActive = Math.max(peakActive, stream.active.size);
+      peakReady = Math.max(peakReady, stream.ready.length);
       peakBytes = Math.max(peakBytes, stream.bytes);
-      if (stream.resident.size !== count) {
-        count = stream.resident.size;
+      count = stream.resident.size;
+      for (const [entry, resident] of stream.resident) {
+        if (seen.has(resident)) continue;
+        seen.add(resident);
         firstFrames ??= times.length;
-        promotions.push({ ms: now - start, count });
+        promotions.push({ ms: now - start, count, id: entry.view.texture });
       }
     }
     raf = requestAnimationFrame(frame);
@@ -85,7 +90,7 @@ function startSample() {
     const missing = [...stream.wanted].filter(entry => !stream.resident.has(entry) ||
       entry.bindings.some(({ surface, slot }) => surface[slot].image !== stream.resident.get(entry).image));
     const sorted = times.toSorted((a, b) => a - b);
-    return { firstMs: promotions[0]?.ms, lastMs: promotions.at(-1)?.ms, firstFrames, peakActive, peakBytes,
+    return { firstMs: promotions[0]?.ms, lastMs: promotions.at(-1)?.ms, firstFrames, peakActive, peakReady, peakBytes,
       wanted: stream.wanted.size, missing: missing.length, images: count, frames: times.length,
       p95: sorted[Math.ceil(times.length * 0.95) - 1], max: sorted.at(-1),
       slowFrames: times.filter(t => t > 1000 / 60).length, promotions, times };
@@ -133,8 +138,8 @@ try {
   await wide();
   assert.equal(report.requests.length, 0, 'Wide shot started HD traffic');
 
-  // Abort before the index arrives, then switch floors with two cold
-  // packs in flight and pull back before the replacement packs finish.
+  // Abort before the index arrives, then switch floors with multiple
+  // cold transfers in flight and pull back before replacements finish.
   phase = 'cancel-index';
   await limit(1200, 2);
   await approach();
@@ -180,7 +185,7 @@ try {
       if (cold) {
         for (const key of await caches.keys()) {
           const cache = await caches.open(key);
-          const files = (await cache.keys()).filter(req => /\/hd-[a-f0-9]+\.glbuf$/.test(req.url));
+          const files = (await cache.keys()).filter(req => /\/hd-[a-f0-9]+\.glbuf$/.test(new URL(req.url).pathname));
           await Promise.all(files.map(file => cache.delete(file)));
         }
         arena.setQuality('high');
@@ -195,7 +200,7 @@ try {
     if (name === 'warm') await page.evaluate(() => arena.setQuality('high'));
     else await page.evaluate(approachB);
     if (name === 'slow') {
-      await page.waitForFunction(() => arena.sandbox.detail.stream?.active.size === 2);
+      await page.waitForFunction(() => arena.sandbox.detail.stream?.active.size >= 2);
       assert.ok(await page.evaluate(() => arena.sandbox.model.visible &&
         arena.sandbox.detail.stream.resident.size === 0), 'Base map not visible during transfer');
       await page.screenshot({ path: join(out, 'waiting.png') });
@@ -210,21 +215,39 @@ try {
     // A texture can leave the frustum during the approach. Count aborted
     // requests separately from completed packs and their full payloads.
     const requests = packs(name).filter(r => r.error !== 'net::ERR_ABORTED');
-    const aborted = packs(name).length - requests.length;
+    const canceled = packs(name).filter(r => r.error === 'net::ERR_ABORTED');
+    const abortedBytes = canceled.reduce((sum, r) => sum + r.received, 0);
     const index = report.requests.find(r => r.phase === name && !r.pack);
     const bytes = requests.reduce((sum, r) => sum + r.received, 0);
-    report.tests.push({ name, latency, mbps, packs: requests.length, aborted, bytes, ...sample });
+    if (name === 'slow') {
+      await page.waitForTimeout(350);
+      sample.center = await page.evaluate(centerDetail, sample.promotions);
+      console.log('Center', { half: sample.center.halfMs, clear: sample.center.clearMs });
+      assert.ok(sample.center.initial > 0 && sample.center.clearMs, 'Central textures never converged');
+    }
+    const peakNetwork = Math.max(0, ...packs(name).map(r => packs(name)
+      .filter(other => other.start <= r.start && other.start + other.duration > r.start).length));
+    report.tests.push({ name, latency, mbps, packs: requests.length, aborted: canceled.length, abortedBytes,
+      bytes, peakNetwork, indexBytes: index?.received ?? 0, ...sample });
     console.log(name, { packs: requests.length, bytes, images: sample.images, first: sample.firstMs,
       last: sample.lastMs, frames: sample.frames, p95: sample.p95, max: sample.max });
-    assert.ok(sample.peakActive <= 2 && sample.peakBytes <= 96 * 1048576);
+    assert.ok(sample.peakActive <= 5 && sample.peakBytes <= 96 * 1048576);
     assert.ok(sample.images && sample.firstFrames > 1 && sample.missing === 0);
     if (name === 'warm') {
       assert.equal(index, undefined, 'Quality change redownloaded the surface index');
       assert.equal(packs(name).length, 0, 'Warm stream redownloaded HD packs');
     } else {
       assert.ok(index?.ttfb >= latency * 0.9, 'Index latency not applied');
-      assert.ok(bytes > 0 && requests.every(r => r.status === 200 && !r.error && r.ttfb >= latency * 0.9));
-      assert.equal(new Set(requests.map(r => r.file)).size, requests.length, 'Duplicate pack download');
+      assert.ok(bytes > 0 && requests.every(r => [200, 206].includes(r.status) && !r.error && r.ttfb >= latency * 0.9));
+      for (const group of Map.groupBy(requests, r => r.file).values()) {
+        let end = 0;
+        const ranges = group.map(r => ({ start: r.status === 206 ? Number(r.range.match(/^bytes=(\d+)-/)[1]) : 0,
+          length: r.received })).sort((a, b) => a.start - b.start);
+        for (const range of ranges) {
+          assert.ok(range.start >= end, 'Repeated HD bytes in ' + group[0].file);
+          end = range.start + range.length;
+        }
+      }
       if (mbps) assert.ok(sample.lastMs >= bytes * 8 / (mbps * 1000) * 0.9, 'Bandwidth limit not applied');
     }
     if (name === 'slow') {

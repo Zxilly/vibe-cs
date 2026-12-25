@@ -27,6 +27,7 @@ interface Entry {
   baseEdge: number;
   bytes: number;
   score: number;
+  urgency: number;
 }
 interface Resident { image: ImageBitmap; textures: Texture[] }
 
@@ -50,14 +51,19 @@ function rank(index: Index, materials: Entry[][], camera: PerspectiveCamera, tra
     if (cx > w + r * focal / camera.aspect || cy > w + r * focal) continue;
     const depth = Math.max(camera.near, w);
     const density = pixels / depth;
-    const coverage = Math.min(area * density * density, height * height) /
-      (1 + (cx * cx + cy * cy) / (depth * depth));
+    const distanceSq = (cx * cx + cy * cy) / (depth * depth);
+    const coverage = Math.min(area * density * density, height * height) / (1 + distanceSq);
     if (coverage < 256) continue;
+    // Cells can overlap in projection. Use the strongest central patch for
+    // delivery order, while all patches still count toward residency.
+    const focus = coverage / (1 + 6 * distanceSq) ** 2;
     for (const entry of entries) {
       const ratio = tile * density / entry.baseEdge;
       if (ratio > 0.9) {
-        const color = entry.bindings[0].slot !== 'normalMap' && entry.bindings[0].slot !== 'aoMap';
+        const slot = entry.bindings[0].slot;
+        const color = slot !== 'normalMap' && slot !== 'aoMap';
         entry.score += coverage * Math.min(3, ratio - 0.75) * (color ? 2 : 1);
+        entry.urgency = Math.max(entry.urgency, focus * (color ? 8 : slot === 'normalMap' ? 1 : 0.5));
       }
     }
   }
@@ -118,7 +124,7 @@ export class SurfaceStream {
           let entry = this.entries.get(view.texture);
           if (!entry) {
             const { width, height } = base.image as ImageBitmap;
-            entry = { view, baseEdge: Math.max(width, height), bindings: [], bytes: 0, score: 0 };
+            entry = { view, baseEdge: Math.max(width, height), bindings: [], bytes: 0, score: 0, urgency: 0 };
             this.entries.set(view.texture, entry);
           }
           // The same glTF image may require both sRGB and linear views.
@@ -200,24 +206,30 @@ export class SurfaceStream {
       this.range = range;
       this.settled = false;
       this.nextCheck = now + 180;
-      for (const entry of this.entries.values()) entry.score = 0;
+      for (const entry of this.entries.values()) entry.score = entry.urgency = 0;
       rank(this.index, this.materials, camera, transform, height, range, clip);
       const ranked = [...this.entries.values()].filter(entry => entry.score > 0);
       // Hysteresis keeps a moving director camera from thrashing at the cap.
       const priority = (entry: Entry) => entry.score * (this.resident.has(entry) ? 1.35 : 1);
       ranked.sort((a, b) => priority(b) - priority(a));
       let remaining = budget;
-      this.wanted.clear();
+      const queue: Entry[] = [];
       for (const entry of ranked) {
         if (entry.bytes > remaining) continue;
         remaining -= entry.bytes;
-        this.wanted.add(entry);
+        // Estimate time to the first image including one request round trip
+        // (~48 KiB at 3 Mbps and 130 ms). Bucket near ties to absorb camera jitter.
+        entry.urgency = Math.round(8 * Math.log2(entry.urgency / (entry.view.length + 48 * 1024)));
+        queue.push(entry);
         const live = this.resident.get(entry);
         if (live) {
           this.resident.delete(entry);
           this.resident.set(entry, live);
         }
       }
+      queue.sort((a, b) => b.urgency - a.urgency || a.view.texture - b.view.texture);
+      this.wanted.clear();
+      for (const entry of queue) this.wanted.add(entry);
       for (const [uri, request] of this.active) {
         if (![...this.wanted].some(entry => entry.view.uri === uri)) request.abort();
       }

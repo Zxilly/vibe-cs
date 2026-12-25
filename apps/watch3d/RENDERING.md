@@ -66,7 +66,10 @@ including CPU scheduling and GPU backpressure. The lower-floor pass uses a
 different camera and five players and is only a separate diagnostic.
 
 Open `action.cpuprofile` in Chrome DevTools to inspect a separate CPU sample
-with a requested 200 µs interval. Check the PNGs for matching content before
+with a requested 200 µs interval. A third pass counts calls and bytes sent
+through `GPUQueue.writeBuffer` over 104 frames. It excludes other uploads
+such as textures. Check `adapter.directionalAtlas` for a real lightmap in
+medium quality and compare the PNGs for matching content before
 comparing runs. Alternate the baseline and candidate, discard intervals that
 overlap builds, and report the median of repeated runs. Render bundles can
 replay draws that do not appear in Three.js per-frame draw counters.

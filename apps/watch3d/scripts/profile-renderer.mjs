@@ -50,7 +50,8 @@ try {
     if (!arena.renderer.backend.isWebGPUBackend || !arena.sandbox.detail?.textures.length)
       throw new Error('Expected WebGPU and a complete Nuke detail load');
     const { vendor, architecture } = (await navigator.gpu.requestAdapter()).info;
-    return { vendor, architecture };
+    const direction = arena.sandbox.effects.uDirectionTex.value.image;
+    return { vendor, architecture, directionalAtlas: [direction.width, direction.height] };
   });
   const report = { adapter, browser: browser.version() };
   await page.evaluate(() => {
@@ -68,17 +69,17 @@ try {
         startTick: 480, endTick: 1650, team: 'T' }],
       tracers: [], bomb: null, score: { ...store.getState().matchScore, mapName: 'de_nuke' },
     };
-    window.sample = (n, active) => new Promise(resolve => {
-      let i = -40, last = 0;
+    window.sample = (n, active, warmup = 40) => new Promise(resolve => {
+      let i = -warmup, last = 0;
       const samples = [];
       function step() {
         const now = performance.now();
         if (i >= 0) samples.push(now - last);
         last = now;
         if (active) {
-          const t = (i + 40) / 64;
+          const t = (i + warmup) / 64;
           players[2].position.x = 650 + 150 * Math.sin(t * 3);
-          arena.pushFrame({ ...fixture, tick: 640 + i + 40, matchTimeSec: 10 + t });
+          arena.pushFrame({ ...fixture, tick: 640 + i + warmup, matchTimeSec: 10 + t });
         }
         if (++i < n) requestAnimationFrame(step);
         else resolve(samples);
@@ -112,6 +113,26 @@ try {
   await page.evaluate(() => sample(180, true));
   const { profile } = await cdp.send('Profiler.stop');
   await writeFile(join(out, 'action.cpuprofile'), JSON.stringify(profile));
+  // Measure actual queue uploads independently of frame timing and CPU samples.
+  report.uploads = await page.evaluate(async () => {
+    const queue = arena.renderer.backend.device.queue;
+    const write = queue.writeBuffer;
+    let calls = 0, bytes = 0;
+    queue.writeBuffer = function (buffer, offset, data, start = 0, count) {
+      const elementSize = data.BYTES_PER_ELEMENT ?? 1;
+      calls++;
+      bytes += count === undefined ? data.byteLength - start * elementSize : count * elementSize;
+      return write.apply(this, arguments);
+    };
+    try {
+      const frames = 104;
+      await sample(frames, true, 0);
+      return { callsPerFrame: calls / frames, bytesPerFrame: bytes / frames };
+    } finally {
+      delete queue.writeBuffer;
+    }
+  });
+  console.log('adapter', adapter, 'uploads', report.uploads);
   if (await page.evaluate(() => store.getState().floors?.length === 2)) {
     await page.keyboard.press('4');
     await page.keyboard.press('[');

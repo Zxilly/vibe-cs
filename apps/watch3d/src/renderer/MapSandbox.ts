@@ -1,5 +1,5 @@
 import {
-  Box3, ClampToEdgeWrapping, Color, DataTexture, DataUtils, EquirectangularReflectionMapping,
+  Box3, BundleGroup, ClampToEdgeWrapping, Color, DataTexture, DataUtils, EquirectangularReflectionMapping,
   Group, HalfFloatType, LinearFilter, LinearMipmapLinearFilter, LoadingManager, Mesh,
   MeshStandardMaterial, MeshStandardNodeMaterial, RGBAFormat, RepeatWrapping,
   Texture, TextureLoader, Vector3,
@@ -116,7 +116,7 @@ async function fetchCachedBuffer(
   if (cache && buf.byteLength > 0) {
     void cache.put(
       url,
-      new Response(buf.slice(0), {
+      new Response(buf, {
         headers: { 'Content-Type': contentType, 'Cache-Control': 'public, max-age=31536000, immutable' },
       }),
     ).catch(() => {});
@@ -400,6 +400,7 @@ export class MapSandbox {
   private readonly model = new Group();
   private textures: Texture[] = [];
   private readonly diorama = createDioramaCutUniforms();
+  private opaque?: { parent: Group; meshes: Mesh[]; bundle: BundleGroup; lights: number };
   private navMaskTexture?: Texture;
   private roofEnabled = true;
   private roofZ = 260;
@@ -421,6 +422,7 @@ export class MapSandbox {
     this.quality = quality;
     this.anisotropy = Math.min(maxAnisotropy, TIERS[quality].anisotropy);
     tune(this.textures, this.anisotropy);
+    if (this.opaque) this.opaque.bundle.needsUpdate = true;
     void this.detail?.update(quality, this.anisotropy);
   }
 
@@ -532,6 +534,8 @@ export class MapSandbox {
 
       const revealQueue: Mesh[] = [];
       scene.traverse((node) => {
+        node.updateMatrix();
+        node.matrixAutoUpdate = false;
         if (!(node instanceof Mesh)) return;
         if (!node.geometry.hasAttribute('normal')) node.geometry.computeVertexNormals();
         const sourceMat = node.material as MeshStandardMaterial;
@@ -627,18 +631,14 @@ export class MapSandbox {
       this.model.visible = true;
       this.placeholder.visible = false;
 
-      // Progressive time-sliced mesh activation: reveal a small batch per animation frame
-      // so WebGPU/WebGL2 compiles & uploads pipelines incrementally with ZERO main-thread freeze,
-      // then render the static sun shadow map ONCE after all meshes are visible.
+      // Amortize buffer uploads and pipeline creation across animation frames.
+      // Build the static shadow once at the end, not for every partial map.
       const totalMeshes = revealQueue.length;
       const BATCH_SIZE = 12;
       for (let i = 0; i < totalMeshes; i += BATCH_SIZE) {
         signal.throwIfAborted();
         const end = Math.min(i + BATCH_SIZE, totalMeshes);
         for (let j = i; j < end; j++) revealQueue[j].visible = true;
-        // Spread shadow-pass RenderObject creation across reveal frames (every 2nd batch)
-        // so neither color nor shadow pipelines spike on a single frame.
-        if (((i / BATCH_SIZE) & 1) === 0) this.onMapReady?.();
         emit({
           mapId: id,
           mapName,
@@ -654,6 +654,17 @@ export class MapSandbox {
       this.onMapReady?.();
       emit(null);
       await detail.update(this.quality, this.anisotropy);
+      signal.throwIfAborted();
+      // The exporter emits sibling primitives in a single local coordinate
+      // system. Keep transparent, water and decal ordering in the scene list.
+      const meshes = revealQueue.filter(m => !Array.isArray(m.material) &&
+        !m.material.transparent && m.material.depthWrite && !m.layers.isEnabled(TRANSLUCENT_LAYER));
+      const parent = meshes[0]?.parent;
+      if (parent instanceof Group && meshes.every(m => m.parent === parent)) {
+        const bundle = new BundleGroup();
+        bundle.static = false; // Smoke, lights, camera and cut uniforms still change.
+        this.opaque = { parent, meshes, bundle, lights: 0 };
+      }
     } catch (error) {
       disposeMap(gltf?.scenes ?? [], textures);
       emit(null);
@@ -662,6 +673,32 @@ export class MapSandbox {
       signal.removeEventListener('abort', abort);
       for (const url of blobUrls) URL.revokeObjectURL(url);
     }
+  }
+
+  // A render bundle bypasses per-object frustum culling. Use it only in
+  // wide shots. A new light layout, texture binding or draw range invalidates
+  // recorded commands, while ordinary camera motion only updates uniforms.
+  setWideView(wide: boolean, lights: number) {
+    if (!this.opaque) return;
+    const { parent, meshes, bundle } = this.opaque;
+    if (wide !== !!bundle.parent) {
+      if (wide) {
+        parent.add(bundle);
+        bundle.add(...meshes);
+        bundle.needsUpdate = true;
+      } else {
+        parent.add(...meshes);
+        bundle.removeFromParent();
+      }
+    }
+    if (lights !== this.opaque.lights) {
+      bundle.needsUpdate = true;
+      this.opaque.lights = lights;
+    }
+  }
+
+  invalidateBindings() {
+    if (this.opaque) this.opaque.bundle.needsUpdate = true;
   }
 
   setCameraPosition(worldPos: Vector3) {
@@ -678,6 +715,7 @@ export class MapSandbox {
 
   private clearMap() {
     this.lighting = undefined;
+    this.opaque = undefined;
     this.request?.abort();
     this.detail?.release();
     this.detail = undefined;

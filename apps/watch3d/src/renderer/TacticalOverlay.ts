@@ -54,6 +54,8 @@ export class TacticalOverlay {
     this.labels.domElement.style.cssText += ';position:absolute;inset:0;pointer-events:none';
   }
 
+  get lightCount() { return this.root.visible ? this.glows.length : 0; }
+
   setVisibility(labels: boolean, sightlines: boolean) {
     this.showLabels = labels;
     this.showSightlines = sightlines;

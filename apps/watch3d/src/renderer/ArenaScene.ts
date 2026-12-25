@@ -6,7 +6,7 @@ import {
 import { pass, reference, rtt } from 'three/tsl';
 import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
 import { createPlinth } from './tabletop';
-import { sourceDirection } from './coords';
+import { MAP_WIDTH, sourceDirection } from './coords';
 import type { CameraPreset, MapLighting, MapLoadProgress, RenderQuality, SandboxFrame } from '../types/sandbox';
 import { TIERS, TRANSLUCENT_LAYER } from './quality';
 import { CameraRig } from './CameraRig';
@@ -169,12 +169,15 @@ export class ArenaScene {
         fx.uWaterCam.value.set(this.rig.camera.near, this.rig.camera.far, 0, 0);
         if (this.lastEnv !== fx.sky) {
           this.lastEnv = fx.sky;
+          this.sandbox.invalidateBindings();
           scene.environment = fx.sky ?? this.fallbackEnv;
           scene.environmentIntensity = fx.sky ? 0.55 : 0;
         }
         this.screen.update(time);
         if (this.lighting !== this.sandbox.lighting) this.setLighting(this.sandbox.lighting);
         this.tactical.update(time, this.sandbox.mapTransform, key, this.fill);
+        this.sandbox.setWideView(!immersive && 'isWebGPUBackend' in renderer.backend &&
+          this.rig.focusDistance >= MAP_WIDTH * 0.8, this.tactical.lightCount);
         if (immersive) {
           renderer.render(scene, this.xr.camera);
           return;

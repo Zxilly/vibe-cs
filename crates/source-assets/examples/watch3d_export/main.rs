@@ -5,6 +5,7 @@
 #[path = "../../src/bc6h/mod.rs"]
 mod bc6h;
 mod bounds;
+mod demand;
 mod geometry;
 mod gltf;
 mod lighting;
@@ -134,7 +135,7 @@ fn export(
     sources.sky = None;
     let mut scene = load_native_map_scene_with_store(store, &sources)?;
     geometry::prepare(&mut scene);
-    let lighting = lighting(&scene).map_err(|e| format!("{id}: {e}"))?;
+    let mut lighting = lighting(&scene).map_err(|e| format!("{id}: {e}"))?;
     let props = scene
         .dynamic_props
         .iter()
@@ -157,6 +158,13 @@ fn export(
             &mut images,
         ));
     }
+    fs::create_dir_all(output)?;
+    lighting["colorLut"] = lighting::write_color_lut(output, &scene)?;
+    let textures = images.write_hd(&scene.textures, output)?;
+    let cells = demand::cells(&batches, &scene.materials, &writer.materials);
+    // Keep both the spatial index and the high mips outside the initial glTF.
+    let quality = json!({"textures": textures, "cells": cells});
+    fs::write(output.join("quality.json"), serde_json::to_vec(&quality)?)?;
     images.write(&mut writer, &scene.textures)?;
     let extras = lighting::write(&mut writer, &scene)?;
     geometry::write(&mut writer, &batches, &scene.materials)?;

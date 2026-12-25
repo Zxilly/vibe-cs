@@ -1,3 +1,5 @@
+use std::{fs, path::Path};
+
 use super::{
     Result,
     bc6h::decode_bc6h_block,
@@ -7,6 +9,19 @@ use super::{
 use rayon::prelude::*;
 use serde_json::{Value, json};
 use vibe_cs_source_assets::{NativeBackdrop, NativeMapScene, NativeTexture};
+
+/// Keep the native RGBA8 volume byte-for-byte, with red varying fastest.
+pub(super) fn write_color_lut(output: &Path, scene: &NativeMapScene) -> Result<Value> {
+    let Some(lut) = scene.lighting.color_correction.as_ref() else {
+        return Ok(Value::Null);
+    };
+    if lut.size < 2 {
+        return Ok(Value::Null);
+    }
+    let uri = "color.lut";
+    fs::write(output.join(uri), &lut.data)?;
+    Ok(json!({ "uri": uri, "size": lut.size }))
+}
 
 pub(super) fn write(writer: &mut Writer, scene: &NativeMapScene) -> Result<Value> {
     let lm = scene

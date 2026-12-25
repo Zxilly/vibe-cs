@@ -8,9 +8,15 @@ import { FloorGeometry } from '../src/renderer/floorGeometry.ts';
 function building(id) {
   const gltf = JSON.parse(readFileSync(new URL('../public/maps/' + id + '/scene.gltf', import.meta.url)));
   const textures = gltf.textures.map(() => new Texture());
-  const panels = exteriorPanels(id, textures);
+  const panels = exteriorPanels(id, textures, gltf.materials.length);
   for (const panel of panels) {
     const texture = textures.indexOf(panel.material.map);
+    const { base, material, cells } = panel.material.userData.panelSlots;
+    assert.equal(base, texture);
+    assert.ok(material >= gltf.materials.length);
+    assert.ok(cells.some(([x, y, z, radius, area, tile, slot]) =>
+      panel.geometry.boundingSphere.center.equals(new Vector3(x, y, z))
+      && radius > 0 && area > 0 && tile > 0 && slot === material));
     assert.ok(gltf.materials.some(m => m.pbrMetallicRoughness.baseColorTexture?.index === texture),
       panel.name + ' must reuse a shipped albedo');
     const { attributes } = panel.geometry;

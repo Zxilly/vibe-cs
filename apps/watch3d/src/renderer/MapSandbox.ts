@@ -2,7 +2,7 @@ import {
   Box3, BundleGroup, ClampToEdgeWrapping, DataTexture, DataUtils, EquirectangularReflectionMapping,
   Group, HalfFloatType, LinearFilter, LinearMipmapLinearFilter, LoadingManager, Mesh,
   MeshStandardMaterial, MeshStandardNodeMaterial, RGBAFormat, RepeatWrapping,
-  Texture, TextureLoader, Vector3, Vector4,
+  Texture, TextureLoader, Vector3, Vector4, type PerspectiveCamera,
 } from 'three/webgpu';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { GLTFLoader, type GLTF } from 'three/addons/loaders/GLTFLoader.js';
@@ -14,6 +14,7 @@ import { FloorGeometry } from './floorGeometry';
 import { MapEffects } from './MapEffects';
 import { createColorLut } from './shaders/vpost';
 import { detailTextures, type DetailSlot, type DetailSlots, type TextureView } from './detailTextures';
+import { SurfaceStream, type SurfaceSlots } from './surfaceStream';
 import { DEFAULT_QUALITY, TIERS, TRANSLUCENT_LAYER } from './quality';
 import { MAP_WIDTH, MapTransform } from './coords';
 import { disposeTree } from './resources';
@@ -52,10 +53,15 @@ async function lookupMap(id: string, signal: AbortSignal): Promise<MapEntry | un
   const manifest: Partial<MapManifest> = await response.json();
   const entry = manifest.maps?.find((map) => map.id === id);
   if (entry) {
+    const versioned = (path: string) => {
+      const url = new URL(resolveMapAssetUrl(path), window.location.href);
+      url.searchParams.set('scene', entry.sceneRevision);
+      return url.href;
+    };
     return {
       ...entry,
-      glbUrl: resolveMapAssetUrl(entry.glbUrl),
-      navMaskUrl: entry.navMaskUrl ? resolveMapAssetUrl(entry.navMaskUrl) : undefined,
+      glbUrl: versioned(entry.glbUrl),
+      navMaskUrl: entry.navMaskUrl ? versioned(entry.navMaskUrl) : undefined,
       coordSystem: manifest.coordSystem,
     };
   }
@@ -66,8 +72,13 @@ async function fetchBufferWithProgress(
   signal: AbortSignal,
   onDelta: (deltaBytes: number) => void,
 ): Promise<ArrayBuffer> {
-  const res = await fetch(url, { signal });
-  if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+  // Keep the revision in Cache Storage, but preserve the .glbuf suffix on
+  // the wire. Some download managers intercept suffixed URLs with HTTP 204.
+  const network = new URL(url);
+  const versioned = network.pathname.endsWith('.glbuf') && network.searchParams.has('scene');
+  if (versioned) network.searchParams.delete('scene');
+  const res = await fetch(network, { signal, cache: versioned ? 'no-cache' : 'default' });
+  if (!res.ok || res.status === 204) throw new Error(`HTTP ${res.status} for ${url}`);
   const reader = res.body?.getReader();
   if (!reader) {
     const buf = await res.arrayBuffer();
@@ -270,7 +281,9 @@ function tune(textures: Texture[], anisotropy: number) {
 }
 
 class MapDetail {
-  readonly materials = new Map<MeshStandardNodeMaterial, DetailSlots>();
+  readonly materials = new Map<MeshStandardNodeMaterial, SurfaceSlots>();
+  private stream?: SurfaceStream;
+  private near = false;
   private readonly views: Map<number, TextureView>;
   private readonly url: URL;
   private readonly capture: Environment;
@@ -289,9 +302,13 @@ class MapDetail {
     this.capture = environment;
     this.environmentView = json.bufferViews[environment.bufferView];
     this.url = new URL(json.buffers[json.bufferViews[environment.bufferView].buffer].uri, base);
+    this.url.search = new URL(base).search;
   }
 
   async update(quality: RenderQuality, anisotropy: number) {
+    this.stream?.dispose();
+    this.stream = undefined;
+    this.near = false;
     this.anisotropy = anisotropy;
     if (quality === 'low') return this.release();
     if (this.textures.length) return tune(this.textures, anisotropy);
@@ -320,13 +337,15 @@ class MapDetail {
         images.set(i, texture);
       }));
       signal.throwIfAborted();
-      for (const result of results) if (result.status === 'rejected') throw result.reason;
+      const failed = results.filter(r => r.status === 'rejected');
+      if (failed.length) console.warn('Missing map detail images', failed.length, failed[0].reason);
       const { byteOffset, byteLength } = this.environmentView;
       const env = environmentMap(this.capture, buffer.slice(byteOffset, byteOffset + byteLength));
       textures.push(env);
       const channel = (slot?: DetailSlot) => {
         if (!slot) return null;
-        const texture = images.get(slot.index)!;
+        const texture = images.get(slot.index);
+        if (!texture) return null;
         if (!slot.texCoord) return texture;
         const clone = texture.clone();
         clone.channel = slot.texCoord;
@@ -336,7 +355,7 @@ class MapDetail {
       for (const [material, slots] of this.materials) {
         attachSource2DetailMaps(material, channel(slots.normalTexture), channel(slots.occlusionTexture));
       }
-      this.effects.setDirectionMap(this.directional === null ? null : images.get(this.directional)!);
+      this.effects.setDirectionMap(this.directional === null ? null : images.get(this.directional) ?? null);
       this.effects.sky = env;
       tune(textures, this.anisotropy);
       this.textures = textures;
@@ -348,7 +367,22 @@ class MapDetail {
     }
   }
 
+  streamSurfaces(now: number, camera: PerspectiveCamera, transform: MapTransform, height: number,
+    range: FloorRange, clip: Vector4, budget: number) {
+    if (!budget) {
+      if (this.near) this.stream?.pause();
+      this.near = false;
+      return false;
+    }
+    if (this.request) return false;
+    this.near = true;
+    this.stream ??= new SurfaceStream(this.url, this.materials, fetchCachedBuffer);
+    return this.stream.update(now, camera, transform, height, range, clip, budget);
+  }
+
   release() {
+    this.stream?.dispose();
+    this.stream = undefined;
     this.request?.abort();
     this.request = undefined;
     this.effects.setDirectionMap(null);
@@ -446,7 +480,7 @@ export class MapSandbox {
     const abort = () => manager.abort();
     signal.addEventListener('abort', abort);
     const textures: Texture[] = [];
-    const slots: DetailSlots[] = [];
+    const slots: SurfaceSlots[] = [];
     const blobUrls: string[] = [];
     let gltf: GLTF | undefined;
     try {
@@ -485,9 +519,14 @@ export class MapSandbox {
         let lastEmit = 0;
         emit({ mapId: id, mapName, phase: 'downloading', loadedBytes: 0, totalBytes, percent: 1 });
         const urlMap = new Map<string, string>();
+        const group = new AbortController();
+        const download = AbortSignal.any([signal, group.signal]);
         await Promise.all(requiredBuffers.map(async (b) => {
           const absUrl = new URL(b.uri, baseDir).href;
-          const buf = await fetchCachedBuffer(absUrl, signal, (delta) => {
+          const url = new URL(absUrl);
+          url.search = new URL(gltfUrl).search;
+          const buf = await fetchCachedBuffer(url.href, download, (delta) => {
+            if (download.aborted) return;
             loadedBytes += delta;
             const now = performance.now();
             if (now - lastEmit >= 80 || loadedBytes >= totalBytes) {
@@ -496,11 +535,15 @@ export class MapSandbox {
               emit({ mapId: id, mapName, phase: 'downloading', loadedBytes, totalBytes, percent });
             }
           });
+          download.throwIfAborted();
           const blobUrl = URL.createObjectURL(new Blob([buf], { type: 'application/octet-stream' }));
           blobUrls.push(blobUrl);
           urlMap.set(absUrl, blobUrl);
           urlMap.set(b.uri, blobUrl);
-        }));
+        })).catch(error => {
+          group.abort();
+          throw error;
+        });
         signal.throwIfAborted();
         manager.setURLModifier((url) => urlMap.get(url) ?? urlMap.get(new URL(url, baseDir).href) ?? url);
         emit({ mapId: id, mapName, phase: 'decoding', loadedBytes: totalBytes, totalBytes, percent: 100 });
@@ -512,7 +555,11 @@ export class MapSandbox {
         async beforeRoot() {
           const required = new Set<number>([parser.json.scenes[0].extras.lightMap]);
           for (const mat of parser.json.materials) {
-            slots.push({ normalTexture: mat.normalTexture, occlusionTexture: mat.occlusionTexture });
+            slots.push({
+              material: slots.length, base: mat.pbrMetallicRoughness.baseColorTexture?.index,
+              layer: mat.extras.layer, third: mat.extras.third,
+              normalTexture: mat.normalTexture, occlusionTexture: mat.occlusionTexture,
+            });
             delete mat.normalTexture;
             delete mat.occlusionTexture;
             for (const i of [mat.pbrMetallicRoughness.baseColorTexture?.index, mat.extras.layer, mat.extras.third]) {
@@ -529,6 +576,7 @@ export class MapSandbox {
         },
       }));
       gltf = await loader.parseAsync(bytes, baseDir.href);
+      for (const url of blobUrls.splice(0)) URL.revokeObjectURL(url);
       signal.throwIfAborted();
       const { scene } = gltf;
       textures[scene.userData.lightMap].channel = 1;
@@ -538,7 +586,7 @@ export class MapSandbox {
       const converted = new Map<MeshStandardMaterial, MeshStandardNodeMaterial>();
 
       const revealQueue: Mesh[] = [];
-      const exterior = exteriorPanels(id, textures);
+      const exterior = exteriorPanels(id, textures, slots.length);
       if (exterior.length) scene.children[0].add(...exterior);
       scene.traverse((node) => {
         node.updateMatrix();
@@ -554,7 +602,8 @@ export class MapSandbox {
         let nodeMat = converted.get(sourceMat);
         if (!nodeMat) {
           const assoc = gltf!.parser.associations.get(sourceMat);
-          const detailSlot = assoc?.materials != null ? slots[assoc.materials] : undefined;
+          const detailSlot: SurfaceSlots | undefined = assoc?.materials != null
+            ? slots[assoc.materials] : sourceMat.userData.panelSlots;
           nodeMat = createSource2MapMaterial(
             sourceMat,
             surface,
@@ -700,6 +749,13 @@ export class MapSandbox {
 
   invalidateBindings() {
     if (this.opaque) this.opaque.bundle.needsUpdate = true;
+  }
+
+  streamSurfaces(now: number, camera: PerspectiveCamera, height: number, focusDistance: number, mobile: boolean) {
+    const near = focusDistance < MAP_WIDTH * 0.8;
+    const mb = !near ? 0 : this.quality === 'ultra' ? 192 : this.quality === 'high' ? 96 : 0;
+    if (this.detail?.streamSurfaces(now, camera, this.mapTransform, height, this.floorRange, this.diorama.uClipBoxXY.value,
+      mb * 1024 * 1024 / (mobile ? 3 : 1))) this.invalidateBindings();
   }
 
   setCameraPosition(worldPos: Vector3, focus?: Vec3) {

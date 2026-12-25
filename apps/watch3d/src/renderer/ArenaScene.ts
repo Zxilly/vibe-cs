@@ -246,6 +246,8 @@ export class ArenaScene {
           this.vpost.setColorLut(lut);
         }
         this.tactical.update(time, this.sandbox.mapTransform, key, this.fill);
+        this.sandbox.streamSurfaces(now, this.rig.camera, renderer.domElement.height,
+          immersive ? Infinity : this.rig.focusDistance, this.mobile);
         this.sandbox.setWideView(!immersive && 'isWebGPUBackend' in renderer.backend &&
           this.rig.focusDistance >= MAP_WIDTH * 0.8, this.tactical.lightCount);
         if (immersive) {

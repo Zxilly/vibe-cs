@@ -3,6 +3,7 @@ import {
   Uint8BufferAttribute, Vector2, type Texture,
 } from 'three/webgpu';
 import type { Source2Surface } from './shaders/source2Map';
+import type { SurfaceSlots } from './surfaceStream';
 
 type XY = [number, number];
 type Finish = {
@@ -118,7 +119,7 @@ function panelGeometry({ top, bottom, outline, finish, startU = 0 }: Panel) {
 
 // Feed the same conversion, shadows, floor partitioning and bundle as the
 // exported primitives. No overlapping copy of the original building is drawn.
-export function exteriorPanels(mapId: string, textures: Texture[]) {
+export function exteriorPanels(mapId: string, textures: Texture[], firstMaterial = 0) {
   const materials = new Map<Finish, MeshStandardMaterial>();
   return (panels[mapId] ?? []).map(panel => {
     const { finish } = panel;
@@ -130,9 +131,22 @@ export function exteriorPanels(mapId: string, textures: Texture[]) {
         lightmap: false, vertexLight: true, unlit: false, specular: [false, false], metalAlpha: false,
         glass: null, water: null, layer: null, third: null, tones: [],
       } satisfies Source2Surface;
+      // The added roofs and walls share existing images but have no glTF
+      // primitives. Give each finish its own set of spatial samples.
+      const slots: SurfaceSlots = { material: firstMaterial + materials.size, base: finish.texture, cells: [] };
+      material.userData.panelSlots = slots;
       materials.set(finish, material);
     }
     const mesh = new Mesh(panelGeometry(panel), material);
+    const geometry = mesh.geometry;
+    geometry.computeBoundingBox();
+    geometry.computeBoundingSphere();
+    const { min, max } = geometry.boundingBox!;
+    const { center, radius } = geometry.boundingSphere!;
+    const dx = max.x - min.x, dy = max.y - min.y, dz = max.z - min.z;
+    const slots: SurfaceSlots = material.userData.panelSlots;
+    slots.cells!.push([center.x, center.y, center.z, radius, dx * dy + Math.hypot(dx, dy) * dz,
+      finish.scale, slots.material, min.z, max.z]);
     mesh.name = panel.name;
     return mesh;
   });

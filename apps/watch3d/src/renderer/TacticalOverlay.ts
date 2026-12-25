@@ -5,6 +5,7 @@ import type { MapTransform } from './coords';
 import { Beacon, Fire, Grenade, Smoke, Tracer } from './effects';
 import { ActorAssets, Operator } from './Operator';
 import { disposeTree } from './resources';
+import { floorAt, floorName, type MapFloor } from './floors';
 
 class Pool<T extends Group> {
   readonly items: T[] = [];
@@ -46,6 +47,7 @@ export class TacticalOverlay {
   private dirty = true;
   private showLabels = true;
   private showSightlines = true;
+  private floors: MapFloor[] = [];
   private top = 0;
   private bottom = 0;
 
@@ -60,6 +62,12 @@ export class TacticalOverlay {
     this.showLabels = labels;
     this.showSightlines = sightlines;
     this.labels.domElement.hidden = !labels;
+  }
+
+  setFloors(floors: MapFloor[]) {
+    this.floors = floors;
+    // Tracers persist between decoder samples but must not leak across slices.
+    this.tracers.clear();
   }
 
   pushFrame(frame: SandboxFrame | null) {
@@ -86,8 +94,9 @@ export class TacticalOverlay {
     if (!frame) return;
     const time = frame.matchTimeSec;
     for (const p of frame.players) {
+      const floor = this.floors.length > 1 ? floorName(this.floors[floorAt(this.floors, p.position.z)]) : '';
       this.players.take().updatePlayer(this.assets, p, undefined, 1, transform, time,
-        this.showLabels, this.showSightlines);
+        this.showLabels, this.showSightlines, floor);
     }
     this.players.finish();
     if (this.dirty || this.lastTransform !== transform) {
@@ -139,7 +148,9 @@ export class TacticalOverlay {
     if (!this.showLabels) return;
     const { width, height } = this.labels.getSize();
     const occupied: Vector3[] = [];
-    const tagWidth = width < 600 ? 112 : 132;
+    const tagWidth = width < 600 ? 94 : 120;
+    const levels = this.floors.length > 1;
+    const top = levels && (width <= 640 || height <= 490) ? 112 : this.top;
     for (const player of this.players.items) {
       if (!this.frame || !player.visible || !player.tag.visible) continue;
       const point = player.tag.getWorldPosition(new Vector3()).project(camera);
@@ -152,7 +163,7 @@ export class TacticalOverlay {
       player.tag.visible = false;
       rows: for (const dy of [-22, -57, 30, 65, -92]) {
         point.y = y + dy;
-        if (point.y < this.top + 17 || point.y > this.bottom - 17) continue;
+        if (point.y < top + 17 || point.y > this.bottom - 17) continue;
         for (const dx of [0, -0.55, 0.55, -1.05, 1.05]) {
           const inset = tagWidth / 2 + 2;
           point.x = MathUtils.clamp(x + dx * tagWidth, inset, width - inset);

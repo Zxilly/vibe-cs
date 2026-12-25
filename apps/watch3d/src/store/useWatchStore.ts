@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import type { FloorMode, MapFloor } from '../renderer/floors';
 import {
   ACTIVE_DUTY_MAPS,
   CSTV_SOURCE_PRESETS,
@@ -29,6 +30,10 @@ interface WatchStoreState {
   renderQuality: RenderQuality;
   roofCutEnabled: boolean;
   roofCutZ: number;
+  revealLower: boolean;
+  floors: MapFloor[];
+  floorMode: FloorMode;
+  activeFloor: number | null;
   showLabels: boolean;
   showSightlines: boolean;
   videoDelaySec: number;
@@ -55,6 +60,10 @@ interface WatchStoreState {
   setDirectorEnabled: (enabled: boolean) => void;
   setRenderQuality: (quality: RenderQuality) => void;
   toggleRoofCut: () => void;
+  toggleRevealLower: () => void;
+  setFloors: (floors: MapFloor[]) => void;
+  setFloorMode: (mode: FloorMode) => void;
+  setActiveFloor: (activeFloor: number | null) => void;
   toggleLabels: () => void;
   toggleSightlines: () => void;
   setVideoDelaySec: (delaySec: number) => void;
@@ -101,6 +110,10 @@ export const useWatchStore = create<WatchStoreState>((set) => ({
   renderQuality: 'medium',
   roofCutEnabled: true,
   roofCutZ: defaultRoofZForMap('de_mirage'),
+  revealLower: false,
+  floors: [],
+  floorMode: 'auto',
+  activeFloor: null,
   showLabels: true,
   showSightlines: true,
   videoDelaySec: 12,
@@ -141,9 +154,13 @@ export const useWatchStore = create<WatchStoreState>((set) => ({
   setCstvUrl: (cstvUrl) => set({ cstvUrl }),
 
   setSelectedMapId: (selectedMapId) =>
-    set({
+    set(state => state.selectedMapId === selectedMapId ? state : {
       selectedMapId,
       roofCutZ: defaultRoofZForMap(selectedMapId),
+      floors: [],
+      floorMode: 'auto',
+      activeFloor: null,
+      revealLower: false,
     }),
 
   setCameraPreset: (cameraPreset) =>
@@ -158,9 +175,17 @@ export const useWatchStore = create<WatchStoreState>((set) => ({
       directorEnabled,
       directorStatus: directorStatus(directorEnabled, state.currentFrame),
       cameraPreset: directorEnabled ? null : state.cameraPreset,
+      floorMode: directorEnabled ? 'auto' : state.floorMode,
     })),
 
   toggleRoofCut: () => set((state) => ({ roofCutEnabled: !state.roofCutEnabled })),
+  toggleRevealLower: () => set(state => ({
+    revealLower: !(state.roofCutEnabled && state.revealLower), roofCutEnabled: true,
+  })),
+  setFloors: floors => set({ floors }),
+  setFloorMode: floorMode => set(typeof floorMode === 'number'
+    ? { floorMode, directorEnabled: false, directorStatus: null } : { floorMode }),
+  setActiveFloor: activeFloor => set({ activeFloor }),
   toggleLabels: () => set((state) => ({ showLabels: !state.showLabels })),
   toggleSightlines: () => set((state) => ({ showSightlines: !state.showSightlines })),
 

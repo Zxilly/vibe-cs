@@ -174,22 +174,24 @@ class Tag extends CSS2DObject {
   private readonly title = document.createElement('div');
   private readonly hp = document.createElement('div');
   private readonly badge = document.createElement('span');
+  private readonly level = document.createElement('span');
 
   constructor() {
     super(document.createElement('div'));
     this.element.style.cssText += `;width:116px;box-sizing:border-box;padding:3px 7px;
       color:#f1f1f1;background:rgba(16,17,20,.82);border:1px solid rgba(255,255,255,.12);
-      border-radius:8px;backdrop-filter:blur(12px);
+      border-radius:6px;
       font:500 10px/13px Inter,system-ui,sans-serif;white-space:nowrap;pointer-events:none;
       box-shadow:0 4px 14px rgba(0,0,0,.45)`;
     this.title.style.cssText = 'overflow:hidden;text-overflow:ellipsis';
     this.badge.style.cssText = 'float:right;color:#f87171;font-size:9px;font-weight:600;margin-left:4px';
+    this.level.style.cssText = 'float:left;color:#d4d9e3;font-size:10px;margin-right:5px';
     const track = document.createElement('div');
     track.style.cssText = 'background:rgba(255,255,255,.14);height:2px;margin-top:3px;border-radius:2px;overflow:hidden';
     this.hp.style.cssText = 'background:var(--team);height:100%;transform-origin:left';
     track.append(this.hp);
     this.stem.style.cssText = 'position:absolute;left:50%;transform-origin:top left;height:1px;background:rgba(255,255,255,.28)';
-    this.element.append(this.stem, this.badge, this.title, track);
+    this.element.append(this.stem, this.level, this.badge, this.title, track);
     this.center.set(0.5, 1.2);
   }
 
@@ -202,13 +204,14 @@ class Tag extends CSS2DObject {
     this.stem.style.transform = `rotate(${Math.atan2(dy - offset, dx)}rad)`;
   }
 
-  sync(player: SandboxPlayer) {
+  sync(player: SandboxPlayer, floor: string) {
     const raw = player.activeWeapon.replace(/^weapon_/i, '').toUpperCase();
     const weapon = WEAPON_SHORT[raw] ?? raw;
     const text = `${player.name}${weapon ? ` \u00b7 ${weapon}` : ''}`;
     const badge = player.isPlanting ? 'PLANT' : player.isDefusing ? 'DEFUSE' : player.hasBomb ? 'C4' : '';
     if (this.title.textContent !== text) this.title.textContent = text;
     if (this.badge.textContent !== badge) this.badge.textContent = badge;
+    if (this.level.textContent !== floor) this.level.textContent = floor;
     this.element.style.setProperty('--team', TEAM[player.team]);
     this.hp.style.transform = `scaleX(${MathUtils.clamp(player.health / 100, 0, 1)})`;
   }
@@ -287,7 +290,7 @@ export class Operator extends Group {
   }
 
   updatePlayer(assets: ActorAssets, player: SandboxPlayer, previous: SandboxPlayer | undefined, t: number,
-    transform: MapTransform, time: number, labels: boolean, sightlines: boolean) {
+    transform: MapTransform, time: number, labels: boolean, sightlines: boolean, floor: string) {
     const { alive, isDucking, isPlanting, isDefusing, hasBomb } = player;
     const from = previous?.alive === alive ? previous : player;
     transform.source2ToSandbox(from.position, this.last);
@@ -348,7 +351,7 @@ export class Operator extends Group {
     this.vision.material.opacity = scoped ? 0.36 : 0.105;
     this.tag.visible = alive && labels;
     this.tag.position.y = eye + 19;
-    if (this.tag.visible) this.tag.sync(player);
+    if (this.tag.visible) this.tag.sync(player, floor);
   }
 
   private poseFallback(ct: boolean, alive: boolean, eye: number, duck: number, pitch: number) {

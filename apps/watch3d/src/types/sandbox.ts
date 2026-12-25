@@ -6,7 +6,7 @@ export interface Vec3 {
 
 export type TeamSide = 'CT' | 'T';
 
-export type CameraPreset = 'stream' | 'sandbox' | 'free';
+export type CameraPreset = 'stream' | 'sandbox' | 'free' | 'overhead';
 export type RenderQuality = 'low' | 'medium' | 'high' | 'ultra';
 
 export interface MapLoadProgress {

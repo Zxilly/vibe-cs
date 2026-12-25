@@ -1,4 +1,5 @@
 import type { SandboxFrame, SandboxPlayer, Vec3 } from '../types/sandbox';
+import { floorAt, type MapFloor } from './floors.ts';
 
 export interface DirectorShot {
   id: string;
@@ -11,7 +12,7 @@ function follow(player: SandboxPlayer): DirectorShot {
   return { id: player.id, position: player.position, yaw: player.yaw, distance: 1050 };
 }
 
-function engagement(players: SandboxPlayer[]) {
+function engagement(players: SandboxPlayer[], floors: MapFloor[]) {
   let nearest = 900;
   let shot: DirectorShot | undefined;
   for (const ct of players) {
@@ -19,6 +20,7 @@ function engagement(players: SandboxPlayer[]) {
     for (const t of players) {
       if (t.team !== 'T') continue;
       const a = ct.position, b = t.position;
+      if (floors.length > 1 && floorAt(floors, a.z) !== floorAt(floors, b.z)) continue;
       const distance = Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
       if (distance >= nearest) continue;
       nearest = distance;
@@ -53,7 +55,7 @@ export class DirectorTracker {
     this.previous = this.shot = undefined;
   }
 
-  track(frame: SandboxFrame): DirectorShot | undefined {
+  track(frame: SandboxFrame, floors: MapFloor[]): DirectorShot | undefined {
     const { observer, players, bomb, matchTimeSec: now } = frame;
     if (observer) {
       this.reset();
@@ -80,7 +82,7 @@ export class DirectorTracker {
     const shooter = alive.find(p => p.isShooting);
     const action = newKill ? killer : newPlant ? planter : killer ?? shooter ?? objective;
     const next = action ? follow(action) : planted ? { id: 'bomb', position: bomb.position, distance: 1300 }
-      : engagement(alive) ?? utility(frame);
+      : engagement(alive, floors) ?? utility(frame);
     // A burst often lasts only a few ticks. Keep following its actor during the hold.
     const current = this.shot;
     if (current && now - this.since < 2 && !newKill && !newPlant && next?.id !== current.id) {

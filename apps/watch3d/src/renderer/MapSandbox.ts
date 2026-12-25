@@ -2,12 +2,14 @@ import {
   Box3, BundleGroup, ClampToEdgeWrapping, Color, DataTexture, DataUtils, EquirectangularReflectionMapping,
   Group, HalfFloatType, LinearFilter, LinearMipmapLinearFilter, LoadingManager, Mesh,
   MeshStandardMaterial, MeshStandardNodeMaterial, RGBAFormat, RepeatWrapping,
-  Texture, TextureLoader, Vector3,
+  Texture, TextureLoader, Vector3, Vector4,
 } from 'three/webgpu';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { GLTFLoader, type GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
-import type { MapLighting, MapLoadProgress, MapManifest, MapManifestEntry, RenderQuality, Vec3Tuple } from '../types/sandbox';
+import type { MapLighting, MapLoadProgress, MapManifest, MapManifestEntry, RenderQuality, Vec3, Vec3Tuple } from '../types/sandbox';
+import { ALL_HEIGHTS, lowerFootprint, type FloorRange, type MapFloor } from './floors';
+import { FloorGeometry } from './floorGeometry';
 import { MapEffects } from './MapEffects';
 import { TIERS, TRANSLUCENT_LAYER } from './quality';
 import { MAP_WIDTH, MapTransform } from './coords';
@@ -246,7 +248,8 @@ function buildDioramaBase(transform: MapTransform, entry?: MapEntry): Mesh {
   const depth = Math.max(4.5, Math.abs(maxPt.z - minPt.z) + PLAYABLE_FIT_PAD * 2 * transform.scale);
   const cx = (minPt.x + maxPt.x) * 0.5;
   const cz = (minPt.z + maxPt.z) * 0.5;
-  const topY = Math.max(0.02, Math.min(minPt.y, maxPt.y) + 0.03);
+  // Leave room for the walk mesh's bias above the actual floor (e.g. Nuke B).
+  const topY = Math.max(0.02, Math.min(minPt.y, maxPt.y) - 24 * transform.scale);
   const height = Math.max(0.14, topY + 0.08);
 
   const [gr, gg, gb] = entry?.lighting?.groundColor ?? [0.22, 0.21, 0.2];
@@ -400,6 +403,10 @@ export class MapSandbox {
   private readonly model = new Group();
   private textures: Texture[] = [];
   private readonly diorama = createDioramaCutUniforms();
+  private floorGeometry = new FloorGeometry();
+  private floorRange = ALL_HEIGHTS;
+  private readonly fullClip = new Vector4();
+  private lowerClip?: Vector4;
   private opaque?: { parent: Group; meshes: Mesh[]; bundle: BundleGroup; lights: number };
   private navMaskTexture?: Texture;
   private roofEnabled = true;
@@ -413,6 +420,7 @@ export class MapSandbox {
   constructor(
     private readonly onProgress?: (progress: MapLoadProgress | null) => void,
     private readonly onMapReady?: () => void,
+    private readonly onFloors?: (floors: MapFloor[]) => void,
   ) {
     this.model.matrixAutoUpdate = false;
     this.root.add(this.placeholder, this.model);
@@ -448,6 +456,9 @@ export class MapSandbox {
       return;
     }
     const mapName = entry.name || id;
+    const floors = entry.floors.toSorted((a, b) => a.minZ - b.minZ);
+    this.floorGeometry = new FloorGeometry(floors.length === 2 ? floors[1].minZ : undefined);
+    this.onFloors?.(floors);
     this.mapTransform = previewTransform(entry);
     const manager = new LoadingManager();
     const abort = () => manager.abort();
@@ -611,15 +622,28 @@ export class MapSandbox {
         const pMin = entry.playableBoundsMin;
         const pMax = entry.playableBoundsMax;
         if (pMin && pMax) {
-          this.diorama.uClipBoxXY.value.set(
+          this.fullClip.set(
             pMin[0] - PLAYABLE_FIT_PAD,
             pMin[1] - PLAYABLE_FIT_PAD,
             pMax[0] + PLAYABLE_FIT_PAD,
             pMax[1] + PLAYABLE_FIT_PAD,
           );
         } else {
-          this.diorama.uClipBoxXY.value.set(minX, minY, maxX, maxY);
+          this.fullClip.set(minX, minY, maxX, maxY);
         }
+        if (floors.length === 2) {
+          // The same R/G/B height field drives the GPU cut and the framing.
+          const image = navMask.image as HTMLImageElement;
+          const canvas = document.createElement('canvas');
+          canvas.width = image.width;
+          canvas.height = image.height;
+          const ctx = canvas.getContext('2d')!;
+          ctx.drawImage(image, 0, 0);
+          const pixels = ctx.getImageData(0, 0, image.width, image.height);
+          const box = lowerFootprint(pixels, entry.navMaskBounds, floors[1].minZ);
+          if (box) this.lowerClip = new Vector4(...box);
+        }
+        this.setFloor(this.floorRange);
         this.diorama.uHasNavMask.value = 1;
       } else {
         this.diorama.uHasNavMask.value = 0;
@@ -638,7 +662,7 @@ export class MapSandbox {
       for (let i = 0; i < totalMeshes; i += BATCH_SIZE) {
         signal.throwIfAborted();
         const end = Math.min(i + BATCH_SIZE, totalMeshes);
-        for (let j = i; j < end; j++) revealQueue[j].visible = true;
+        for (let j = i; j < end; j++) this.floorGeometry.add(revealQueue[j]);
         emit({
           mapId: id,
           mapName,
@@ -701,8 +725,32 @@ export class MapSandbox {
     if (this.opaque) this.opaque.bundle.needsUpdate = true;
   }
 
-  setCameraPosition(worldPos: Vector3) {
+  setCameraPosition(worldPos: Vector3, focus?: Vec3) {
     this.mapTransform.sandboxToSource2(worldPos, this.diorama.uCamSourcePos.value);
+    const center = this.diorama.uFocus.value;
+    if (focus) center.set(focus.x, focus.y, focus.z, 76 * 76);
+    else center.w = 0;
+  }
+
+  get floorClip() {
+    return this.floorRange.maxZ < Infinity ? this.lowerClip : undefined;
+  }
+
+  setFloor(range: FloorRange) {
+    this.floorRange = range;
+    const { minZ, maxZ } = range;
+    this.diorama.uClipBoxXY.value.copy(this.floorClip ?? this.fullClip);
+    this.diorama.uFloorRange.value.set(Math.max(-1e6, minZ), Math.min(1e6, maxZ));
+    this.floorGeometry.setRange(minZ, maxZ);
+    this.invalidateBindings();
+  }
+
+  setRevealLower(enabled: boolean) {
+    this.diorama.uRevealLower.value = Number(enabled);
+  }
+
+  setBaseVisible(visible: boolean) {
+    if (this.baseSlab) this.baseSlab.visible = visible;
   }
 
   setRoofCut(enabled: boolean, z: number) {
@@ -716,6 +764,10 @@ export class MapSandbox {
   private clearMap() {
     this.lighting = undefined;
     this.opaque = undefined;
+    this.lowerClip = undefined;
+    this.floorRange = ALL_HEIGHTS;
+    this.floorGeometry = new FloorGeometry();
+    this.diorama.uFloorRange.value.set(-1e6, 1e6);
     this.request?.abort();
     this.detail?.release();
     this.detail = undefined;

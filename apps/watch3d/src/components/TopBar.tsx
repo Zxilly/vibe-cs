@@ -28,6 +28,7 @@ export function TopBar({ onConnect }: { readonly onConnect: () => void }) {
   const cstvPreset = useWatchStore((s) => s.cstvPreset);
   const cstvUrl = useWatchStore((s) => s.cstvUrl);
   const selectedMapId = useWatchStore((s) => s.selectedMapId);
+  const followsMatch = useWatchStore(s => s.currentFrame?.score.mapName?.trim().toLowerCase() === s.selectedMapId);
   const bridgeConnected = useWatchStore((s) => s.bridgeConnected);
   const bridgeVersion = useWatchStore((s) => s.bridgeVersion);
   const localDemoFile = useWatchStore((s) => s.localDemoFile);
@@ -86,7 +87,7 @@ export function TopBar({ onConnect }: { readonly onConnect: () => void }) {
 
   return (
     <>
-      <header ref={headerRef} className="pointer-events-none fixed top-5 left-5 z-30 flex flex-col items-start gap-2.5">
+      <header ref={headerRef} className="pointer-events-none fixed top-5 left-5 z-40 max-md:top-3 max-md:left-3 flex flex-col items-start gap-2.5">
       {/* Minimal spatial brand + source trigger pill */}
       <button
         type="button"
@@ -108,7 +109,7 @@ export function TopBar({ onConnect }: { readonly onConnect: () => void }) {
       {open && (
         <form
           onSubmit={handleSubmit}
-          className="pointer-events-auto watch3d-popover w-[328px] rounded-2xl p-4 text-xs text-white/85 flex flex-col gap-3"
+          className="pointer-events-auto watch3d-popover w-[328px] max-w-[calc(100vw-24px)] max-h-[calc(100dvh-80px)] overflow-y-auto rounded-2xl p-4 text-xs text-white/85 flex flex-col gap-3"
         >
           <div className="flex items-center justify-between">
             <span className="text-[13px] font-medium text-white">直播源与沙盘</span>
@@ -212,12 +213,13 @@ export function TopBar({ onConnect }: { readonly onConnect: () => void }) {
 
           {/* Map selector */}
           <label className="flex flex-col gap-1">
-            <span className="text-[11px] text-white/50">比赛地图</span>
+            <span className="text-[11px] text-white/50">{followsMatch ? '比赛地图 · 跟随比赛' : '比赛地图'}</span>
             <select
               value={selectedMapId}
+              disabled={followsMatch}
               onChange={(e) => setSelectedMapId(e.target.value)}
               aria-label="地图选择"
-              className="w-full rounded-xl bg-[#1a1b1e] border border-white/10 px-3 py-2 text-white focus:border-white/30 focus:outline-none cursor-pointer"
+              className="w-full rounded-xl bg-[#1a1b1e] border border-white/10 px-3 py-2 text-white focus:border-white/30 focus:outline-none cursor-pointer disabled:cursor-default"
             >
               {ACTIVE_DUTY_MAPS.map((map) => (
                 <option key={map.id} value={map.id}>
@@ -276,22 +278,19 @@ export function TopBar({ onConnect }: { readonly onConnect: () => void }) {
 
       {/* Explicit Tampermonkey bridge installation / upgrade guide (top-right) */}
       {(!bridgeConnected || bridgeVersion !== BRIDGE_LATEST_VERSION) && !guideDismissed && (
-        <aside ref={guideRef} className="pointer-events-none fixed top-5 right-5 z-30 flex flex-col items-end gap-2 max-w-[calc(100vw-2.5rem)]">
+        <aside ref={guideRef} className="pointer-events-none fixed top-5 right-5 z-30 max-md:top-3 max-md:right-3 flex flex-col items-end gap-2 max-w-[calc(100vw-2.5rem)]">
           <div className="pointer-events-auto watch3d-glass flex flex-wrap items-center gap-2 rounded-full pl-3.5 pr-2 py-1.5 text-xs text-white/85">
             <span className="inline-flex h-2 w-2 rounded-full bg-amber-400 shrink-0" />
-            <span className="text-white/80 max-sm:hidden">
+            <span className="text-white/80 max-[880px]:hidden">
               {bridgeConnected
                 ? `油猴脚本有更新 (${bridgeVersion ?? '旧版'} → v${BRIDGE_LATEST_VERSION}) · 修复斗鱼直播 CDN 重定向`
                 : '未检测到油猴脚本 · 安装后可看斗鱼直播与 CSTV'}
-            </span>
-            <span className="text-white/80 sm:hidden">
-              {bridgeConnected ? `更新油猴脚本 v${BRIDGE_LATEST_VERSION}` : '未安装油猴脚本'}
             </span>
             <a
               href={BRIDGE_USERSCRIPT_PATH}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-full bg-white hover:bg-white/90 px-3 py-1 text-[11px] font-medium text-black transition-colors"
+              className="inline-flex items-center gap-1.5 rounded-full bg-white hover:bg-white/90 px-3 py-1 text-[11px] font-medium text-black transition-colors max-md:hidden"
             >
               <Download className="h-3 w-3" />
               {bridgeConnected ? `更新脚本 v${BRIDGE_LATEST_VERSION}` : '安装油猴脚本'}
@@ -303,7 +302,8 @@ export function TopBar({ onConnect }: { readonly onConnect: () => void }) {
               className="inline-flex items-center gap-1 rounded-full bg-white/8 hover:bg-white/15 px-2.5 py-1 text-[11px] text-white/75 hover:text-white transition-colors cursor-pointer"
             >
               <HelpCircle className="h-3 w-3" />
-              步骤
+              <span className="hidden md:inline">步骤</span>
+              <span className="md:hidden">{bridgeConnected ? '更新' : '安装'}脚本</span>
             </button>
             <button
               type="button"
@@ -316,7 +316,7 @@ export function TopBar({ onConnect }: { readonly onConnect: () => void }) {
           </div>
 
           {guideOpen && (
-            <div className="pointer-events-auto watch3d-popover w-[332px] rounded-2xl p-4 text-xs text-white/80 flex flex-col gap-2.5">
+            <div className="pointer-events-auto watch3d-popover w-[332px] max-w-full max-h-[calc(100dvh-80px)] overflow-y-auto rounded-2xl p-4 text-xs text-white/80 flex flex-col gap-2.5">
               <div className="flex items-center justify-between">
                 <span className="text-[13px] font-medium text-white">3 步安装油猴桥接脚本</span>
                 <button
@@ -343,7 +343,7 @@ export function TopBar({ onConnect }: { readonly onConnect: () => void }) {
                   扩展并启用（Chrome / Edge 需在扩展管理页开启“允许用户脚本”或开发者模式）。
                 </li>
                 <li>
-                  点击上方 <span className="text-white font-medium">安装油猴脚本</span>，在弹出的 Tampermonkey 页面点击「安装」。
+                  <a href={BRIDGE_USERSCRIPT_PATH} target="_blank" rel="noopener noreferrer" className="text-white underline">安装油猴脚本</a>，在弹出的 Tampermonkey 页面点击「安装」。
                 </li>
                 <li>
                   回到本页刷新即可自动连接斗鱼直播流与新加坡 Major CSTV，此提示将自动消失。

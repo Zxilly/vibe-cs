@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ControlDock } from './components/ControlDock';
+import { FloorPicker } from './components/FloorPicker';
 import { TopBar } from './components/TopBar';
 import { ViewportStage } from './components/ViewportStage';
 import { ArenaScene } from './renderer/ArenaScene';
@@ -54,9 +55,11 @@ export function App() {
 
     const scene = new ArenaScene(container, video, {
       onFrame: (now) => streamRef.current?.update(now),
-      onManualCamera: () => useWatchStore.getState().setDirectorEnabled(false),
+      onManualCamera: () => useWatchStore.getState().setCameraPreset(null),
       onXRChange: (supported, presenting) => setXR({ supported, presenting }),
       onMapLoadProgress: (progress) => useWatchStore.getState().setMapLoadProgress(progress),
+      onFloors: floors => useWatchStore.getState().setFloors(floors),
+      onActiveFloor: index => useWatchStore.getState().setActiveFloor(index),
     });
     const controller = createWatch3DStreamController(video, (frame) => scene.pushFrame(frame));
     rendererRef.current = scene;
@@ -67,7 +70,7 @@ export function App() {
     scene.setQuality(initial.renderQuality);
     void scene.setMap(initial.selectedMapId);
     scene.setDirectorMode(initial.directorEnabled);
-    scene.setRoofCut(initial.roofCutEnabled, initial.roofCutZ);
+    scene.setRoofCut(initial.roofCutEnabled, initial.roofCutZ, initial.revealLower);
     scene.setTacticalVisibility({ showLabels: initial.showLabels, showSightlines: initial.showSightlines });
     controller.setVolume(initial.volume, initial.isMuted);
     controller.setPlaying(initial.isPlaying);
@@ -80,8 +83,10 @@ export function App() {
       if (state.renderQuality !== prev.renderQuality) scene.setQuality(state.renderQuality);
       if (state.selectedMapId !== prev.selectedMapId) void scene.setMap(state.selectedMapId);
       if (state.directorEnabled !== prev.directorEnabled) scene.setDirectorMode(state.directorEnabled);
-      if (state.roofCutEnabled !== prev.roofCutEnabled || state.roofCutZ !== prev.roofCutZ) {
-        scene.setRoofCut(state.roofCutEnabled, state.roofCutZ);
+      if (state.floorMode !== prev.floorMode) scene.setFloorMode(state.floorMode);
+      if (state.roofCutEnabled !== prev.roofCutEnabled || state.roofCutZ !== prev.roofCutZ
+        || state.revealLower !== prev.revealLower) {
+        scene.setRoofCut(state.roofCutEnabled, state.roofCutZ, state.revealLower);
       }
       if (state.showLabels !== prev.showLabels || state.showSightlines !== prev.showSightlines) {
         scene.setTacticalVisibility({ showLabels: state.showLabels, showSightlines: state.showSightlines });
@@ -142,6 +147,18 @@ export function App() {
         case 'Digit3':
           selectCameraPreset('free');
           break;
+        case 'Digit4':
+          selectCameraPreset('overhead');
+          break;
+        case 'BracketLeft':
+        case 'BracketRight': {
+          if (store.floors.length < 2) break;
+          const up = event.code === 'BracketRight';
+          const last = store.floors.length - 1;
+          const next = store.activeFloor === null ? (up ? last : 0) : store.activeFloor + (up ? 1 : -1);
+          store.setFloorMode(next < 0 || next > last ? 'all' : next);
+          break;
+        }
         case 'KeyR':
           resetCamera();
           break;
@@ -190,6 +207,7 @@ export function App() {
         rendererMounted={rendererMounted}
       />
       <TopBar onConnect={connectStreams} />
+      <FloorPicker />
       <ControlDock
         xr={xr}
         xrPending={xrPending}

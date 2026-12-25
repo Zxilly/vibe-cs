@@ -17,6 +17,7 @@ import { MapSandbox } from './MapSandbox';
 import { TacticalOverlay } from './TacticalOverlay';
 import { TEAM_LAYER } from './Operator';
 import { disposeTree } from './resources';
+import { ALL_HEIGHTS, FloorTracker, floorRange, sliceFrame, type FloorMode, type MapFloor } from './floors';
 import { createCS2VPost, type VPostController } from './shaders/vpost';
 
 interface ArenaSceneEvents {
@@ -24,6 +25,8 @@ interface ArenaSceneEvents {
   onManualCamera(): void;
   onXRChange(supported: boolean, presenting: boolean): void;
   onMapLoadProgress(progress: MapLoadProgress | null): void;
+  onFloors(floors: MapFloor[]): void;
+  onActiveFloor(index: number | null): void;
 }
 
 export class ArenaScene {
@@ -52,6 +55,11 @@ export class ArenaScene {
   private directing = false;
   private frame: SandboxFrame | null = null;
   private shot?: DirectorShot;
+  private floors: MapFloor[] = [];
+  private floorMode: FloorMode = 'auto';
+  private activeFloor: number | null = null;
+  private range = ALL_HEIGHTS;
+  private readonly floorTracker = new FloorTracker();
   private readonly screen = new CurvedStreamScreen();
   private readonly sandbox: MapSandbox;
   private readonly tactical = new TacticalOverlay();
@@ -61,9 +69,16 @@ export class ArenaScene {
   private ready = false;
   private disposed = false;
 
-  constructor(container: HTMLElement, video: HTMLVideoElement, events: ArenaSceneEvents) {
+  constructor(container: HTMLElement, video: HTMLVideoElement, private readonly events: ArenaSceneEvents) {
     this.sandbox = new MapSandbox(events.onMapLoadProgress, () => {
       if (!this.disposed) this.key.shadow.needsUpdate = true;
+    }, floors => {
+      this.floors = floors;
+      events.onFloors(floors);
+      this.tactical.setFloors(floors);
+      this.director.reset();
+      if (this.directing && this.frame) this.shot = this.director.track(this.frame, floors);
+      this.applyFrame();
     });
     const { renderer, scene, key, stage } = this;
     this.rig = new CameraRig(renderer.domElement, () => {
@@ -129,7 +144,7 @@ export class ArenaScene {
       if (!width || !height) return;
       this.rig.resize(width, height, 0, 0);
       if (!renderer.xr.isPresenting) renderer.setSize(Math.max(width, 64), Math.max(height, 64), false);
-      this.tactical.resize(width, height, 56, 76);
+      this.tactical.resize(width, height, 62, width < 768 ? 142 : 106);
     };
     resize();
     this.observer = new ResizeObserver(resize);
@@ -159,10 +174,19 @@ export class ArenaScene {
         this.lastTime = time;
         const immersive = renderer.xr.isPresenting;
         if (!immersive) {
+          this.rig.setMapTransform(this.sandbox.mapTransform,
+            typeof this.floorMode === 'number' ? this.sandbox.floorClip : undefined);
           if (this.directing) this.rig.direct(this.shot, this.sandbox.mapTransform);
           this.rig.update(dt);
         }
-        this.sandbox.setCameraPosition(immersive ? this.xr.camera.position : this.rig.camera.position);
+        this.sandbox.setCameraPosition(immersive ? this.xr.camera.position : this.rig.camera.position,
+          immersive ? undefined : this.shot?.position);
+        // The reflective stand and video wall would shine through the
+        // cutaway and occupy much of the screen in a top-down view.
+        const top = !immersive && this.rig.isOverhead;
+        this.screen.root.visible = !top;
+        this.plinth.visible = !top && this.range.maxZ === Infinity;
+        this.sandbox.setBaseVisible(this.plinth.visible);
         const fx = this.sandbox.effects;
         fx.uWaterTime.value = time;
         fx.uWaterScale.value = this.sandbox.mapTransform.scale;
@@ -240,14 +264,29 @@ export class ArenaScene {
     this.setLighting(this.sandbox.lighting);
   }
 
-  setMap(id: string) { return this.sandbox.setMap(id); }
+  setMap(id: string) {
+    this.floors = [];
+    this.floorMode = 'auto';
+    this.floorTracker.reset();
+    this.tactical.setFloors([]);
+    this.applyFrame();
+    return this.sandbox.setMap(id);
+  }
+
+  setFloorMode(mode: FloorMode) {
+    this.floorMode = mode;
+    this.floorTracker.reset();
+    this.applyFrame();
+  }
 
   setDirectorMode(enabled: boolean) {
     if (enabled === this.directing) return;
     this.directing = enabled;
     this.director.reset();
-    this.shot = enabled && this.frame ? this.director.track(this.frame) : undefined;
+    this.shot = enabled && this.frame ? this.director.track(this.frame, this.floors) : undefined;
     this.rig.setDirectorMode(enabled);
+    this.floorTracker.reset();
+    this.applyFrame();
   }
 
   setCameraPreset(preset: CameraPreset) {
@@ -260,8 +299,9 @@ export class ArenaScene {
     this.rig.resetCamera();
   }
 
-  setRoofCut(enabled: boolean, z: number) {
+  setRoofCut(enabled: boolean, z: number, revealLower: boolean) {
     this.sandbox.setRoofCut(enabled, z);
+    this.sandbox.setRevealLower(revealLower);
     this.key.shadow.needsUpdate = true;
   }
 
@@ -271,12 +311,12 @@ export class ArenaScene {
 
   pushFrame(frame: SandboxFrame | null) {
     this.frame = frame;
-    if (!frame) this.director.reset();
-    this.shot = this.directing && frame ? this.director.track(frame) : undefined;
-    this.tactical.pushFrame(frame);
-    this.sandbox.effects.pushFrame(frame);
-    this.vpost.pushFrame(frame);
-    if (this.vpost.setActorsVisible(!!frame?.players.some(p => p.alive))) this.syncPost();
+    if (!frame) {
+      this.director.reset();
+      this.floorTracker.reset();
+    }
+    this.shot = this.directing && frame ? this.director.track(frame, this.floors) : undefined;
+    this.applyFrame();
   }
 
   private syncPost() {
@@ -298,6 +338,34 @@ export class ArenaScene {
     if (this.post.outputNode === next) return;
     this.post.outputNode = next;
     this.post.needsUpdate = true;
+  }
+
+  private applyFrame() {
+    const { frame, floors, floorMode, shot } = this;
+    let index: number | null = null;
+    if (floors.length > 1) {
+      if (typeof floorMode === 'number') index = floorMode;
+      else if (floorMode === 'auto' && frame) {
+        const target = frame.observer?.mode === 4 ? undefined : frame.observer?.targetPlayerId;
+        const observed = target ? frame.players.find(p => p.id === target && p.alive) : undefined;
+        const focus = observed ?? shot ?? (frame.bomb?.state === 'planted'
+          ? { id: 'bomb', position: frame.bomb.position } : undefined);
+        index = this.floorTracker.track(floors, frame, focus);
+      }
+    }
+    if (this.activeFloor !== index) {
+      this.activeFloor = index;
+      this.range = floorRange(floors, index);
+      this.sandbox.setFloor(this.range);
+      this.tactical.setFloors(index === null ? floors : []);
+      this.key.shadow.needsUpdate = true;
+      this.events.onActiveFloor(index);
+    }
+    const slice = frame && sliceFrame(frame, this.range);
+    this.tactical.pushFrame(slice);
+    this.sandbox.effects.pushFrame(slice);
+    this.vpost.pushFrame(slice);
+    if (this.vpost.setActorsVisible(!!slice?.players.some(p => p.alive))) this.syncPost();
   }
 
   dispose() {

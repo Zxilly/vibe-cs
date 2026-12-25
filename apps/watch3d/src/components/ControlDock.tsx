@@ -28,6 +28,7 @@ const CAMERA_PRESETS: ReadonlyArray<{ id: CameraPreset; label: string; keyHint: 
   { id: 'stream', label: '直播', keyHint: '1' },
   { id: 'sandbox', label: '沙盘', keyHint: '2' },
   { id: 'free', label: '自由', keyHint: '3' },
+  { id: 'overhead', label: '俯视', keyHint: '4' },
 ];
 
 const QUALITY: ReadonlyArray<[RenderQuality, string]> = [
@@ -89,6 +90,8 @@ export function ControlDock({
   const showLabels = useWatchStore((s) => s.showLabels);
   const showSightlines = useWatchStore((s) => s.showSightlines);
   const roofCutEnabled = useWatchStore((s) => s.roofCutEnabled);
+  const revealLower = useWatchStore(s => s.revealLower);
+  const toggleRevealLower = useWatchStore(s => s.toggleRevealLower);
   const renderQuality = useWatchStore((s) => s.renderQuality);
   const setRenderQuality = useWatchStore((s) => s.setRenderQuality);
   const volume = useWatchStore((s) => s.volume);
@@ -112,7 +115,7 @@ export function ControlDock({
     <footer ref={footerRef} className="pointer-events-none fixed bottom-6 inset-x-2 md:inset-x-4 z-30 flex flex-col items-center gap-2.5">
       {/* Contextual YouTube-VR style floating popover above the transport pill */}
       {popover === 'delay' && (
-        <div className="pointer-events-auto watch3d-popover flex items-center gap-2.5 rounded-full px-4 py-2 text-xs text-white/85">
+        <div className="pointer-events-auto watch3d-popover flex max-w-full flex-wrap justify-center items-center gap-2.5 rounded-2xl px-4 py-2 text-xs text-white/85 sm:rounded-full">
           <span className="font-mono text-[11px] text-white/70 tabular-nums">
             延迟 -{videoDelaySec.toFixed(0)}s
           </span>
@@ -172,6 +175,7 @@ export function ControlDock({
           <button
             type="button"
             onClick={toggleLabels}
+            aria-pressed={showLabels}
             className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 transition-colors cursor-pointer ${
               showLabels ? 'bg-white text-black font-medium' : 'text-white/65 hover:text-white'
             }`}
@@ -182,6 +186,7 @@ export function ControlDock({
           <button
             type="button"
             onClick={toggleSightlines}
+            aria-pressed={showSightlines}
             className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 transition-colors cursor-pointer ${
               showSightlines ? 'bg-white text-black font-medium' : 'text-white/65 hover:text-white'
             }`}
@@ -192,12 +197,19 @@ export function ControlDock({
           <button
             type="button"
             onClick={toggleRoofCut}
+            aria-pressed={roofCutEnabled}
             className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 transition-colors cursor-pointer ${
               roofCutEnabled ? 'bg-white text-black font-medium' : 'text-white/65 hover:text-white'
             }`}
           >
             <Layers className="h-3.5 w-3.5" />
             屋顶剖切
+          </button>
+          <button type="button" onClick={toggleRevealLower}
+            aria-pressed={roofCutEnabled && revealLower}
+            title="仅在上下通道重叠处切开桥面和上层地板"
+            className="cursor-pointer rounded-full px-3 py-1 text-white/75 hover:text-white aria-pressed:bg-white aria-pressed:text-black">
+            查看下穿通道
           </button>
           <div className="flex items-center gap-2 px-1">
             <span className="text-white/65">画质</span>
@@ -327,6 +339,7 @@ export function ControlDock({
               <button
                 key={id}
                 type="button"
+                aria-pressed={active}
                 title={`${label}视角 (${keyHint})`}
                 onClick={() => onSelectPreset(id)}
                 className={`rounded-full px-3 py-1 text-[12px] transition-colors cursor-pointer ${
@@ -387,7 +400,7 @@ export function ControlDock({
           type="button"
           onClick={() => togglePopover('display')}
           aria-label="沙盘显示选项"
-          title="标签 (L) / 视线 / 屋顶剖切 (C) / 画质"
+          title="标签 (L) / 视线 / 屋顶剖切 (C) / 下穿通道 / 画质"
           aria-expanded={popover === 'display'}
           className={`inline-flex h-8 w-8 items-center justify-center rounded-full transition-colors cursor-pointer ${
             popover === 'display' ? 'bg-white/16 text-white' : 'text-white/65 hover:text-white hover:bg-white/8'

@@ -1,11 +1,11 @@
-import { MathUtils, PerspectiveCamera, Spherical, Vector3 } from 'three';
+import { MathUtils, PerspectiveCamera, Spherical, Vector3, type Vector4 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { CameraPreset } from '../types/sandbox';
 import { MAP_WIDTH, type MapTransform } from './coords';
 import { SCREEN_CENTER, SCREEN_DEPTH, SCREEN_HEIGHT, SCREEN_WIDTH } from './CurvedStreamScreen';
 import type { DirectorShot } from './DirectorTracker';
 
-type Framing = 'balanced' | 'stream' | 'sandbox';
+type Framing = 'balanced' | 'stream' | 'sandbox' | 'overhead';
 const moveKeys = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE']);
 const halfPi = Math.PI / 2;
 
@@ -35,8 +35,18 @@ export class CameraRig {
   private previousPhi = 0;
   private initialized = false;
   private verticalFit = 0.86;
+  private map?: MapTransform;
+  private floorClip?: Vector4;
 
   get focusDistance() { return this.orbit.radius; }
+  get isOverhead() { return this.orbit.phi < 0.22; }
+
+  setMapTransform(map: MapTransform, floorClip?: Vector4) {
+    if (this.map === map && this.floorClip === floorClip) return;
+    this.map = map;
+    this.floorClip = floorClip;
+    if (this.framing === 'overhead') this.frame('overhead');
+  }
 
   constructor(private readonly canvas: HTMLCanvasElement, private readonly onManual: () => void) {
     const controls = this.controls = new OrbitControls(this.goal, canvas);
@@ -60,8 +70,8 @@ export class CameraRig {
   }
 
   private interrupt = () => {
+    if (this.directing || this.framing) this.onManual();
     this.framing = null;
-    if (this.directing) this.onManual();
   };
 
   private keyDown = (event: KeyboardEvent) => {
@@ -113,7 +123,8 @@ export class CameraRig {
     this.keys.clear();
     if (!this.free) this.unlock();
     this.controls.maxPolarAngle = this.free ? Math.PI - 0.035 : 1.68;
-    if (preset !== 'free') this.frame(preset);
+    if (preset === 'free') this.framing = null;
+    else this.frame(preset);
   }
 
   resetCamera() {
@@ -154,6 +165,27 @@ export class CameraRig {
     this.framing = framing;
     const target = this.controls.target;
     const stream = framing === 'stream', table = framing === 'sandbox';
+    if (framing === 'overhead') {
+      // North up. Fit the actual map aspect, leaving room for controls on
+      // portrait screens. Only reframe explicit selections. Auto tracking
+      // and manually panned views keep their existing world coordinates.
+      const map = this.map;
+      const clip = this.floorClip;
+      const span = map?.bounds.getSize(this.delta);
+      const width = map && span ? (clip ? clip.z - clip.x : span.x) * map.scale : MAP_WIDTH;
+      const depth = map && span ? (clip ? clip.w - clip.y : span.y) * map.scale : MAP_WIDTH;
+      const height = map && span ? Math.min(2.5, span.z * map.scale * 0.5) : 1;
+      const half = Math.max(width / (1.84 * this.camera.aspect), depth / 1.52);
+      if (clip && map) {
+        map.source2ToSandbox({ x: (clip.x + clip.z) / 2, y: (clip.y + clip.w) / 2, z: map.bounds.min.z }, target);
+        target.y = height;
+      } else target.set(0, height, 0);
+      this.previousPhi = this.controls.minPolarAngle;
+      this.desired.set(half / Math.tan(MathUtils.degToRad(this.camera.fov / 2)), this.previousPhi, 0);
+      this.goal.position.setFromSpherical(this.desired).add(target);
+      this.controls.update();
+      return;
+    }
     if (stream) target.copy(SCREEN_CENTER);
     else target.set(0, table ? 0.65 : 4.65, table ? 1.1 : 0);
     const phi = halfPi - MathUtils.degToRad(stream ? 0 : table ? 49 : 18);

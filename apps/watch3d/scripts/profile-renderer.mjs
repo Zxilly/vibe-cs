@@ -83,6 +83,11 @@ try {
         startTick: 480, endTick: 1650, team: 'T' }],
       tracers: [], bomb: null, score: { ...store.getState().matchScore, mapName: 'de_nuke' },
     };
+    window.advance = step => {
+      const t = step / 64;
+      players[2].position.x = 650 + 150 * Math.sin(t * 3);
+      arena.pushFrame({ ...fixture, tick: 640 + step, matchTimeSec: 10 + t });
+    };
     window.sample = (n, active, warmup = 40) => new Promise(resolve => {
       let i = -warmup, last = performance.now();
       const samples = [];
@@ -90,11 +95,7 @@ try {
         const now = performance.now();
         if (i >= 0) samples.push(now - last);
         last = now;
-        if (active) {
-          const t = (i + warmup) / 64;
-          players[2].position.x = 650 + 150 * Math.sin(t * 3);
-          arena.pushFrame({ ...fixture, tick: 640 + i + warmup, matchTimeSec: 10 + t });
-        }
+        if (active) advance(i + warmup);
         if (++i < n) requestAnimationFrame(step);
         else resolve(samples);
       }
@@ -104,8 +105,8 @@ try {
 
   // Resolve timestamp queries separately from the animation interval test.
   // Each sample covers all timestamped render passes in one renderer frame.
-  async function gpuTimes() {
-    return page.evaluate(async () => {
+  async function gpuTimes(active, firstStep) {
+    return page.evaluate(async ([moving, start]) => {
       const { renderer } = arena;
       const { backend } = renderer;
       if (!backend.device.features.has('timestamp-query')) return;
@@ -113,6 +114,9 @@ try {
       backend.trackTimestamp = true;
       try {
         for (let i = 0; i < 36; i++) {
+          // Keep moving through timestamp sampling so the actor shadow
+          // pass isn't accidentally measured with a frozen pose.
+          if (moving) advance(start + i);
           await new Promise(resolve => requestAnimationFrame(resolve));
           const ms = await renderer.resolveTimestampsAsync();
           if (ms > 0) values.push(ms);
@@ -121,7 +125,7 @@ try {
         backend.trackTimestamp = false;
       }
       return values;
-    });
+    }, [active, firstStep]);
   }
 
   async function measure(label, active, warmup = 40) {
@@ -130,7 +134,7 @@ try {
     const mean = samples.reduce((a, b) => a + b) / samples.length;
     const summary = { mean, p50: sorted[119], p95: sorted[227], max: sorted.at(-1), fps: 1000 / mean,
       slowFrames: samples.filter(ms => ms > 1000 / 60).length, packs: packs.size, streamedBytes };
-    const gpu = warmup ? await gpuTimes() : undefined;
+    const gpu = warmup ? await gpuTimes(active, warmup + samples.length) : undefined;
     const gpuMedian = gpu?.length ? gpu.toSorted((a, b) => a - b)[Math.floor(gpu.length / 2)] : undefined;
     console.log(label, summary, { gpuMedian });
     report[label] = { ...summary, samples, gpu, gpuMedian };

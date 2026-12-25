@@ -113,9 +113,17 @@ and before flash fade on all tiers. Local volume blending is absent.
 Above Low, the composite samples eight neighbors in the scene depth
 buffer within a 30-unit radius with a 0.5-unit bias. This approximates
 native indirect-light occlusion on the combined HDR color with a 28%
-attenuation cap. Player soles and short body shadows use a separate
-draw that updates only the changed quad vertices. Only static casters
-enter the cached sun map.
+attenuation cap. Soft contacts beneath boots and bodies use a single
+draw that updates only changed quad vertices.
+
+The sun uses two depth maps. Layer 3 holds static map casters. Layer 7
+holds player bodies and held weapons, including the primitive stand-ins.
+The second projection follows the active players in light space, snaps
+to whole texels and uses half the static map's side length (1536 at
+desktop High). It redraws when a pose, weapon, model, floor population,
+sun direction or resolution changes. Clearing the last player clears
+the projection once. The smaller visibility of the two samples masks
+direct sunlight, leaving baked illumination and spectator markers alone.
 
 Keep `.glbuf` request URLs free of query parameters. IDM can take over a
 query-suffixed buffer and return HTTP 204 to the browser. The scene
@@ -150,7 +158,9 @@ the cumulative count of distinct successful HD pack URLs. `streamedBytes`
 sums their response Content-Length headers, excluding the index and LUT.
 
 On timestamp-query adapters, `gpu` and `gpuMedian` sample render-pass
-durations in milliseconds separately from the animation intervals. These
+durations in milliseconds separately from the animation intervals. Motion
+continues during sampling to include shadow updates when the moving
+player is in the active slice. These
 are quantized device timestamps. They exclude CPU work, presentation,
 time between passes and texture transfers outside those passes.
 

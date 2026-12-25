@@ -21,6 +21,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use flate2::{Compression, write::GzEncoder};
 use serde_json::json;
 use vibe_cs_source_assets::{
     Cs2AssetStore, LightingFallback, NativeMapScene, VpkArchive, load_native_map_scene_with_store,
@@ -126,6 +127,15 @@ fn lighting(scene: &NativeMapScene) -> Result<serde_json::Value> {
     }))
 }
 
+// Store a gzip file, not an HTTP-encoded JSON response. The renderer
+// decompresses it explicitly, including on static hosts without compression.
+fn write_quality(output: &Path, quality: &serde_json::Value) -> Result<()> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
+    serde_json::to_writer(&mut encoder, quality)?;
+    fs::write(output.join("quality.json.gz"), encoder.finish()?)?;
+    Ok(())
+}
+
 fn export(
     store: &Cs2AssetStore,
     id: &str,
@@ -170,7 +180,7 @@ fn export(
     let (size, revision) = writer.finish(output, id, &extras)?;
     // A texture number or cell is meaningful only for this glTF layout.
     let quality = json!({"sceneRevision": revision, "textures": textures, "cells": cells});
-    fs::write(output.join("quality.json"), serde_json::to_vec(&quality)?)?;
+    write_quality(output, &quality)?;
     println!("{id}: {size} bytes");
     Ok((size, bounds, lighting, revision))
 }

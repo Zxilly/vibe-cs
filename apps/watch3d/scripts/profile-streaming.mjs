@@ -33,7 +33,7 @@ function recordRequests(cdp) {
   cdp.on('Network.requestWillBeSent', ({ requestId, request, timestamp }) => {
     const file = new URL(request.url).pathname.split('/').at(-1);
     const pack = /^hd-[a-f0-9]+\.glbuf$/.test(file);
-    if (!pack && file !== 'quality.json') return;
+    if (!pack && file !== 'quality.json.gz') return;
     const item = { phase, file, pack, start: timestamp * 1000, received: 0 };
     report.requests.push(item);
     inflight.set(requestId, item);

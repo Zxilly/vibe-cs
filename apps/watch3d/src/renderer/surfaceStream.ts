@@ -97,10 +97,11 @@ export class SurfaceStream {
   private async loadIndex() {
     const request = this.loading = new AbortController();
     try {
-      const url = new URL('quality.json', this.url);
+      const url = new URL('quality.json.gz', this.url);
       const response = await fetch(url, { signal: request.signal, cache: 'no-cache' });
-      if (!response.ok) throw new Error(`Texture index HTTP ${response.status}`);
-      const index: Index = await response.json();
+      if (!response.ok || !response.body) throw new Error(`Texture index HTTP ${response.status}`);
+      const json = response.body.pipeThrough(new DecompressionStream('gzip'));
+      const index: Index = await new Response(json).json();
       request.signal.throwIfAborted();
       if (index.sceneRevision !== this.revision) throw new Error('Mismatched map texture index');
       const views = new Map(index.textures.map(view => [view.texture, view]));

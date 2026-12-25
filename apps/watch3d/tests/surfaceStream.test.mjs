@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { setImmediate as flush } from 'node:timers/promises';
 import test from 'node:test';
+import { gzipSync } from 'node:zlib';
 import { Matrix4, PerspectiveCamera, SRGBColorSpace, Texture, Vector4 } from 'three/webgpu';
 import { SurfaceStream } from '../src/renderer/surfaceStream.ts';
 
@@ -9,7 +10,7 @@ const bottom = { minZ: -Infinity, maxZ: 50 };
 const all = { minZ: -Infinity, maxZ: Infinity };
 const tileBytes = Math.ceil(512 * 512 * 16 / 3);
 
-function fixture(t, { revision = 'aabbccdd', waitForRead, waitForDecode } = {}) {
+async function fixture(t, { revision = 'aabbccdd', waitForRead, waitForDecode } = {}) {
   const camera = new PerspectiveCamera(45, 1, 0.1, 10000);
   camera.position.z = 500;
   const index = {
@@ -26,8 +27,8 @@ function fixture(t, { revision = 'aabbccdd', waitForRead, waitForDecode } = {}) 
     })),
   };
   t.mock.method(globalThis, 'fetch', async url => {
-    assert.equal(url.href, 'https://example.org/maps/quality.json');
-    return Response.json(index);
+    assert.equal(url.href, 'https://example.org/maps/quality.json.gz');
+    return new Response(gzipSync(JSON.stringify(index)));
   });
   const closed = [];
   globalThis.createImageBitmap = async blob => {
@@ -57,13 +58,13 @@ function fixture(t, { revision = 'aabbccdd', waitForRead, waitForDecode } = {}) 
   const box = new Vector4(-80, -80, 80, 80);
   const frame = (now, range, budget = tileBytes) =>
     stream.update(now, camera, transform, 720, range, box, budget);
+  frame(0, all);
+  while (stream.loading) await flush();
   return { stream, planes, bases, layered, frame, reads, closed, camera };
 }
 
 test('one pack can feed multiple visible slots without upgrading clipped or minified tiles', async t => {
-  const { frame, planes, bases, layered, reads, closed, stream } = fixture(t);
-  frame(0, all);
-  await flush();
+  const { frame, planes, bases, layered, reads, closed, stream } = await fixture(t);
   frame(10, all, tileBytes * 4);
   await flush();
   assert.equal(frame(20, all, tileBytes * 4), true);
@@ -80,9 +81,7 @@ test('one pack can feed multiple visible slots without upgrading clipped or mini
 });
 
 test('changing floors under a one-image budget evicts the previous mip and restores all its slots', async t => {
-  const { frame, planes, bases, layered, closed, stream } = fixture(t);
-  frame(0, top);
-  await flush();
+  const { frame, planes, bases, layered, closed, stream } = await fixture(t);
   frame(10, top);
   await flush();
   assert.equal(frame(20, top), true);
@@ -97,9 +96,7 @@ test('changing floors under a one-image budget evicts the previous mip and resto
 });
 
 test('leaving a shot cancels an in-flight pack and closes decoded images awaiting upload', async t => {
-  const { frame, reads, planes, bases, stream, closed } = fixture(t);
-  frame(0, top);
-  await flush();
+  const { frame, reads, planes, bases, stream, closed } = await fixture(t);
   frame(10, top);
   stream.pause();
   await flush();
@@ -114,12 +111,10 @@ test('leaving a shot cancels an in-flight pack and closes decoded images awaitin
 for (const stage of ['read', 'decode']) {
   test(`changing floors during a delayed ${stage} reuses the pack for the newly visible mip`, async t => {
     const delay = Promise.withResolvers();
-    const { frame, reads, planes, bases, layered, stream, closed } = fixture(t, {
+    const { frame, reads, planes, bases, layered, stream, closed } = await fixture(t, {
       waitForRead: stage === 'read' ? () => delay.promise : undefined,
       waitForDecode: stage === 'decode' ? () => delay.promise : undefined,
     });
-    frame(0, top);
-    await flush();
     frame(10, top);
     await flush();
     frame(80, bottom);
@@ -140,11 +135,9 @@ for (const stage of ['read', 'decode']) {
 test('a late decode from a cancelled shot cannot satisfy or cancel a new request for the same pack', async t => {
   const first = Promise.withResolvers(), second = Promise.withResolvers();
   const pending = [first, second];
-  const { frame, reads, planes, bases, stream, closed } = fixture(t, {
+  const { frame, reads, planes, bases, stream, closed } = await fixture(t, {
     waitForDecode: () => pending.shift().promise,
   });
-  frame(0, top);
-  await flush();
   frame(10, top);
   await flush();
   stream.pause();
@@ -166,9 +159,7 @@ test('a late decode from a cancelled shot cannot satisfy or cancel a new request
 });
 
 test('a quality change frees GPU mips but preserves the validated index for the same base bindings', async t => {
-  const { frame, planes, bases, stream, closed } = fixture(t);
-  frame(0, top);
-  await flush();
+  const { frame, planes, bases, stream, closed } = await fixture(t);
   frame(10, top);
   await flush();
   assert.equal(frame(20, top), true);
@@ -185,10 +176,8 @@ test('a quality change frees GPU mips but preserves the validated index for the 
 });
 
 test('a stale spatial index cannot replace textures in a newer scene', async t => {
-  const { frame, reads, stream } = fixture(t, { revision: 'bbbbbbbb' });
   const warning = t.mock.method(console, 'warn', () => {});
-  frame(0, top);
-  await flush();
+  const { frame, reads, stream } = await fixture(t, { revision: 'bbbbbbbb' });
   frame(10, top);
   assert.equal(reads.length, 0);
   assert.match(warning.mock.calls[0].arguments[1].message, /Mismatched/);

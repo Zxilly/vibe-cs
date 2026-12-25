@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import test from 'node:test';
-import { crc32 } from 'node:zlib';
+import { crc32, gunzipSync } from 'node:zlib';
 
 const assets = new URL('../public/', import.meta.url);
 const { maps } = JSON.parse(readFileSync(new URL('maps/manifest.json', assets)));
@@ -51,7 +51,7 @@ for (const { id, glbUrl, sceneRevision } of maps) {
     const scene = new URL(glbUrl.slice(1), assets);
     const data = readFileSync(scene);
     const gltf = JSON.parse(data);
-    const index = JSON.parse(readFileSync(new URL('quality.json', scene)));
+    const index = JSON.parse(gunzipSync(readFileSync(new URL('quality.json.gz', scene))));
     assert.equal(sceneRevision, crc32(data).toString(16).padStart(8, '0'));
     assert.equal(index.sceneRevision, sceneRevision);
     const { cells, textures } = index;

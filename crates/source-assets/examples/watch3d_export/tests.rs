@@ -62,6 +62,20 @@ fn texture_roles_preserve_linear_data_and_alpha() {
 }
 
 #[test]
+fn quality_index_round_trips_as_a_standalone_gzip_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let quality = json!({
+        "sceneRevision": "abc12345",
+        "textures": [{"texture": 0, "uri": "hd-12345678.glbuf"}],
+        "cells": [[0, 0, -16, 20, 512, 64, 0, -32, 0]]
+    });
+    super::write_quality(dir.path(), &quality).unwrap();
+    let file = std::fs::File::open(dir.path().join("quality.json.gz")).unwrap();
+    let decoded: Value = serde_json::from_reader(flate2::read::GzDecoder::new(file)).unwrap();
+    assert_eq!(decoded, quality);
+}
+
+#[test]
 fn sun_split_preserves_linear_radiance() {
     for rgb in [[0.; 3], [1., 4., 2.]] {
         let (color, intensity) = super::split_sun(rgb);

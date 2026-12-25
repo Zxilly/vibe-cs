@@ -1,5 +1,5 @@
 import {
-  BoxGeometry, BufferGeometry, CapsuleGeometry, ConeGeometry, DoubleSide, Float32BufferAttribute, Group, MathUtils, Mesh,
+  BoxGeometry, BufferGeometry, CapsuleGeometry, Color, ConeGeometry, DoubleSide, Float32BufferAttribute, Group, MathUtils, Mesh,
   MeshBasicMaterial, MeshStandardMaterial, PlaneGeometry, RingGeometry, SphereGeometry, Vector3,
 } from 'three';
 import { CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
@@ -10,7 +10,8 @@ import { HeldItem } from './HeldItem';
 import { disposeTree, radialTexture } from './resources';
 
 export const TEAM = { CT: '#3b82f6', T: '#f59e0b' };
-const TEAM_LAYER = { CT: 2, T: 3 };
+export const TEAM_LAYER = { CT: 5, T: 6 };
+const OUTLINE_COLOR = { CT: new Color(TEAM.CT), T: new Color(TEAM.T) };
 
 type XYZ = [number, number, number];
 interface Asset {
@@ -317,6 +318,7 @@ export class Operator extends Group {
         if (!(node instanceof Mesh)) return;
         node.layers.set(0);
         node.layers.enable(layer);
+        node.userData.outlineColor = OUTLINE_COLOR[player.team];
       });
     }
     this.base.visible = alive;

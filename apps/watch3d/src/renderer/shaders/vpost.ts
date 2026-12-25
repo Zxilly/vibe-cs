@@ -1,6 +1,6 @@
-import { Color, MathUtils, Vector3, Vector4 } from 'three/webgpu';
+import { MathUtils, type Node, Vector4 } from 'three/webgpu';
 import {
-  Fn, clamp, float, min, mix, select, uniform, vec3, vec4,
+  Fn, clamp, dot, float, min, mix, sRGBTransferOETF, uniform, vec3, vec4,
 } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { gaussianBlur } from 'three/addons/tsl/display/GaussianBlurNode.js';
@@ -9,18 +9,40 @@ import type { MapLighting, RenderQuality, SandboxFrame } from '../../types/sandb
 export interface VPostController {
   readonly outputNode: ReturnType<typeof vec4>;
   setLighting(light?: MapLighting): void;
-  setQuality(quality: RenderQuality): void;
+  setQuality(quality: RenderQuality): boolean;
+  setActorsVisible(visible: boolean): boolean;
   pushFrame(frame: SandboxFrame | null): void;
+  dispose(): void;
 }
 
-/**
- * Pure TSL implementation of CS2 VPOST:
- * - Exact per-map CS2 Filmic tonemap curve (`shoulder`, `linear_strength`, `linear_angle`,
- *   `toe_strength`, `toe_num`, `toe_den`, `white`, `gain`)
- * - Map-calibrated tinted Bloom (`add_strength`, `screen_strength`, `blur_strength`, weighted `tints`)
- * - Spectator team outline halo (`outline_glows` via TSL `gaussianBlur` over the actor pass)
- * - Observer flashbang whiteout
- */
+// post_gpu/{bloom,composite,exposure}.rs. The exported fixed exposure already
+// includes VPOST bias. Only the brightness gate needs the pre-bias value.
+export function configureMapBloom(node: ReturnType<typeof bloom>, strengths: Vector4, light?: MapLighting) {
+  const b = light?.bloom;
+  strengths.set(0, 0, 0, 0);
+  node.strength.value = 0;
+  if (!light || !b) return;
+
+  const add = b.blend_mode === null || b.blend_mode === 0 ? b.add_strength : 0;
+  const screen = b.blend_mode === null || b.blend_mode === 1 ? b.screen_strength : 0;
+  const blur = b.blend_mode === null || b.blend_mode === 2 ? b.blur_strength : 0;
+  const peak = Math.max(add, screen, blur);
+  if (peak < 1e-5) return;
+  strengths.set(add / peak, screen / peak, blur / peak, blur);
+  node.strength.value = peak;
+  const exposure = light.exposure / Math.max(light.exposureParams.bias_scale, 1e-4);
+  node.threshold.value = b.threshold / exposure;
+  node.smoothWidth.value = b.threshold_width / exposure;
+
+  // At radius 0.5 Three averages each mip's factor with (1.2 - factor).
+  // Cancel this common 0.6 so each authored weight and tint is applied once.
+  node.radius.value = 0.5;
+  node.bloomTintColors.forEach((tint, i) => {
+    tint.fromArray(b.tints[i]).multiplyScalar(b.weights[i] / 0.6);
+  });
+}
+
+/** Produces display sRGB. The owning RenderPipeline disables outputColorTransform. */
 export function createCS2VPost(
   sceneColor: any,
   actorColor: any,
@@ -28,13 +50,15 @@ export function createCS2VPost(
   const uCurve = uniform(new Vector4(0.22, 0.3, 0.1, 0.2));
   const uRamp = uniform(new Vector4(0.01, 0.3, 11.2, 1.0));
   const uExposure = uniform(1.0);
-  const uBloomTint = uniform(new Vector3(1, 1, 1));
-  const uStrengths = uniform(new Vector4(0.16, 0, 0, 0)); // add, screen, blur, blurMix
-  const uBloomEnabled = uniform(1);
-  const uOutlineEnabled = uniform(1);
+  const uStrengths = uniform(new Vector4(0, 0, 0, 0)); // add, screen, blur, blurMix
   const uFlash = uniform(0);
 
-  const bloomNode = bloom(sceneColor, 1.0, 0.42, 1.05);
+  const bloomNode = bloom(sceneColor, 0).setResolutionScale(0.25);
+  // bloom.wgsl::threshold_sample uses a linear ramp, not a smoothstep.
+  bloomNode.highPassFn = ({ input, threshold, smoothWidth }) => {
+    const luma = dot(input.rgb, vec3(0.3, 0.59, 0.11));
+    return input.mul(clamp(luma.sub(threshold).div(smoothWidth), 0, 1));
+  };
   const actorHalo = gaussianBlur(actorColor, undefined, 3);
 
   const filmic = Fn(([hdrIn]: [any]) => {
@@ -46,95 +70,69 @@ export function createCS2VPost(
     return clamp(num.mul(uRamp.w).div(den), vec3(0), vec3(1));
   });
 
-  const outputNode = Fn(() => {
+  const composite = (withBloom: boolean, withActors: boolean) => Fn(() => {
     const baseRgb = sceneColor.rgb.toVar();
-
-    // Spectator team outline halo (`outline_glows`): soft rim strictly outside actor silhouettes
-    const haloMask = clamp(actorHalo.a.sub(actorColor.a), 0, 1);
-    const haloCol = actorHalo.rgb.mul(haloMask).mul(0.85);
-    baseRgb.addAssign(select(uOutlineEnabled.greaterThan(0.5), haloCol, vec3(0)));
-
-    // CS2 VPOST bloom + exposure + Filmic tonemap
-    const bloomRgb = select(
-      uBloomEnabled.greaterThan(0.5),
-      bloomNode.rgb.mul(uBloomTint),
-      vec3(0),
-    );
-    const blurMix = select(uBloomEnabled.greaterThan(0.5), uStrengths.w, float(0));
-    const exposed = baseRgb.mul(float(1).sub(blurMix))
-      .add(bloomRgb.mul(uStrengths.z))
-      .mul(uExposure)
-      .add(bloomRgb.mul(uStrengths.x));
-
-    const mapped = filmic(exposed).toVar();
-    // Screen blend mode for maps with screen_strength > 0
-    const screenBloom = filmic(bloomRgb.mul(uExposure).mul(uStrengths.y));
-    mapped.assign(select(
-      uStrengths.y.greaterThan(0.001),
-      mapped.add(screenBloom).sub(mapped.mul(screenBloom)),
-      mapped,
-    ));
-
-    // Return linear HDR-mapped output; WebGPURenderer applies final sRGB conversion.
-    const flashed = mix(clamp(mapped, vec3(0), vec3(1)), vec3(1, 1, 1), uFlash);
-    return vec4(flashed, sceneColor.a);
+    if (withActors) {
+      const haloMask = clamp(actorHalo.a.sub(actorColor.a), 0, 1);
+      baseRgb.addAssign(actorHalo.rgb.mul(haloMask).mul(0.85));
+    }
+    // post.wgsl::fs_composite adds linear bloom before filmic, then screens
+    // the exposed bloom and applies the view fade in display space.
+    const exposed = baseRgb.mul(uExposure).toVar();
+    if (withBloom) {
+      exposed.mulAssign(float(1).sub(uStrengths.w));
+      exposed.addAssign(bloomNode.rgb.mul(uStrengths.z.mul(uExposure).add(uStrengths.x)));
+    }
+    const display = (sRGBTransferOETF(filmic(exposed)) as Node<'vec3'>).toVar();
+    if (withBloom) {
+      const bl = bloomNode.rgb.mul(uExposure);
+      const screen = clamp(bl.div(bl.add(0.187)).mul(1.035), 0, 1).mul(uStrengths.y);
+      display.addAssign(screen.mul(vec3(1).sub(display)));
+    }
+    return vec4(mix(display, vec3(1), uFlash), sceneColor.a);
   })();
 
-  let currentLight: MapLighting | undefined;
-  let currentQuality: RenderQuality = 'medium';
-
-  function syncBloom() {
-    const b = currentLight?.bloom;
-    const active = currentQuality !== 'low' && Boolean(b);
-    uBloomEnabled.value = active ? 1 : 0;
-    uOutlineEnabled.value = currentQuality !== 'low' ? 1 : 0;
-    if (!b) {
-      uStrengths.value.set(0, 0, 0, 0);
-      return;
-    }
-    bloomNode.threshold.value = Math.max(0.5, b.threshold || 1.05);
-    // Weighted average of CS2's 5 bloom level tints
-    const tint = new Color(0, 0, 0);
-    let wSum = 0;
-    for (let i = 0; i < Math.min(b.weights.length, b.tints.length); i++) {
-      const w = b.weights[i] ?? 0;
-      const [r, g, bl] = b.tints[i] ?? [1, 1, 1];
-      tint.r += r * w;
-      tint.g += g * w;
-      tint.b += bl * w;
-      wSum += w;
-    }
-    if (wSum > 0) uBloomTint.value.set(tint.r / wSum, tint.g / wSum, tint.b / wSum);
-    else uBloomTint.value.set(1, 1, 1);
-
-    const add = b.add_strength || 0;
-    const scr = b.screen_strength || 0;
-    const blur = b.blur_strength || 0;
-    const qualityScale = currentQuality === 'medium' ? 0.85 : 1.0;
-    uStrengths.value.set(add * qualityScale, scr * qualityScale, blur * qualityScale, Math.min(0.5, blur));
+  // A shader select still schedules all referenced passes in Three. Keep
+  // absent passes out of the graph and switch only on visibility changes.
+  const basic = composite(false, false);
+  const lit = composite(true, false);
+  const outlined = composite(true, true);
+  let low = false;
+  let actors = false;
+  let outputNode = lit;
+  function syncOutput() {
+    const next = low ? basic : actors ? outlined : lit;
+    if (next === outputNode) return false;
+    outputNode = next;
+    return true;
   }
 
   return {
-    outputNode,
+    get outputNode() { return outputNode; },
     setLighting(light) {
-      currentLight = light;
+      configureMapBloom(bloomNode, uStrengths.value, light);
       if (!light) {
         uCurve.value.set(0.22, 0.3, 0.1, 0.2);
         uRamp.value.set(0.01, 0.3, 11.2, 1.0);
         uExposure.value = 1.0;
-        syncBloom();
         return;
       }
       const t = light.tonemap;
       uCurve.value.set(t.shoulder, t.linear_strength, t.linear_angle, t.toe_strength);
       uRamp.value.set(t.toe_num, t.toe_den, t.white, t.gain);
-      const baseExp = (light.exposure || 1) * (light.exposureParams?.bias_scale || 1);
-      uExposure.value = MathUtils.clamp(baseExp, 0.55, 1.65);
-      syncBloom();
+      uExposure.value = light.exposure;
     },
     setQuality(quality) {
-      currentQuality = quality;
-      syncBloom();
+      low = quality === 'low';
+      return syncOutput();
+    },
+    setActorsVisible(visible) {
+      actors = visible;
+      return syncOutput();
+    },
+    dispose() {
+      bloomNode.dispose();
+      actorHalo.dispose();
     },
     pushFrame(frame) {
       const targetId = frame?.observer?.targetPlayerId;

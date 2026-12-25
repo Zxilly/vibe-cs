@@ -1,9 +1,10 @@
 import {
   Color, DataTexture, DirectionalLight, EquirectangularReflectionMapping, FogExp2,
-  HemisphereLight, MathUtils, NoToneMapping, PCFShadowMap, RenderPipeline, RGBAFormat,
+  HemisphereLight, Layers, MathUtils, MeshBasicNodeMaterial, NoToneMapping, PCFShadowMap, RenderPipeline, RGBAFormat,
   Scene, SRGBColorSpace, WebGPURenderer,
 } from 'three/webgpu';
-import { pass } from 'three/tsl';
+import { pass, reference, rtt } from 'three/tsl';
+import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
 import { createPlinth } from './tabletop';
 import { sourceDirection } from './coords';
 import type { CameraPreset, MapLighting, MapLoadProgress, RenderQuality, SandboxFrame } from '../types/sandbox';
@@ -14,6 +15,8 @@ import { WebXRBridge } from './WebXRBridge';
 import { CurvedStreamScreen } from './CurvedStreamScreen';
 import { MapSandbox } from './MapSandbox';
 import { TacticalOverlay } from './TacticalOverlay';
+import { TEAM_LAYER } from './Operator';
+import { disposeTree } from './resources';
 import { createCS2VPost, type VPostController } from './shaders/vpost';
 
 interface ArenaSceneEvents {
@@ -26,13 +29,18 @@ interface ArenaSceneEvents {
 export class ArenaScene {
   private readonly renderer = new WebGPURenderer({
     alpha: true,
-    antialias: true,
+    antialias: false,
     powerPreference: 'high-performance',
   });
   private readonly scene = new Scene();
   private readonly key = new DirectionalLight();
   private readonly fill = new HemisphereLight();
   private readonly post: RenderPipeline;
+  private readonly scenePass: ReturnType<typeof pass>;
+  private readonly actorPass: ReturnType<typeof pass>;
+  private readonly actorMask = new MeshBasicNodeMaterial();
+  private readonly filtered = new Map<VPostController['outputNode'], ReturnType<typeof fxaa>>();
+  private readonly plinth = createPlinth();
   private readonly vpost: VPostController;
   private quality: RenderQuality = 'medium';
   private lighting?: MapLighting;
@@ -67,7 +75,7 @@ export class ArenaScene {
     renderer.toneMapping = NoToneMapping;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = PCFShadowMap;
-    renderer.domElement.style.display = 'block';
+    renderer.domElement.style.cssText = 'display:block;width:100%;height:100%';
     stage.style.cssText = `position:relative;width:100%;height:100%;overflow:hidden;
       background:radial-gradient(ellipse at 50% 46%,#151619 0%,#090a0c 72%)`;
     stage.append(renderer.domElement, this.tactical.labels.domElement);
@@ -84,8 +92,8 @@ export class ArenaScene {
     const studioKey = new DirectionalLight(0xfff4df, 0.45);
     studioKey.position.set(-5, 11, 4);
     const rim = new DirectionalLight(0x78c8ff, 0.4);
+    studioKey.userData.studio = rim.userData.studio = true;
     rim.position.set(3, 4, -7);
-    const plinth = createPlinth();
 
     key.shadow.autoUpdate = false;
     Object.assign(key.shadow.camera, { left: -12, right: 12, top: 12, bottom: -12, near: 0.2, far: 36 });
@@ -94,24 +102,33 @@ export class ArenaScene {
     this.fill.layers.enable(TRANSLUCENT_LAYER);
     this.rig.camera.layers.enable(TRANSLUCENT_LAYER);
 
-    scene.add(studioKey, rim, this.screen.root, plinth, key, this.fill, this.sandbox.root, this.tactical.root);
+    scene.add(studioKey, rim, this.screen.root, this.plinth, key, this.fill, this.sandbox.root, this.tactical.root);
     this.setVideoElement(video);
 
     // Three.js native TSL RenderPipeline: full CS2 VPOST (Filmic + tinted Bloom + actor outline halo + flash)
     this.post = new RenderPipeline(renderer);
-    const scenePass = pass(scene, this.rig.camera);
-    const actorPass = pass(this.tactical.root, this.rig.camera);
+    this.post.outputColorTransform = false;
+    const scenePass = this.scenePass = pass(scene, this.rig.camera, { samples: 0 });
+    // Only live team silhouettes belong in the spectator halo. Replaying the
+    // whole overlay here also outlined smoke, sight cones, fire and weapons.
+    const masks = new Layers();
+    masks.set(TEAM_LAYER.CT);
+    masks.enable(TEAM_LAYER.T);
+    this.actorMask.colorNode = reference('userData.outlineColor', 'color', null);
+    const actorPass = this.actorPass = pass(this.tactical.root, this.rig.camera, { samples: 0 });
+    actorPass.setLayers(masks);
+    actorPass.overrideMaterial = this.actorMask;
     this.vpost = createCS2VPost(
       scenePass.getTextureNode('output'),
       actorPass.getTextureNode('output'),
     );
-    this.post.outputNode = this.vpost.outputNode;
+    this.syncPost();
 
     const resize = () => {
       const { clientWidth: width, clientHeight: height } = stage;
       if (!width || !height) return;
       this.rig.resize(width, height, 0, 0);
-      if (!renderer.xr.isPresenting) renderer.setSize(width, height, false);
+      if (!renderer.xr.isPresenting) renderer.setSize(Math.max(width, 64), Math.max(height, 64), false);
       this.tactical.resize(width, height, 56, 76);
     };
     resize();
@@ -173,6 +190,7 @@ export class ArenaScene {
   private setLighting(light?: MapLighting) {
     this.lighting = light;
     this.vpost.setLighting(light);
+    this.syncPost();
     const { key, fill } = this;
     if (!light) {
       key.position.set(-5, 11, 4);
@@ -207,6 +225,7 @@ export class ArenaScene {
     this.vpost.setQuality(quality);
     if (!this.ready || this.renderer.xr.isPresenting) return;
     const tier = TIERS[quality];
+    this.actorPass.setResolutionScale(quality === 'medium' ? 0.5 : 1);
     const { renderer, key: { shadow } } = this;
     const dpr = Math.min(window.devicePixelRatio, tier.dpr);
     if (renderer.getPixelRatio() !== dpr) renderer.setPixelRatio(dpr);
@@ -254,6 +273,28 @@ export class ArenaScene {
     this.tactical.pushFrame(frame);
     this.sandbox.effects.pushFrame(frame);
     this.vpost.pushFrame(frame);
+    if (this.vpost.setActorsVisible(!!frame?.players.some(p => p.alive))) this.syncPost();
+  }
+
+  private syncPost() {
+    // Refraction copies the opaque depth buffer. WebGPU cannot copy a
+    // multisampled depth texture into a single-sample viewport texture.
+    const samples = this.sandbox.effects.hasWater ? 0 : TIERS[this.quality].samples;
+    const { renderTarget, options } = this.scenePass;
+    if (options.samples !== samples) {
+      renderTarget.dispose();
+      renderTarget.samples = options.samples = samples;
+    }
+    const composite = this.vpost.outputNode;
+    let output = this.filtered.get(composite);
+    if (!samples && this.quality !== 'low' && !output) {
+      output = fxaa(rtt(composite, null, null, { depthBuffer: false }));
+      this.filtered.set(composite, output);
+    }
+    const next = !samples && output ? output : composite;
+    if (this.post.outputNode === next) return;
+    this.post.outputNode = next;
+    this.post.needsUpdate = true;
   }
 
   dispose() {
@@ -267,6 +308,16 @@ export class ArenaScene {
     this.sandbox.dispose();
     this.tactical.dispose();
     this.key.shadow.dispose();
+    disposeTree(this.plinth);
+    for (const filter of this.filtered.values()) {
+      filter.textureNode.dispose();
+      filter.dispose();
+    }
+    this.actorMask.dispose();
+    this.actorPass.dispose();
+    this.scenePass.dispose();
+    this.vpost.dispose();
+    this.post.dispose();
     this.fallbackEnv.dispose();
     this.scene.clear();
     if (this.ready) this.renderer.dispose();

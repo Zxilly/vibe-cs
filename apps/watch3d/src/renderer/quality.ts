@@ -1,6 +1,6 @@
 import type { RenderQuality } from '../types/sandbox';
 
-// Layers 1 and 2 are reserved for the XR eyes; 2 and 3 also carry desktop team masks.
+// Layers 1 and 2 are reserved for the XR eyes. Desktop team masks use 5 and 6.
 export const TRANSLUCENT_LAYER = 4;
 
 export const TIERS = {

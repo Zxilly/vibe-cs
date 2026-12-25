@@ -11,7 +11,7 @@ import type { MapLighting, MapLoadProgress, MapManifest, MapManifestEntry, Rende
 import { MapEffects } from './MapEffects';
 import { TIERS, TRANSLUCENT_LAYER } from './quality';
 import { MAP_WIDTH, MapTransform } from './coords';
-import { disposeTree, materialsOf } from './resources';
+import { disposeTree } from './resources';
 import { createPlaceholder } from './tabletop';
 import { createDioramaCutUniforms, FALLBACK_NAV_MASK } from './shaders/dioramaCut';
 import {
@@ -384,19 +384,7 @@ function disposeTextures(textures: Texture[]) {
 }
 
 function disposeMap(scenes: Group[], textures: Texture[]) {
-  const materials = new Set<MeshStandardMaterial | MeshStandardNodeMaterial>();
-  for (const scene of scenes) {
-    scene.traverse((node) => {
-      if (!(node instanceof Mesh)) return;
-      for (const material of materialsOf(node.material)) {
-        if (material instanceof MeshStandardMaterial || material instanceof MeshStandardNodeMaterial) {
-          materials.add(material);
-        }
-      }
-    });
-  }
   disposeTree(...scenes);
-  for (const material of materials) material.dispose();
   disposeTextures(textures);
 }
 
@@ -565,6 +553,7 @@ export class MapSandbox {
             this.diorama,
             this.effects,
             detailSlot?.occlusionTexture?.texCoord ?? 0,
+            detailSlot?.normalTexture?.texCoord ?? 0,
           );
           if (detailSlot) {
             detail.materials.set(nodeMat, detailSlot);
@@ -709,7 +698,6 @@ export class MapSandbox {
 
   dispose() {
     this.clearMap();
-    this.effects.dispose();
     disposeTree(this.root);
   }
 }

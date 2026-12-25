@@ -1,0 +1,115 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  BufferAttribute, DirectionalLight, Group, LinearFilter, Mesh, MeshStandardMaterial,
+  NodeMaterial, PerspectiveCamera, PlaneGeometry, Scene, Texture, Vector4,
+  WebGPURenderer, WGSLNodeBuilder,
+} from 'three/webgpu';
+import { lights, pass } from 'three/tsl';
+import { bloom } from 'three/addons/tsl/display/BloomNode.js';
+import { MapEffects } from '../src/renderer/MapEffects.ts';
+import { createDioramaCutUniforms } from '../src/renderer/shaders/dioramaCut.ts';
+import {
+  attachSource2DetailMaps, createSource2MapMaterial, detachSource2DetailMaps,
+} from '../src/renderer/shaders/source2Map.ts';
+import { configureMapBloom, createCS2VPost } from '../src/renderer/shaders/vpost.ts';
+
+// Exercise Three's lazy shader graph without requesting an adapter. Only
+// capability queries and shared bind-group interning normally need init().
+function build(material, geometry = new PlaneGeometry()) {
+  const renderer = new WebGPURenderer({ canvas: { width: 128, height: 128 } });
+  renderer.hasFeature = renderer.hasCompatibility = () => false;
+  renderer._bindings = { getSharedBindGroup: group => group };
+  const builder = new WGSLNodeBuilder(new Mesh(geometry, material), renderer);
+  builder.scene = new Scene();
+  builder.camera = new PerspectiveCamera();
+  builder.context.material = material;
+  builder.lightsNode = lights([new DirectionalLight()]);
+  return builder.build();
+}
+
+test('VPOST removes inactive render passes and reuses each graph across quality changes', () => {
+  const camera = new PerspectiveCamera();
+  const scene = pass(new Scene(), camera);
+  const actors = pass(new Scene(), camera);
+  const post = createCS2VPost(scene.getTextureNode(), actors.getTextureNode());
+  const scheduled = () => {
+    const material = new NodeMaterial();
+    material.fragmentNode = post.outputNode;
+    return build(material).updateBeforeNodes;
+  };
+  const empty = post.outputNode;
+  assert.equal(scheduled().length, 2); // Scene and bloom
+  assert.equal(post.setActorsVisible(true), true);
+  const full = scheduled();
+  assert.equal(full.length, 4); // Scene, actors, halo and bloom
+  assert.ok(full.includes(actors));
+  assert.equal(post.setQuality('low'), true);
+  assert.equal(post.setActorsVisible(false), false);
+  assert.deepEqual(scheduled(), [scene]);
+  assert.equal(post.setQuality('medium'), true);
+  assert.equal(post.setQuality('high'), false);
+  assert.equal(post.outputNode, empty);
+  post.dispose();
+  scene.dispose();
+  actors.dispose();
+});
+
+test('bloom uses pre-bias threshold, per-mip tint and normalized VPOST blend strengths', () => {
+  const node = bloom(pass(new Scene(), new PerspectiveCamera()).getTextureNode());
+  const strengths = new Vector4();
+  const light = {
+    exposure: 0.4, exposureParams: { bias_scale: 0.8 },
+    bloom: {
+      threshold: 1, threshold_width: 2, weights: [0.1, 0.1, 0.1, 0.1, 0.6],
+      tints: Array(5).fill([1, 0.5, 0.25]),
+      blend_mode: 1, add_strength: 0.25, screen_strength: 0.125, blur_strength: 0.5,
+    },
+  };
+  configureMapBloom(node, strengths, light);
+  assert.equal(node.threshold.value, 2);
+  assert.equal(node.smoothWidth.value, 4);
+  assert.equal(node.strength.value, 0.125);
+  assert.deepEqual(strengths.toArray(), [0, 1, 0, 0]);
+  assert.deepEqual(node.bloomTintColors[4].toArray(), [1, 0.5, 0.25]);
+  light.bloom.blend_mode = null;
+  configureMapBloom(node, strengths, light);
+  assert.deepEqual(strengths.toArray(), [0.5, 0.25, 1, 0.5]);
+  configureMapBloom(node, strengths);
+  assert.equal(node.strength.value, 0);
+  assert.deepEqual(strengths.toArray(), [0, 0, 0, 0]);
+  node.dispose();
+});
+
+test('packed lighting stays separate from Three lightMap and detail UVs survive a quality cycle', () => {
+  const scene = new Group();
+  scene.userData.lightMap = 0;
+  const atlas = new Texture();
+  atlas.channel = 1;
+  const effects = new MapEffects();
+  const surface = {
+    mode: 'base', layer: null, third: null, lightmap: true, generic: true,
+    specular: [true, true], alpha: 'Cutout',
+  };
+  const material = createSource2MapMaterial(
+    new MeshStandardMaterial({ map: new Texture(), alphaTest: 0.5 }), surface,
+    [atlas], scene, { sunShadow: { min_roughness: 0.04 } },
+    createDioramaCutUniforms(), effects, 3, 2,
+  );
+  assert.equal(material.lightMap, null);
+  assert.equal(material.s2LightMap, atlas);
+  assert.equal(material.normalMap.magFilter, LinearFilter);
+  assert.equal(effects.uDirectionTex.value.magFilter, LinearFilter);
+  const geometry = new PlaneGeometry();
+  for (const name of ['uv1', 'uv2', 'uv3']) geometry.setAttribute(name, geometry.getAttribute('uv').clone());
+  geometry.setAttribute('color', new BufferAttribute(new Float32Array(16).fill(1), 4));
+  const shader = build(material, geometry);
+  const attributes = shader.getAttributesArray().map(a => a.name);
+  for (const name of ['color', 'uv1', 'uv2', 'uv3']) assert.ok(attributes.includes(name), name);
+  const version = material.version;
+  attachSource2DetailMaps(material, Object.assign(new Texture(), { channel: 2 }), Object.assign(new Texture(), { channel: 3 }));
+  detachSource2DetailMaps(material);
+  assert.equal(material.normalMap.channel, 2);
+  assert.equal(material.aoMap.channel, 3);
+  assert.equal(material.version, version);
+});

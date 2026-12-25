@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DirectionalLight, HemisphereLight } from 'three/webgpu';
 import { SmokeInteractions } from '../src/cstv/smokeInteractions.ts';
+import { MapEffects } from '../src/renderer/MapEffects.ts';
 import { Smoke } from '../src/renderer/Smoke.ts';
 
 const centre = { x: 100, y: 200, z: 36 };
@@ -67,4 +68,24 @@ test('pooled smoke uniforms reset after a seek and retain the newest 5 blasts an
   assert.equal(s.uShots.value, 0);
   sync(150);
   assert.equal(s.uShots.value, 16);
+});
+
+test('map shadow slots follow the active slice even as it shrinks, with HE but no bullet attenuation', () => {
+  const effects = new MapEffects();
+  const events = new SmokeInteractions();
+  events.shoot(shot);
+  const uncarved = sample(events, 150);
+  events.detonate(100, centre);
+  const carved = sample(events, 150);
+  effects.pushFrame({ smokes: Array(10).fill(uncarved) });
+  assert.equal(effects.uSmokeCount.value, 8);
+  effects.pushFrame({ smokes: [carved, uncarved] });
+  assert.equal(effects.uSmokeCount.value, 2);
+  assert.deepEqual(effects.uSmokeCloud.array[0].toArray(), [100, 200, 36, 100]);
+  assert.equal(effects.uSmokeMeta.array[0].x, 0.02);
+  assert.equal(effects.uSmokeMeta.array[1].x, 1);
+  effects.pushFrame({ smokes: [uncarved] });
+  assert.equal(effects.uSmokeMeta.array[0].x, 1);
+  effects.pushFrame(null);
+  assert.equal(effects.uSmokeCount.value, 0);
 });

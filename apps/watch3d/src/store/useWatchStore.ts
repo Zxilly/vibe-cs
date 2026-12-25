@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type { FloorMode, MapFloor } from '../renderer/floors';
+import { DEFAULT_QUALITY } from '../renderer/quality.ts';
 import { roofView, type RoofMode } from '../renderer/roofMode.ts';
 import {
   CSTV_SOURCE_PRESETS,
@@ -103,7 +104,7 @@ export const useWatchStore = create<WatchStoreState>((set, get) => ({
   cameraPreset: null,
   directorEnabled: false,
   directorStatus: null,
-  renderQuality: 'medium',
+  renderQuality: DEFAULT_QUALITY,
   roofMode: 'auto',
   revealLower: false,
   floors: [],

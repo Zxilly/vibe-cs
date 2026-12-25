@@ -12,7 +12,7 @@ import { ALL_HEIGHTS, lowerFootprint, type FloorRange, type MapFloor } from './f
 import { FloorGeometry } from './floorGeometry';
 import { MapEffects } from './MapEffects';
 import { detailTextures, type DetailSlot, type DetailSlots, type TextureView } from './detailTextures';
-import { TIERS, TRANSLUCENT_LAYER } from './quality';
+import { DEFAULT_QUALITY, TIERS, TRANSLUCENT_LAYER } from './quality';
 import { MAP_WIDTH, MapTransform } from './coords';
 import { disposeTree } from './resources';
 import { createPlaceholder } from './tabletop';
@@ -382,7 +382,7 @@ function disposeMap(scenes: Group[], textures: Texture[]) {
 export class MapSandbox {
   readonly effects = new MapEffects();
   private detail?: MapDetail;
-  private quality: RenderQuality = 'medium';
+  private quality: RenderQuality = DEFAULT_QUALITY;
   private anisotropy = 1;
   lighting?: MapLighting;
   readonly root = new Group();

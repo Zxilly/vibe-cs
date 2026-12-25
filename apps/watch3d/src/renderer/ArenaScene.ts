@@ -8,7 +8,7 @@ import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
 import { createPlinth } from './tabletop';
 import { MAP_WIDTH, sourceDirection } from './coords';
 import type { CameraPreset, MapLighting, MapLoadProgress, RenderQuality, SandboxFrame } from '../types/sandbox';
-import { TIERS, TRANSLUCENT_LAYER } from './quality';
+import { DEFAULT_QUALITY, TIERS, TRANSLUCENT_LAYER, configureShadow, renderResolution, sceneSamples } from './quality';
 import { roofView, type RoofMode } from './roofMode';
 import { CameraRig } from './CameraRig';
 import { DirectorTracker, type DirectorShot } from './DirectorTracker';
@@ -46,7 +46,8 @@ export class ArenaScene {
   private readonly filtered = new Map<VPostController['outputNode'], ReturnType<typeof fxaa>>();
   private readonly plinth = createPlinth();
   private readonly vpost: VPostController;
-  private quality: RenderQuality = 'medium';
+  private readonly mobile = window.matchMedia('(pointer: coarse)').matches;
+  private quality: RenderQuality = DEFAULT_QUALITY;
   private lighting?: MapLighting;
   private readonly fallbackEnv: DataTexture;
   private lastEnv: typeof this.scene.environment = null;
@@ -170,7 +171,7 @@ export class ArenaScene {
     const resize = () => {
       const { clientWidth: width, clientHeight: height } = stage;
       if (!width || !height) return;
-      if (!renderer.xr.isPresenting) renderer.setSize(Math.max(width, 64), Math.max(height, 64), false);
+      if (!renderer.xr.isPresenting) this.sizeRenderer();
       layout();
     };
     resize();
@@ -283,20 +284,22 @@ export class ArenaScene {
   enterXR() { return this.xr.enterXR(); }
   exitXR() { return this.xr.exitXR(); }
 
+  private sizeRenderer() {
+    const width = Math.max(this.stage.clientWidth, 64);
+    const height = Math.max(this.stage.clientHeight, 64);
+    const ratio = renderResolution(this.quality, width, height, window.devicePixelRatio, this.mobile);
+    this.renderer.setDrawingBufferSize(width, height, ratio);
+  }
+
   setQuality(quality: RenderQuality) {
     this.quality = quality;
     this.vpost.setQuality(quality);
     if (!this.ready || this.renderer.xr.isPresenting) return;
     const tier = TIERS[quality];
     this.actorPass.setResolutionScale(quality === 'medium' ? 0.5 : 1);
-    const { renderer, key: { shadow } } = this;
-    const dpr = Math.min(window.devicePixelRatio, tier.dpr);
-    if (renderer.getPixelRatio() !== dpr) renderer.setPixelRatio(dpr);
-    shadow.mapSize.setScalar(Math.min(tier.shadow, 2048));
-    const texel = 24 / shadow.mapSize.x;
-    shadow.normalBias = texel;
-    shadow.bias = -0.5 * texel / (shadow.camera.far - shadow.camera.near);
-    this.sandbox.setQuality(quality, Math.min(tier.anisotropy, 16));
+    this.sizeRenderer();
+    configureShadow(this.key.shadow, quality, this.mobile);
+    this.sandbox.setQuality(quality, tier.anisotropy);
     this.setLighting(this.sandbox.lighting);
   }
 
@@ -368,7 +371,7 @@ export class ArenaScene {
   private syncPost() {
     // Refraction copies the opaque depth buffer. WebGPU cannot copy a
     // multisampled depth texture into a single-sample viewport texture.
-    const samples = this.sandbox.effects.hasWater ? 0 : TIERS[this.quality].samples;
+    const samples = sceneSamples(this.quality, this.sandbox.effects.hasWater, this.mobile);
     const { renderTarget, options } = this.scenePass;
     if (options.samples !== samples) {
       renderTarget.dispose();

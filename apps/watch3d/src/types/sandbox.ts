@@ -220,7 +220,6 @@ export interface MapManifestEntry {
   center: Vec3Tuple;
   playableBoundsMin: Vec3Tuple;
   playableBoundsMax: Vec3Tuple;
-  defaultRoofCutZ: number;
   floors: Array<{ name: string; minZ: number; maxZ: number }>;
   radarPos?: { posX: number; posY: number; scale: number };
   navMaskUrl?: string;
@@ -234,13 +233,13 @@ export interface MapManifest {
 }
 
 export const ACTIVE_DUTY_MAPS = [
-  { id: 'de_mirage', name: 'Mirage (荒漠迷城)', shortName: 'Mirage', defaultRoofCutZ: 16 },
-  { id: 'de_inferno', name: 'Inferno (炼狱小镇)', shortName: 'Inferno', defaultRoofCutZ: 304 },
-  { id: 'de_nuke', name: 'Nuke (核子危机)', shortName: 'Nuke', defaultRoofCutZ: -208 },
-  { id: 'de_ancient', name: 'Ancient (远古遗迹)', shortName: 'Ancient', defaultRoofCutZ: 252 },
-  { id: 'de_anubis', name: 'Anubis (阿努比斯)', shortName: 'Anubis', defaultRoofCutZ: 168 },
-  { id: 'de_dust2', name: 'Dust II (炙热沙城 II)', shortName: 'Dust II', defaultRoofCutZ: 240 },
-  { id: 'de_cache', name: 'Cache (死城之谜)', shortName: 'Cache', defaultRoofCutZ: 1824 },
+  { id: 'de_mirage', name: 'Mirage (荒漠迷城)', shortName: 'Mirage' },
+  { id: 'de_inferno', name: 'Inferno (炼狱小镇)', shortName: 'Inferno' },
+  { id: 'de_nuke', name: 'Nuke (核子危机)', shortName: 'Nuke' },
+  { id: 'de_ancient', name: 'Ancient (远古遗迹)', shortName: 'Ancient' },
+  { id: 'de_anubis', name: 'Anubis (阿努比斯)', shortName: 'Anubis' },
+  { id: 'de_dust2', name: 'Dust II (炙热沙城 II)', shortName: 'Dust II' },
+  { id: 'de_cache', name: 'Cache (死城之谜)', shortName: 'Cache' },
 ] as const;
 
 export const CSTV_SOURCE_PRESETS: Readonly<

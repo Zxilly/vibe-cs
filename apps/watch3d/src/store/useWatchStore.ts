@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import type { FloorMode, MapFloor } from '../renderer/floors';
+import { roofView, type RoofMode } from '../renderer/roofMode.ts';
 import {
-  ACTIVE_DUTY_MAPS,
   CSTV_SOURCE_PRESETS,
   INITIAL_MATCH_SCORE,
   type CameraPreset,
@@ -10,7 +10,7 @@ import {
   type MatchScore,
   type RenderQuality,
   type SandboxFrame,
-} from '../types/sandbox';
+} from '../types/sandbox.ts';
 
 interface DemoTimelineState {
   startSec: number;
@@ -28,8 +28,7 @@ interface WatchStoreState {
   directorEnabled: boolean;
   directorStatus: string | null;
   renderQuality: RenderQuality;
-  roofCutEnabled: boolean;
-  roofCutZ: number;
+  roofMode: RoofMode;
   revealLower: boolean;
   floors: MapFloor[];
   floorMode: FloorMode;
@@ -59,6 +58,7 @@ interface WatchStoreState {
   setCameraPreset: (preset: CameraPreset | null) => void;
   setDirectorEnabled: (enabled: boolean) => void;
   setRenderQuality: (quality: RenderQuality) => void;
+  setRoofMode: (mode: RoofMode) => void;
   toggleRoofCut: () => void;
   toggleRevealLower: () => void;
   setFloors: (floors: MapFloor[]) => void;
@@ -95,11 +95,7 @@ function directorStatus(enabled: boolean, frame: SandboxFrame | null) {
   return frame?.observer ? `OB: ${frame.observer.name}` : '智能导播';
 }
 
-function defaultRoofZForMap(mapId: string): number {
-  return ACTIVE_DUTY_MAPS.find((m) => m.id === mapId)?.defaultRoofCutZ ?? 280;
-}
-
-export const useWatchStore = create<WatchStoreState>((set) => ({
+export const useWatchStore = create<WatchStoreState>((set, get) => ({
   roomId: '6657',
   cstvPreset: 'singapore-a',
   cstvUrl: CSTV_SOURCE_PRESETS['singapore-a'].url,
@@ -108,8 +104,7 @@ export const useWatchStore = create<WatchStoreState>((set) => ({
   directorEnabled: false,
   directorStatus: null,
   renderQuality: 'medium',
-  roofCutEnabled: true,
-  roofCutZ: defaultRoofZForMap('de_mirage'),
+  roofMode: 'auto',
   revealLower: false,
   floors: [],
   floorMode: 'auto',
@@ -156,7 +151,6 @@ export const useWatchStore = create<WatchStoreState>((set) => ({
   setSelectedMapId: (selectedMapId) =>
     set(state => state.selectedMapId === selectedMapId ? state : {
       selectedMapId,
-      roofCutZ: defaultRoofZForMap(selectedMapId),
       floors: [],
       floorMode: 'auto',
       activeFloor: null,
@@ -178,10 +172,12 @@ export const useWatchStore = create<WatchStoreState>((set) => ({
       floorMode: directorEnabled ? 'auto' : state.floorMode,
     })),
 
-  toggleRoofCut: () => set((state) => ({ roofCutEnabled: !state.roofCutEnabled })),
-  toggleRevealLower: () => set(state => ({
-    revealLower: !(state.roofCutEnabled && state.revealLower), roofCutEnabled: true,
-  })),
+  setRoofMode: roofMode => set(roofMode === 'closed' ? { roofMode, revealLower: false } : { roofMode }),
+  toggleRoofCut: () => {
+    const { roofMode, floorMode, directorEnabled, revealLower, setRoofMode } = get();
+    setRoofMode(roofView(roofMode, floorMode, directorEnabled, revealLower).cut ? 'closed' : 'cut');
+  },
+  toggleRevealLower: () => set(state => ({ revealLower: !state.revealLower })),
   setFloors: floors => set({ floors }),
   setFloorMode: floorMode => set(typeof floorMode === 'number'
     ? { floorMode, directorEnabled: false, directorStatus: null } : { floorMode }),

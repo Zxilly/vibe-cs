@@ -95,6 +95,9 @@ test('bloom uses pre-bias threshold, per-mip tint and normalized VPOST blend str
 test('map draws share the changing smoke buffers and floor uniforms within each render pass', () => {
   const fx = new MapEffects();
   const cut = createDioramaCutUniforms();
+  assert.equal(cut.uRoofCut.value, 0);
+  assert.equal(cut.uRevealLower.value, 0);
+  assert.equal(cut.uFocus.value.w, 0);
   for (const node of [fx.uSmokeCloud, fx.uSmokeMeta, fx.uSmokeCount, fx.uSun, cut.uFloorRange, cut.uFocus]) {
     assert.equal(node.groupNode, renderGroup);
   }
@@ -116,6 +119,8 @@ test('packed lighting stays separate from Three lightMap and detail UVs survive 
     [atlas], scene, { sunShadow: { min_roughness: 0.04 } },
     createDioramaCutUniforms(), effects, 3, 2,
   );
+  assert.ok(material.maskShadowNode);
+  assert.notEqual(material.maskNode, material.maskShadowNode);
   assert.equal(material.lightMap, null);
   assert.equal(material.s2LightMap, atlas);
   assert.equal(material.normalMap.magFilter, LinearFilter);

@@ -15,7 +15,7 @@ import {
 } from 'three/tsl';
 import type { MapLighting } from '../../types/sandbox';
 import type { MapEffects, Water } from '../MapEffects';
-import { createDioramaMaskNode, type DioramaCutUniforms } from './dioramaCut.ts';
+import { createDioramaMaskNode, createSightlineMask, type DioramaCutUniforms } from './dioramaCut.ts';
 
 export interface Source2Surface {
   alpha: string;
@@ -45,6 +45,7 @@ interface SharedNodes {
   sunVisibility: Node<'float'>;
   opacityNode?: any;
   maskNode: any;
+  maskShadowNode: any;
 }
 
 function makeNeutralTex(rgba: [number, number, number, number], channel = 0): DataTexture {
@@ -428,12 +429,13 @@ function getSharedMapNodes(
   }
 
   const dioramaMask = getDioramaMask(diorama);
-  const maskNode = opts.hasAlphaTest
+  const maskShadowNode = opts.hasAlphaTest
     ? dioramaMask.and(composedAlpha.greaterThanEqual(materialAlphaTest))
     : dioramaMask;
 
+  const maskNode = maskShadowNode.and(createSightlineMask(diorama));
   const built: SharedNodes = {
-    colorNode, normalNode, roughnessNode, metalnessNode, bakedRgb, sunVisibility, opacityNode, maskNode,
+    colorNode, normalNode, roughnessNode, metalnessNode, bakedRgb, sunVisibility, opacityNode, maskNode, maskShadowNode,
   };
   cache.set(key, built);
   return built;
@@ -513,7 +515,7 @@ export function createSource2MapMaterial(
     const backRgb = diorama.uBackfaceBase.mul(mix(float(0.76), float(1.14), heightFade));
     mat.lights = false;
     mat.colorNode = select(frontFacing, frontRgb, backRgb);
-    mat.maskNode = getDioramaMask(diorama);
+    mat.maskNode = getDioramaMask(diorama).and(createSightlineMask(diorama));
     return mat;
   }
 
@@ -588,6 +590,7 @@ export function createSource2MapMaterial(
   }
   if (shared.opacityNode) mat.opacityNode = shared.opacityNode;
   mat.maskNode = shared.maskNode;
+  mat.maskShadowNode = shared.maskShadowNode;
   return mat;
 }
 

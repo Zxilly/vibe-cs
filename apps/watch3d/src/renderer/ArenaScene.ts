@@ -9,6 +9,7 @@ import { createPlinth } from './tabletop';
 import { MAP_WIDTH, sourceDirection } from './coords';
 import type { CameraPreset, MapLighting, MapLoadProgress, RenderQuality, SandboxFrame } from '../types/sandbox';
 import { TIERS, TRANSLUCENT_LAYER } from './quality';
+import { roofView, type RoofMode } from './roofMode';
 import { CameraRig } from './CameraRig';
 import { DirectorTracker, type DirectorShot } from './DirectorTracker';
 import { WebXRBridge } from './WebXRBridge';
@@ -57,6 +58,9 @@ export class ArenaScene {
   private shot?: DirectorShot;
   private floors: MapFloor[] = [];
   private floorMode: FloorMode = 'auto';
+  private roofMode: RoofMode = 'auto';
+  private revealLower = false;
+  private focusCut = false;
   private activeFloor: number | null = null;
   private range = ALL_HEIGHTS;
   private readonly floorTracker = new FloorTracker();
@@ -212,7 +216,7 @@ export class ArenaScene {
           this.rig.update(dt);
         }
         this.sandbox.setCameraPosition(immersive ? this.xr.camera.position : this.rig.camera.position,
-          immersive ? undefined : this.shot?.position);
+          !immersive && this.focusCut && this.rig.focusDistance < MAP_WIDTH * 0.8 ? this.shot?.position : undefined);
         // The reflective stand and video wall would shine through the
         // cutaway and occupy much of the screen in a top-down view.
         const top = !immersive && this.rig.isOverhead;
@@ -299,6 +303,7 @@ export class ArenaScene {
   setMap(id: string) {
     this.floors = [];
     this.floorMode = 'auto';
+    this.syncRoof();
     this.floorTracker.reset();
     this.tactical.setFloors([]);
     this.applyFrame();
@@ -307,6 +312,7 @@ export class ArenaScene {
 
   setFloorMode(mode: FloorMode) {
     this.floorMode = mode;
+    this.syncRoof();
     this.floorTracker.reset();
     this.applyFrame();
   }
@@ -314,6 +320,7 @@ export class ArenaScene {
   setDirectorMode(enabled: boolean) {
     if (enabled === this.directing) return;
     this.directing = enabled;
+    this.syncRoof();
     this.director.reset();
     this.shot = enabled && this.frame ? this.director.track(this.frame, this.floors) : undefined;
     this.rig.setDirectorMode(enabled);
@@ -331,9 +338,16 @@ export class ArenaScene {
     this.rig.resetCamera();
   }
 
-  setRoofCut(enabled: boolean, z: number, revealLower: boolean) {
-    this.sandbox.setRoofCut(enabled, z);
-    this.sandbox.setRevealLower(revealLower);
+  setRoofCut(mode: RoofMode, revealLower: boolean) {
+    this.roofMode = mode;
+    this.revealLower = revealLower;
+    this.syncRoof();
+  }
+
+  private syncRoof() {
+    const view = roofView(this.roofMode, this.floorMode, this.directing, this.revealLower);
+    this.focusCut = view.focus;
+    this.sandbox.setRoofCut(view.cut, view.underpass);
     this.key.shadow.needsUpdate = true;
   }
 
@@ -377,7 +391,7 @@ export class ArenaScene {
     let index: number | null = null;
     if (floors.length > 1) {
       if (typeof floorMode === 'number') index = floorMode;
-      else if (floorMode === 'auto' && frame) {
+      else if (floorMode === 'auto' && this.directing && frame) {
         const target = frame.observer?.mode === 4 ? undefined : frame.observer?.targetPlayerId;
         const observed = target ? frame.players.find(p => p.id === target && p.alive) : undefined;
         const focus = observed ?? shot ?? (frame.bomb?.state === 'planted'

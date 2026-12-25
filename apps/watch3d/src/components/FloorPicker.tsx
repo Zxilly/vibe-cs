@@ -15,7 +15,7 @@ export function FloorPicker() {
   return (
     <div role="group" aria-label="沙盘楼层" className="watch3d-floors watch3d-glass">
       <button type="button" aria-pressed={mode === 'auto'} onClick={() => select('auto')}
-        title="跟随观战目标、导播或已安放的 C4">
+        title="开启导播时跟随目标所在楼层，关闭导播时显示全图">
         自动
         {mode === 'auto' && <span className="text-[11px]" aria-live="polite">{label}</span>}
       </button>

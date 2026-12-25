@@ -15,6 +15,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { useWatchStore } from '../store/useWatchStore';
+import type { RoofMode } from '../renderer/roofMode';
 import type { CameraPreset, RenderQuality } from '../types/sandbox';
 
 function formatRoundClock(seconds: number): string {
@@ -33,6 +34,12 @@ const CAMERA_PRESETS: ReadonlyArray<{ id: CameraPreset; label: string; keyHint: 
 
 const QUALITY: ReadonlyArray<[RenderQuality, string]> = [
   ['low', '低'], ['medium', '中'], ['high', '高'], ['ultra', '原画'],
+];
+
+const ROOF_MODES: ReadonlyArray<[RoofMode, string, string]> = [
+  ['auto', '自动', '全景保留屋顶，导播时让开目标上方的遮挡，手动选层时剖开屋顶'],
+  ['closed', '保留', '保留屋顶并关闭下穿视图'],
+  ['cut', '剖开', '剖开可通行区域上方的屋顶'],
 ];
 
 type PopoverKind = 'delay' | 'display' | 'volume' | null;
@@ -89,7 +96,8 @@ export function ControlDock({
   const vrTitle = xr.presenting ? '退出 VR' : xr.supported ? '进入 VR' : '当前浏览器/设备不支持 WebXR';
   const showLabels = useWatchStore((s) => s.showLabels);
   const showSightlines = useWatchStore((s) => s.showSightlines);
-  const roofCutEnabled = useWatchStore((s) => s.roofCutEnabled);
+  const roofMode = useWatchStore(s => s.roofMode);
+  const setRoofMode = useWatchStore(s => s.setRoofMode);
   const revealLower = useWatchStore(s => s.revealLower);
   const toggleRevealLower = useWatchStore(s => s.toggleRevealLower);
   const renderQuality = useWatchStore((s) => s.renderQuality);
@@ -104,7 +112,6 @@ export function ControlDock({
   const toggleSyncLock = useWatchStore((s) => s.toggleSyncLock);
   const toggleLabels = useWatchStore((s) => s.toggleLabels);
   const toggleSightlines = useWatchStore((s) => s.toggleSightlines);
-  const toggleRoofCut = useWatchStore((s) => s.toggleRoofCut);
   const setVolume = useWatchStore((s) => s.setVolume);
   const toggleMuted = useWatchStore((s) => s.toggleMuted);
 
@@ -171,12 +178,12 @@ export function ControlDock({
       )}
 
       {popover === 'display' && (
-        <div className="pointer-events-auto watch3d-popover flex max-w-full flex-wrap items-center justify-center gap-1.5 rounded-2xl px-2.5 py-1.5 text-xs whitespace-nowrap sm:rounded-full">
+        <div className="pointer-events-auto watch3d-popover flex max-w-full flex-wrap items-center justify-center gap-1.5 rounded-2xl px-2.5 py-1.5 text-xs whitespace-nowrap md:rounded-full max-md:grid max-md:grid-cols-[auto_auto_auto] max-md:w-[332px] max-md:justify-stretch">
           <button
             type="button"
             onClick={toggleLabels}
             aria-pressed={showLabels}
-            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 transition-colors cursor-pointer ${
+            className={`inline-flex items-center justify-center gap-1.5 rounded-full px-3 py-1 transition-colors cursor-pointer ${
               showLabels ? 'bg-white text-black font-medium' : 'text-white/65 hover:text-white'
             }`}
           >
@@ -187,37 +194,39 @@ export function ControlDock({
             type="button"
             onClick={toggleSightlines}
             aria-pressed={showSightlines}
-            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 transition-colors cursor-pointer ${
+            className={`inline-flex items-center justify-center gap-1.5 rounded-full px-3 py-1 transition-colors cursor-pointer ${
               showSightlines ? 'bg-white text-black font-medium' : 'text-white/65 hover:text-white'
             }`}
           >
             <Eye className="h-3.5 w-3.5" />
             视线
           </button>
-          <button
-            type="button"
-            onClick={toggleRoofCut}
-            aria-pressed={roofCutEnabled}
-            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 transition-colors cursor-pointer ${
-              roofCutEnabled ? 'bg-white text-black font-medium' : 'text-white/65 hover:text-white'
-            }`}
-          >
-            <Layers className="h-3.5 w-3.5" />
-            屋顶剖切
-          </button>
           <button type="button" onClick={toggleRevealLower}
-            aria-pressed={roofCutEnabled && revealLower}
+            aria-pressed={revealLower}
             title="仅在上下通道重叠处切开桥面和上层地板"
-            className="cursor-pointer rounded-full px-3 py-1 text-white/75 hover:text-white aria-pressed:bg-white aria-pressed:text-black">
+            className="inline-flex items-center justify-center gap-1.5 cursor-pointer rounded-full px-3 py-1 text-white/75 hover:text-white aria-pressed:bg-white aria-pressed:text-black">
+            <Layers className="h-3.5 w-3.5" />
             查看下穿通道
           </button>
-          <div className="flex items-center gap-2 px-1">
+          <div className="flex items-center gap-2 px-1 max-md:col-span-full">
+            <span className="text-white/65">屋顶</span>
+            <div role="group" aria-label="屋顶" aria-keyshortcuts="C" className="grid grid-cols-3 rounded-full bg-white/5 p-0.5 max-md:flex-1">
+              {ROOF_MODES.map(([mode, label, title]) => (
+                <button type="button" key={mode} title={title} aria-pressed={roofMode === mode}
+                  onClick={() => setRoofMode(mode)}
+                  className="h-7 md:w-11 cursor-pointer rounded-full text-white/65 transition-colors hover:text-white aria-pressed:bg-white aria-pressed:font-medium aria-pressed:text-black">
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="flex items-center gap-2 px-1 max-md:col-span-full">
             <span className="text-white/65">画质</span>
-            <div role="group" aria-label="画质" className="grid grid-cols-4 rounded-full bg-white/5 p-0.5">
+            <div role="group" aria-label="画质" className="grid grid-cols-4 rounded-full bg-white/5 p-0.5 max-md:flex-1">
               {QUALITY.map(([quality, label]) => (
                 <button type="button" key={quality} aria-pressed={renderQuality === quality}
                   onClick={() => setRenderQuality(quality)}
-                  className="h-7 w-10 cursor-pointer rounded-full text-white/65 transition-colors hover:text-white aria-pressed:bg-white aria-pressed:font-medium aria-pressed:text-black">
+                  className="h-7 md:w-10 cursor-pointer rounded-full text-white/65 transition-colors hover:text-white aria-pressed:bg-white aria-pressed:font-medium aria-pressed:text-black">
                   {label}
                 </button>
               ))}
@@ -400,7 +409,7 @@ export function ControlDock({
           type="button"
           onClick={() => togglePopover('display')}
           aria-label="沙盘显示选项"
-          title="标签 (L) / 视线 / 屋顶剖切 (C) / 下穿通道 / 画质"
+          title="标签 (L) / 视线 / 屋顶保留或剖开 (C) / 下穿通道 / 画质"
           aria-expanded={popover === 'display'}
           className={`inline-flex h-8 w-8 items-center justify-center rounded-full transition-colors cursor-pointer ${
             popover === 'display' ? 'bg-white/16 text-white' : 'text-white/65 hover:text-white hover:bg-white/8'

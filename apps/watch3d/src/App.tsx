@@ -70,7 +70,7 @@ export function App() {
     scene.setQuality(initial.renderQuality);
     void scene.setMap(initial.selectedMapId);
     scene.setDirectorMode(initial.directorEnabled);
-    scene.setRoofCut(initial.roofCutEnabled, initial.roofCutZ, initial.revealLower);
+    scene.setRoofCut(initial.roofMode, initial.revealLower);
     scene.setTacticalVisibility({ showLabels: initial.showLabels, showSightlines: initial.showSightlines });
     controller.setVolume(initial.volume, initial.isMuted);
     controller.setPlaying(initial.isPlaying);
@@ -84,9 +84,8 @@ export function App() {
       if (state.selectedMapId !== prev.selectedMapId) void scene.setMap(state.selectedMapId);
       if (state.directorEnabled !== prev.directorEnabled) scene.setDirectorMode(state.directorEnabled);
       if (state.floorMode !== prev.floorMode) scene.setFloorMode(state.floorMode);
-      if (state.roofCutEnabled !== prev.roofCutEnabled || state.roofCutZ !== prev.roofCutZ
-        || state.revealLower !== prev.revealLower) {
-        scene.setRoofCut(state.roofCutEnabled, state.roofCutZ, state.revealLower);
+      if (state.roofMode !== prev.roofMode || state.revealLower !== prev.revealLower) {
+        scene.setRoofCut(state.roofMode, state.revealLower);
       }
       if (state.showLabels !== prev.showLabels || state.showSightlines !== prev.showSightlines) {
         scene.setTacticalVisibility({ showLabels: state.showLabels, showSightlines: state.showSightlines });
@@ -166,7 +165,7 @@ export function App() {
           store.toggleLabels();
           break;
         case 'KeyC':
-          store.toggleRoofCut();
+          if (!event.repeat) store.toggleRoofCut();
           break;
         default:
           break;

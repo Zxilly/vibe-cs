@@ -9,9 +9,9 @@ counts and the planted bomb so that a fight on the other floor stays visible
 in the UI. Choosing a floor manually releases the director.
 
 The map manifest supplies the height intervals in Source coordinates. Nuke
-splits at Z = -495, with the boundary on the upper floor. The automatic
-selection follows the observed player, then the director's subject, then a
-planted bomb. It waits 0.3 seconds before crossing floors and 0.8 seconds
+splits at Z = -495, with the boundary on the upper floor. In wide views automatic floor selection
+keeps all floors visible. In director mode it follows the observed player,
+then the director's subject, then a planted bomb. It waits 0.3 seconds before crossing floors and 0.8 seconds
 before dropping a lost subject. Both delays use replay time. The director
 and score still see the full frame.
 
@@ -26,9 +26,12 @@ and score still see the full frame.
   picker. For local overlaps such as Mirage, enable **查看下穿通道** under
   **沙盘显示选项**. This uses the low and high walkable surfaces in the nav mask.
 * [Burns and Finkelstein's adaptive cutaways](https://gfx.cs.princeton.edu/gfx/pubs/Burns_2008_ACF/adaptive_cutaways.pdf)
-  motivate revealing a subject while keeping its surroundings. With roof
-  cutting enabled, the director opens a narrow path above the subject along
-  the sightline. This is a simplified geometric test.
+  motivate revealing a subject while keeping its surroundings. The default
+  roof mode leaves the building intact until a floor is manually selected.
+  The director opens a local sightline in close shots, without punching
+  holes into the cached sun shadow. In display settings, **保留** suppresses
+  that opening and **剖开** exposes walkable interiors. Press C to toggle
+  forced cuts. The underpass control does not enable global roof cutting.
 
 ## Native references and costs
 

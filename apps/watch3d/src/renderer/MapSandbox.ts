@@ -406,8 +406,6 @@ export class MapSandbox {
   private lowerClip?: Vector4;
   private opaque?: { parent: Group; meshes: Mesh[]; bundle: BundleGroup; lights: number };
   private navMaskTexture?: Texture;
-  private roofEnabled = true;
-  private roofZ = 260;
   private scenes: Group[] = [];
   private baseSlab?: Mesh;
   private request?: AbortController;
@@ -588,10 +586,8 @@ export class MapSandbox {
 
       this.lighting = entry?.lighting;
       const floorMinZ = entry?.playableBoundsMin?.[2] ?? entry?.boundsMin?.[2] ?? -200;
-      const playableMaxZ = entry?.playableBoundsMax?.[2] ?? this.roofZ;
       this.diorama.uFloorMinZ.value = floorMinZ;
       this.diorama.uBackfaceBase.value.copy(backfaceColor(this.lighting));
-      this.diorama.uWallCapZ.value = Math.max(this.roofZ, playableMaxZ) + 230;
       this.baseSlab = buildDioramaBase(transform, entry);
       this.textures = textures;
       this.scenes = gltf.scenes;
@@ -616,18 +612,6 @@ export class MapSandbox {
           1 / Math.max(1, maxY - minY),
         );
         this.diorama.uNavRangeZ.value.set(minZ, Math.max(1, maxZ - minZ));
-        const pMin = entry.playableBoundsMin;
-        const pMax = entry.playableBoundsMax;
-        if (pMin && pMax) {
-          this.fullClip.set(
-            pMin[0] - PLAYABLE_FIT_PAD,
-            pMin[1] - PLAYABLE_FIT_PAD,
-            pMax[0] + PLAYABLE_FIT_PAD,
-            pMax[1] + PLAYABLE_FIT_PAD,
-          );
-        } else {
-          this.fullClip.set(minX, minY, maxX, maxY);
-        }
         if (floors.length === 2) {
           // The same R/G/B height field drives the GPU cut and the framing.
           const image = navMask.image as HTMLImageElement;
@@ -640,15 +624,13 @@ export class MapSandbox {
           const box = lowerFootprint(pixels, entry.navMaskBounds, floors[1].minZ);
           if (box) this.lowerClip = new Vector4(...box);
         }
-        this.setFloor(this.floorRange);
-        this.diorama.uHasNavMask.value = 1;
       } else {
-        this.diorama.uHasNavMask.value = 0;
         this.diorama.setNavMask(FALLBACK_NAV_MASK);
       }
-      this.diorama.uDefaultRoofZ.value = entry?.defaultRoofCutZ ?? this.roofZ;
 
-      this.setRoofCut(this.roofEnabled, entry?.defaultRoofCutZ ?? this.roofZ);
+      const { min, max } = transform.bounds;
+      this.fullClip.set(min.x, min.y, max.x, max.y);
+      this.setFloor(this.floorRange);
       this.model.visible = true;
       this.placeholder.visible = false;
 
@@ -742,20 +724,13 @@ export class MapSandbox {
     this.invalidateBindings();
   }
 
-  setRevealLower(enabled: boolean) {
-    this.diorama.uRevealLower.value = Number(enabled);
+  setRoofCut(cut: boolean, underpass: boolean) {
+    this.diorama.uRoofCut.value = Number(cut);
+    this.diorama.uRevealLower.value = Number(underpass);
   }
 
   setBaseVisible(visible: boolean) {
     if (this.baseSlab) this.baseSlab.visible = visible;
-  }
-
-  setRoofCut(enabled: boolean, z: number) {
-    this.roofEnabled = enabled;
-    this.roofZ = z;
-    this.diorama.uRoofCut.value = enabled ? 1 : 0;
-    this.diorama.uRoofZ.value = z;
-    this.diorama.uWallCapZ.value = z + 230;
   }
 
   private clearMap() {
@@ -771,7 +746,6 @@ export class MapSandbox {
     this.effects.hasWater = false;
     this.navMaskTexture?.dispose();
     this.navMaskTexture = undefined;
-    this.diorama.uHasNavMask.value = 0;
     this.diorama.setNavMask(FALLBACK_NAV_MASK);
     disposeMap(this.scenes, this.textures);
     this.textures = [];

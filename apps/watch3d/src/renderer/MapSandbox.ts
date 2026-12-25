@@ -16,7 +16,7 @@ import { createColorLut } from './shaders/vpost';
 import { detailTextures, type DetailSlot, type DetailSlots, type TextureView } from './detailTextures';
 import { EmptyMapResponse, fetchCachedBuffer } from './mapBuffers';
 import { SurfaceStream, type SurfaceSlots } from './surfaceStream';
-import { DEFAULT_QUALITY, TIERS, TRANSLUCENT_LAYER } from './quality';
+import { DEFAULT_QUALITY, MAP_SHADOW_LAYER, TIERS, TRANSLUCENT_LAYER } from './quality';
 import { MAP_WIDTH, MapTransform } from './coords';
 import { disposeTree } from './resources';
 import { createPlaceholder } from './tabletop';
@@ -520,6 +520,7 @@ export class MapSandbox {
         node.renderOrder = surface.order;
         node.receiveShadow = true;
         node.castShadow = !surface.noShadow;
+        if (node.castShadow) node.layers.enable(MAP_SHADOW_LAYER);
 
         let nodeMat = converted.get(sourceMat);
         if (!nodeMat) {
@@ -634,6 +635,7 @@ export class MapSandbox {
       const parent = meshes[0]?.parent;
       if (parent instanceof Group && meshes.every(m => m.parent === parent)) {
         const bundle = new BundleGroup();
+        bundle.layers.enable(MAP_SHADOW_LAYER);
         bundle.static = false; // Smoke, lights, camera and cut uniforms still change.
         this.opaque = { parent, meshes, bundle, lights: 0 };
       }

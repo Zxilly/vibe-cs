@@ -5,6 +5,7 @@ import {
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { ActorAssets } from './Operator';
 import { radialTexture } from './resources';
+import { ACTOR_SHADOW_LAYER } from './quality';
 
 // Small, original silhouettes for the replay overlay. Local +X is forward.
 type Item = 'sniper' | 'ak' | 'm4' | 'rifle' | 'pistol' | 'knife' | 'c4' | 'throwable';
@@ -155,7 +156,8 @@ function silhouette(item: Item) {
     }
   }
   const mesh = new Mesh(mergeGeometries(parts), new MeshStandardMaterial({ vertexColors: true, roughness: .52 }));
-  mesh.receiveShadow = true;
+  mesh.castShadow = mesh.receiveShadow = true;
+  mesh.layers.enable(ACTOR_SHADOW_LAYER);
   mesh.position.set(-13, 3, -1);
   return { mesh, tip: tip ? tip - 13 : 0 };
 }
@@ -171,6 +173,8 @@ export class HeldItem extends Group {
   private itemName = '';
   private key = '';
   private kind?: Item;
+
+  get displayedMesh() { return this.active?.mesh; }
 
   constructor() {
     super();

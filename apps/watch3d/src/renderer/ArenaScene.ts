@@ -69,7 +69,7 @@ export class ArenaScene {
   private readonly floorTracker = new FloorTracker();
   private readonly screen = new CurvedStreamScreen();
   private readonly sandbox: MapSandbox;
-  private readonly tactical = new TacticalOverlay();
+  private readonly tactical = new TacticalOverlay(this.key);
   private readonly stage = document.createElement('div');
   private readonly observer: ResizeObserver;
   private readonly controlsObserver: MutationObserver;
@@ -438,7 +438,6 @@ export class ArenaScene {
     this.screen.dispose();
     this.sandbox.dispose();
     this.tactical.dispose();
-    this.key.shadow.dispose();
     disposeTree(this.plinth);
     for (const filter of this.filtered.values()) {
       filter.textureNode.dispose();

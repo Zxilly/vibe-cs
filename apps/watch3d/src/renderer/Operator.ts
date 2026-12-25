@@ -8,6 +8,7 @@ import type { MapTransform } from './coords';
 import { HeldItem } from './HeldItem';
 import { LABEL_HEIGHT, type LabelAnchor } from './labelLayout';
 import { disposeTree } from './resources';
+import { ACTOR_SHADOW_LAYER } from './quality';
 
 export const TEAM = { CT: '#3b82f6', T: '#f59e0b' };
 export const TEAM_LAYER = { CT: 5, T: 6 };
@@ -97,8 +98,8 @@ export class ActorAssets {
     }
     scene.traverse(node => {
       if (!(node instanceof Mesh)) return;
-      // The cached sun map only redraws when the environment changes.
-      node.receiveShadow = true;
+      node.castShadow = node.receiveShadow = true;
+      node.layers.enable(ACTOR_SHADOW_LAYER);
       if (key === 'ct' || key === 't') prepareAgent(node, asset);
     });
     this.models.set(key, { ...asset, scene });
@@ -296,6 +297,7 @@ export class Operator extends Group {
   private readonly bodies = new Map<string, AgentBody>();
   private silhouette?: Group;
   private maskLayer = 0;
+  private lastDuck = 0;
   private readonly pulse = ring(43, 50);
   private readonly base = ring(28, 35);
   private readonly vision = new Mesh(new ConeGeometry(1, 1, 24, 1, true)
@@ -312,7 +314,7 @@ export class Operator extends Group {
       x: number, y: number, z: number) => {
       const mesh = new Mesh(geometry, material);
       mesh.position.set(x, y, z);
-      mesh.receiveShadow = true;
+      mesh.castShadow = mesh.receiveShadow = true;
       parent.add(mesh);
       return mesh;
     };
@@ -353,6 +355,9 @@ export class Operator extends Group {
   updatePlayer(assets: ActorAssets, player: SandboxPlayer,
     transform: MapTransform, time: number, labels: boolean, sightlines: boolean, floor: string, compact: boolean) {
     const { alive, isDucking, isPlanting, isDefusing, hasBomb } = player;
+    const { x, y, z } = this.position;
+    const yaw = this.rotation.y, previousPitch = this.item.rotation.z;
+    const previousItem = this.item.displayedMesh;
     transform.source2ToSandbox(player.position, this.position);
     this.scale.setScalar(transform.scale);
     this.rotation.y = MathUtils.degToRad(player.yaw);
@@ -372,12 +377,14 @@ export class Operator extends Group {
     this.standing.visible = !body;
     const silhouette = body?.scene ?? this.standing;
     const layer = alive ? TEAM_LAYER[player.team] : 0;
-    if (this.silhouette !== silhouette || this.maskLayer !== layer) {
+    const changedBody = this.silhouette !== silhouette || this.maskLayer !== layer;
+    if (changedBody) {
       this.silhouette = silhouette;
       this.maskLayer = layer;
       silhouette.traverse(node => {
         if (!(node instanceof Mesh)) return;
         node.layers.set(0);
+        node.layers.enable(ACTOR_SHADOW_LAYER);
         node.layers.enable(layer);
         node.userData.outlineColor = OUTLINE_COLOR[player.team];
       });
@@ -409,6 +416,11 @@ export class Operator extends Group {
     this.tag.visible = alive && labels;
     this.tag.position.y = eye + 19;
     if (this.tag.visible) this.tag.sync(player, floor, compact);
+    const changed = changedBody || duck !== this.lastDuck || yaw !== this.rotation.y ||
+      x !== this.position.x || y !== this.position.y || z !== this.position.z ||
+      (alive && (previousPitch !== pitch || previousItem !== this.item.displayedMesh));
+    this.lastDuck = duck;
+    return changed;
   }
 
   private poseFallback(ct: boolean, alive: boolean, eye: number, duck: number, pitch: number) {

@@ -4,6 +4,7 @@ import type { MapTransform } from './coords';
 import { Beacon, Fire, Grenade, Smoke, Tracer } from './effects';
 import { ActorAssets, Operator } from './Operator';
 import { ContactShadows } from './contactShadows';
+import { ActorShadows } from './actorShadows';
 import { disposeTree, radialTexture } from './resources';
 import { floorAt, floorName, type MapFloor } from './floors';
 import { arrangeLabels } from './labelLayout';
@@ -39,6 +40,7 @@ export class TacticalOverlay {
   private readonly assets = new ActorAssets();
   private readonly players = new Pool(this.root, Operator);
   private readonly contacts = new ContactShadows(radialTexture());
+  private readonly shadows: ActorShadows;
   private readonly grenades = new Pool(this.root, Grenade);
   private readonly smokes = new Pool(this.root, Smoke);
   private readonly fires = new Pool(this.root, Fire);
@@ -58,7 +60,8 @@ export class TacticalOverlay {
   private width = 0;
   private height = 0;
 
-  constructor() {
+  constructor(key: DirectionalLight) {
+    this.shadows = new ActorShadows(key);
     this.root.add(this.bomb, this.contacts);
     this.labels.style.cssText = 'position:absolute;inset:0;pointer-events:none;overflow:hidden';
   }
@@ -98,18 +101,24 @@ export class TacticalOverlay {
   update(now: number, transform: MapTransform, key: DirectionalLight, fill: HemisphereLight) {
     const frame = this.frame;
     this.root.visible = !!frame;
-    if (!frame) return;
+    if (!frame) {
+      this.shadows.sync(key, this.players.items, 0, transform.scale, false);
+      return;
+    }
     const time = frame.matchTimeSec;
+    let shadowChanged = this.lastTransform !== transform;
     let contactsDirty = this.dirty || this.lastTransform !== transform;
     for (const p of frame.players) {
       const floor = this.floors.length > 1 ? floorName(this.floors[floorAt(this.floors, p.position.z)]) : '';
       const actor = this.players.take();
       const usedModel = actor.usesModel;
-      actor.updatePlayer(this.assets, p, transform, time,
+      const changed = actor.updatePlayer(this.assets, p, transform, time,
         this.showLabels, this.showSightlines, floor, this.width < 600);
+      shadowChanged ||= changed;
       contactsDirty ||= usedModel !== actor.usesModel;
     }
     this.players.finish();
+    this.shadows.sync(key, this.players.items, frame.players.length, transform.scale, shadowChanged);
     if (contactsDirty) this.contacts.sync(frame.players, this.players.items, transform.scale, key.position);
     if (this.dirty || this.lastTransform !== transform) {
       for (const g of frame.grenades) this.grenades.take().sync(g, transform);
@@ -192,6 +201,7 @@ export class TacticalOverlay {
   dispose() {
     this.pushFrame(null);
     this.labels.remove();
+    this.shadows.dispose();
     disposeTree(this.root, ...this.assets.release());
   }
 }

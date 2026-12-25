@@ -2,7 +2,9 @@ import type { DirectionalLightShadow } from 'three/webgpu';
 import type { RenderQuality } from '../types/sandbox';
 
 // Layers 1 and 2 are reserved for the XR eyes. Desktop team masks use 5 and 6.
+export const MAP_SHADOW_LAYER = 3;
 export const TRANSLUCENT_LAYER = 4;
+export const ACTOR_SHADOW_LAYER = 7;
 
 export const DEFAULT_QUALITY: RenderQuality = 'high';
 

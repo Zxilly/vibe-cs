@@ -272,6 +272,11 @@ function buildDioramaBase(transform: MapTransform, entry?: MapEntry): Mesh {
 
 function tune(textures: Texture[], anisotropy: number) {
   textures.forEach(texture => {
+    // The remaining built-in Three material samplers use static UVs too.
+    if (texture.matrixAutoUpdate) {
+      texture.updateMatrix();
+      texture.matrixAutoUpdate = false;
+    }
     if (texture.anisotropy === anisotropy) return;
     texture.anisotropy = anisotropy;
     texture.needsUpdate = true;

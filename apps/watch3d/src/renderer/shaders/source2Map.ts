@@ -110,7 +110,7 @@ function getSmokeVisibility(effects: MapEffects) {
 // Blue is the ambient fraction. Recover direction Z from the packed disk.
 function buildDirectionMod(effects: MapEffects, normalSample: any, generic: boolean) {
   const nTan = normalize(normalSample.xyz.mul(2).sub(1));
-  const packed = effects.uDirectionTex.sample(uv(1));
+  const packed = effects.uDirectionTex;
   const minZ = 0.0872;
   const maxXY = generic ? 0.9961908459663391 : Math.sqrt(1 - minZ * minZ);
   const raw = packed.xy.mul(2).sub(1);
@@ -282,6 +282,8 @@ function matTexRef(property: string, fallback: Texture, getUV?: () => any): any 
     return target ? (origGet(target) ?? fallback) : fallback;
   };
   ref.setNodeType('texture');
+  // The exporter bakes UV transforms into the vertex streams.
+  ref.node.setUpdateMatrix(false);
   ref.node.value = fallback;
   return getUV ? ref.context({ getUV }) : ref;
 }

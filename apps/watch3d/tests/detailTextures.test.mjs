@@ -9,6 +9,8 @@ const { maps } = JSON.parse(readFileSync(new URL('maps/manifest.json', assets)))
 test('each exported map loads its directional atlas from the same buffer as the environment', () => {
   for (const { glbUrl, id } of maps) {
     const json = JSON.parse(readFileSync(new URL(glbUrl.slice(1), assets)));
+    // UV transforms are baked into the geometry, so map samplers use raw UVs.
+    assert.ok(!json.extensionsUsed?.includes('KHR_texture_transform'), id);
     const { directional, views } = detailTextures(json, json.materials);
     assert.equal(directional, json.scenes[0].extras.directional, id);
     const view = views.get(directional);

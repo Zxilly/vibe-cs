@@ -1,5 +1,5 @@
 import { DataTexture, LinearFilter, MathUtils, RGBAFormat, Texture, Vector3, Vector4 } from 'three/webgpu';
-import { texture, uniform, uniformArray } from 'three/tsl';
+import { renderGroup, texture, uniform, uniformArray, uv } from 'three/tsl';
 import { CLOUD_LIFT } from '../cstv/smokeInteractions.ts';
 import type { MapLighting, SandboxFrame, Vec3Tuple } from '../types/sandbox';
 
@@ -24,18 +24,20 @@ export const MAX_SMOKE_SHADOWS = 8;
 export class MapEffects {
   sky: DataTexture | null = null;
   hasWater = false;
-  readonly uWaterTime = uniform(0);
-  readonly uWaterScale = uniform(0.005);
-  readonly uWaterCam = uniform(new Vector4(0.04, 180, 0, 0));
-  readonly uSun = uniform(new Vector3(0, 0, 1));
-  readonly uSunColor = uniform(new Vector3(1, 1, 1));
-  readonly uSkyColor = uniform(new Vector3(0.5, 0.6, 0.7));
-  readonly uSmokeCount = uniform(0);
-  readonly uDirectionTex = texture(FALLBACK_DIR);
+  // All map primitives see the same lighting and clouds in a render pass.
+  // Keep the arrays out of per-object buffers, including when replaying bundles.
+  readonly uWaterTime = uniform(0).setGroup(renderGroup);
+  readonly uWaterScale = uniform(0.005).setGroup(renderGroup);
+  readonly uWaterCam = uniform(new Vector4(0.04, 180, 0, 0)).setGroup(renderGroup);
+  readonly uSun = uniform(new Vector3(0, 0, 1)).setGroup(renderGroup);
+  readonly uSunColor = uniform(new Vector3(1, 1, 1)).setGroup(renderGroup);
+  readonly uSkyColor = uniform(new Vector3(0.5, 0.6, 0.7)).setGroup(renderGroup);
+  readonly uSmokeCount = uniform(0).setGroup(renderGroup);
+  readonly uDirectionTex = texture(FALLBACK_DIR, uv(1));
   private readonly clouds = Array.from({ length: MAX_SMOKE_SHADOWS }, () => new Vector4());
   private readonly metadata = Array.from({ length: MAX_SMOKE_SHADOWS }, () => new Vector4());
-  readonly uSmokeCloud = uniformArray(this.clouds, 'vec4' as const);
-  readonly uSmokeMeta = uniformArray(this.metadata, 'vec4' as const);
+  readonly uSmokeCloud = uniformArray(this.clouds, 'vec4' as const).setGroup(renderGroup);
+  readonly uSmokeMeta = uniformArray(this.metadata, 'vec4' as const).setGroup(renderGroup);
 
   setDirectionMap(tex: Texture | null) {
     this.uDirectionTex.value = tex ?? FALLBACK_DIR;

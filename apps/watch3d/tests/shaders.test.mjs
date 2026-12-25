@@ -5,7 +5,7 @@ import {
   NodeMaterial, PerspectiveCamera, PlaneGeometry, Scene, Texture, Vector4,
   WebGPURenderer, WGSLNodeBuilder,
 } from 'three/webgpu';
-import { lights, pass } from 'three/tsl';
+import { lights, pass, renderGroup } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { MapEffects } from '../src/renderer/MapEffects.ts';
 import { createDioramaCutUniforms } from '../src/renderer/shaders/dioramaCut.ts';
@@ -79,6 +79,15 @@ test('bloom uses pre-bias threshold, per-mip tint and normalized VPOST blend str
   assert.equal(node.strength.value, 0);
   assert.deepEqual(strengths.toArray(), [0, 0, 0, 0]);
   node.dispose();
+});
+
+test('map draws share the changing smoke buffers and floor uniforms within each render pass', () => {
+  const fx = new MapEffects();
+  const cut = createDioramaCutUniforms();
+  for (const node of [fx.uSmokeCloud, fx.uSmokeMeta, fx.uSmokeCount, fx.uSun, cut.uFloorRange, cut.uFocus]) {
+    assert.equal(node.groupNode, renderGroup);
+  }
+  assert.equal(fx.uDirectionTex.updateMatrix, false);
 });
 
 test('packed lighting stays separate from Three lightMap and detail UVs survive a quality cycle', () => {

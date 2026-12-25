@@ -3,7 +3,7 @@ import {
 } from 'three/webgpu';
 import {
   Fn, If, clamp, cross, dFdx, dFdy, dot, float, frontFacing, max, min,
-  normalize, positionLocal, select, texture, uniform, vec2, vec4,
+  normalize, positionLocal, renderGroup, select, texture, uniform, vec2, vec4,
 } from 'three/tsl';
 
 export const FALLBACK_NAV_MASK = (() => {
@@ -17,20 +17,20 @@ export const FALLBACK_NAV_MASK = (() => {
 export function createDioramaCutUniforms() {
   const navMaskTex = texture(FALLBACK_NAV_MASK);
   return {
-    uRoofCut: uniform(1),
-    uRoofZ: uniform(260),
-    uDefaultRoofZ: uniform(260),
-    uWallCapZ: uniform(480),
-    uFloorMinZ: uniform(-200),
-    uBackfaceBase: uniform(new Color(0x16171a)),
-    uHasNavMask: uniform(0),
-    uNavBoundsXY: uniform(new Vector4(0, 0, 1, 1)),
-    uNavRangeZ: uniform(new Vector2(0, 1)),
-    uClipBoxXY: uniform(new Vector4(-1e6, -1e6, 1e6, 1e6)),
-    uCamSourcePos: uniform(new Vector3(0, 0, 1000)),
-    uFloorRange: uniform(new Vector2(-1e6, 1e6)),
-    uRevealLower: uniform(0),
-    uFocus: uniform(new Vector4()),
+    uRoofCut: uniform(1).setGroup(renderGroup),
+    uRoofZ: uniform(260).setGroup(renderGroup),
+    uDefaultRoofZ: uniform(260).setGroup(renderGroup),
+    uWallCapZ: uniform(480).setGroup(renderGroup),
+    uFloorMinZ: uniform(-200).setGroup(renderGroup),
+    uBackfaceBase: uniform(new Color(0x16171a)).setGroup(renderGroup),
+    uHasNavMask: uniform(0).setGroup(renderGroup),
+    uNavBoundsXY: uniform(new Vector4(0, 0, 1, 1)).setGroup(renderGroup),
+    uNavRangeZ: uniform(new Vector2(0, 1)).setGroup(renderGroup),
+    uClipBoxXY: uniform(new Vector4(-1e6, -1e6, 1e6, 1e6)).setGroup(renderGroup),
+    uCamSourcePos: uniform(new Vector3(0, 0, 1000)).setGroup(renderGroup),
+    uFloorRange: uniform(new Vector2(-1e6, 1e6)).setGroup(renderGroup),
+    uRevealLower: uniform(0).setGroup(renderGroup),
+    uFocus: uniform(new Vector4()).setGroup(renderGroup),
     navMaskTex,
     setNavMask(tex: Texture) {
       navMaskTex.value = tex;
@@ -53,6 +53,7 @@ export function createDioramaMaskNode(d: DioramaCutUniforms) {
       .and(navUv.y.greaterThanEqual(0))
       .and(navUv.y.lessThanEqual(1));
     const sampled = d.navMaskTex.sample(clamp(navUv, vec2(0), vec2(1)));
+    sampled.updateMatrix = false;
     return select(inBounds, vec4(sampled.r, sampled.g, sampled.b, sampled.a), vec4(0));
   };
 

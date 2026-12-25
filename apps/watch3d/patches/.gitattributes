@@ -1,0 +1,2 @@
+# Unified diff context prefixes include mandatory spaces before tabs and empty lines.
+*.patch text eol=lf -whitespace

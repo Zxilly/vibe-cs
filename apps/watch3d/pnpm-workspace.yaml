@@ -2,3 +2,5 @@ packages:
   - "."
 minimumReleaseAgeExclude:
   - lucide-react@1.91.0
+patchedDependencies:
+  three@0.187.0: patches/three@0.187.0.patch

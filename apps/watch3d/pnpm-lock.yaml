@@ -4,6 +4,9 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  three@0.187.0: d21573558a13dc17bd9f6c8af5c75aa210a19eda0f4fddc3cf317a72452f0305
+
 importers:
 
   .:
@@ -31,7 +34,7 @@ importers:
         version: 19.3.1(react@19.3.1)
       three:
         specifier: 0.187.0
-        version: 0.187.0
+        version: 0.187.0(patch_hash=d21573558a13dc17bd9f6c8af5c75aa210a19eda0f4fddc3cf317a72452f0305)
       zustand:
         specifier: 5.1.0
         version: 5.1.0(@types/react@19.3.3)(react@19.3.1)
@@ -1680,7 +1683,7 @@ snapshots:
 
   tapable@2.3.6: {}
 
-  three@0.187.0: {}
+  three@0.187.0(patch_hash=d21573558a13dc17bd9f6c8af5c75aa210a19eda0f4fddc3cf317a72452f0305): {}
 
   tinyglobby@0.2.17:
     dependencies:

@@ -41,7 +41,13 @@ Three.js environment reflections and blur, procedural water and smoke, and
 approximate smoke shadows. It does not simulate the native smoke voxel field.
 
 Wide WebGPU views record opaque map draws in a render bundle. Close shots
-use per-mesh frustum culling. For two floors, opaque triangles are partitioned
+use per-mesh frustum culling. Three r187 queues bundles until the end of the
+pass, which can cover decals and leave water without opaque depth. The local
+pnpm patch on the `three/webgpu` entry point preserves submission order.
+When upgrading Three, recheck the bundle test and Nuke's yard markings
+before removing the patch.
+
+For two floors, opaque triangles are partitioned
 once at load time so a floor change can adjust draw ranges. Crossing triangles
 still use fragment clipping. Transparent geometry keeps its original order.
 Medium quality uses a half-resolution team mask. Low skips bloom and halos.

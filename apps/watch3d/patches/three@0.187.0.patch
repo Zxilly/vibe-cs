@@ -1,0 +1,36 @@
+diff --git a/build/three.webgpu.js b/build/three.webgpu.js
+index f8fc49fe7df98cbac4609603a1f2a2c6aea79675..e3755c25eb4c78049d00c6ff43ae37a047e6841f 100644
+--- a/build/three.webgpu.js
++++ b/build/three.webgpu.js
+@@ -49724,7 +49724,6 @@ class WebGPUBackend extends Backend {
+ 
+ 		renderContextData.descriptor = descriptor;
+ 		renderContextData.encoder = encoder;
+-		renderContextData.renderBundles = [];
+ 
+ 		this._resetRenderContextData( renderContextData );
+ 
+@@ -50004,12 +50003,6 @@ class WebGPUBackend extends Backend {
+ 		const occlusionQueryCount = renderContext.occlusionQueryCount;
+ 		const occlusionData = this.getOcclusionData( renderContext );
+ 
+-		if ( renderContextData.renderBundles.length > 0 ) {
+-
+-			renderContextData.currentPass.executeBundles( renderContextData.renderBundles );
+-
+-		}
+-
+ 		const lastOcclusionObject = occlusionData.lastOcclusionObject;
+ 
+ 		if ( lastOcclusionObject && lastOcclusionObject.occlusionTest === true ) {
+@@ -51362,7 +51355,9 @@ class WebGPUBackend extends Backend {
+ 
+ 		const renderContextData = this.get( renderContext );
+ 
+-		renderContextData.renderBundles.push( this.get( bundle ).bundleGPU );
++		// Renderer schedules bundles before individual draws. Keep that order
++		// so depth-tested decals, refraction and smoke see opaque geometry.
++		renderContextData.currentPass.executeBundles( [ this.get( bundle ).bundleGPU ] );
+ 
+ 	}
+ 

@@ -3,7 +3,7 @@ import test from 'node:test';
 import {
   BufferAttribute, DirectionalLight, Group, LinearFilter, Mesh, MeshStandardMaterial,
   NodeMaterial, PerspectiveCamera, PlaneGeometry, Scene, Texture, Vector4,
-  WebGPURenderer, WGSLNodeBuilder,
+  WebGPUBackend, WebGPURenderer, WGSLNodeBuilder,
 } from 'three/webgpu';
 import { lights, pass, renderGroup } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
@@ -13,6 +13,17 @@ import {
   attachSource2DetailMaps, createSource2MapMaterial, detachSource2DetailMaps,
 } from '../src/renderer/shaders/source2Map.ts';
 import { configureMapBloom, createCS2VPost } from '../src/renderer/shaders/vpost.ts';
+
+test('WebGPU executes opaque map bundles before the pass draws decals or copies depth for water', () => {
+  const backend = new WebGPUBackend();
+  const context = {}, bundle = {};
+  const calls = [];
+  backend.get(context).currentPass = { executeBundles: draws => calls.push(...draws) };
+  backend.get(bundle).bundleGPU = 'opaque map';
+  backend.addBundle(context, bundle);
+  calls.push('decal', 'depth copy');
+  assert.deepEqual(calls, ['opaque map', 'decal', 'depth copy']);
+});
 
 // Exercise Three's lazy shader graph without requesting an adapter. Only
 // capability queries and shared bind-group interning normally need init().

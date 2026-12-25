@@ -51,6 +51,10 @@ jobs:
         working-directory: apps/watch3d
         run: pnpm typecheck
 
+      - name: Test Watch3D rendering and replay
+        working-directory: apps/watch3d
+        run: pnpm test
+
       - name: Build Watch3D static bundle
         working-directory: apps/watch3d
         run: pnpm build

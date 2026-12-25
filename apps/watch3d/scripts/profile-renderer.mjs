@@ -1,0 +1,126 @@
+// Run against a local Watch3D Vite server, including an unmodified baseline.
+// pnpm profile [port] [output-directory]  (set CHROME_PATH for a custom browser)
+import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { chromium } from 'playwright-core';
+
+const [, , port = '5178', output] = process.argv;
+const out = output ?? await mkdtemp(join(tmpdir(), 'watch3d-'));
+await mkdir(out, { recursive: true });
+console.log(out);
+const browser = await chromium.launch({
+  executablePath: process.env.CHROME_PATH ?? chromium.executablePath(),
+  headless: true,
+  args: ['--disable-frame-rate-limit', '--disable-gpu-vsync', '--enable-gpu',
+    ...(process.platform === 'win32' ? ['--use-angle=d3d11'] : [])],
+});
+
+try {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  const failures = [];
+  page.on('pageerror', err => failures.push(err.message));
+  page.on('console', msg => {
+    if (msg.type() === 'error' || /GPUValidationError|GPUDeviceLost/.test(msg.text())) failures.push(msg.text());
+  });
+  // Instrument the modules in this browser only. No profiling hooks ship.
+  async function append(path, code) {
+    await page.route('**/src/' + path + '.ts*', async route => {
+      const response = await route.fetch();
+      await route.fulfill({ response, body: await response.text() + '\n' + code });
+    });
+  }
+  await append('store/useWatchStore', `
+    window.store = useWatchStore;
+    store.getState().setSelectedMapId('de_nuke');
+    store.getState().setRenderQuality('medium');
+  `);
+  await append('renderer/ArenaScene', `
+    const setMap = ArenaScene.prototype.setMap;
+    ArenaScene.prototype.setMap = function (...args) {
+      window.arena = this;
+      return setMap.apply(this, args);
+    };
+  `);
+  await page.goto('http://localhost:' + Number(port) + '/', { waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => window.arena?.ready);
+  await page.keyboard.press('2');
+  await page.evaluate(() => arena.sandbox.pending);
+  const adapter = await page.evaluate(async () => {
+    if (!arena.renderer.backend.isWebGPUBackend || !arena.sandbox.detail?.textures.length)
+      throw new Error('Expected WebGPU and a complete Nuke detail load');
+    const { vendor, architecture } = (await navigator.gpu.requestAdapter()).info;
+    return { vendor, architecture };
+  });
+  const report = { adapter, browser: browser.version() };
+  await page.evaluate(() => {
+    const players = Array.from({ length: 10 }, (_, i) => ({
+      id: String(i), slot: i, name: 'Player ' + (i + 1), team: i < 5 ? 'CT' : 'T',
+      position: { x: 325 + i % 5 * 162, y: -930 - Math.floor(i / 5) * 130, z: i % 2 ? -768 : -416 },
+      yaw: i * 36, pitch: 0, health: 85, armor: 100, hasHelmet: true, hasDefuser: false, hasBomb: i === 5,
+      alive: true, activeWeapon: i < 5 ? 'weapon_m4a1' : 'weapon_ak47', money: 3800, kills: 0, deaths: 0,
+      assists: 0, flashDuration: 0, isScoped: false, isDucking: i === 2, isPlanting: false,
+      isDefusing: false, isShooting: false,
+    }));
+    window.fixture = {
+      players, tick: 640, tickRate: 64, matchTimeSec: 10, serverTimeMs: 0, grenades: [], infernos: [],
+      smokes: [{ id: 's', position: { x: 780, y: -1150, z: -416 }, radius: 144, opacity: 1,
+        startTick: 480, endTick: 1650, team: 'T' }],
+      tracers: [], bomb: null, score: { ...store.getState().matchScore, mapName: 'de_nuke' },
+    };
+    window.sample = (n, active) => new Promise(resolve => {
+      let i = -40, last = 0;
+      const samples = [];
+      function step() {
+        const now = performance.now();
+        if (i >= 0) samples.push(now - last);
+        last = now;
+        if (active) {
+          const t = (i + 40) / 64;
+          players[2].position.x = 650 + 150 * Math.sin(t * 3);
+          arena.pushFrame({ ...fixture, tick: 640 + i + 40, matchTimeSec: 10 + t });
+        }
+        if (++i < n) requestAnimationFrame(step);
+        else resolve(samples);
+      }
+      requestAnimationFrame(step);
+    });
+  });
+
+  async function measure(label, active) {
+    const samples = await page.evaluate(active => sample(240, active), active);
+    const sorted = samples.toSorted((a, b) => a - b);
+    const mean = samples.reduce((a, b) => a + b) / samples.length;
+    const summary = { mean, p50: sorted[119], p95: sorted[227], max: sorted.at(-1), fps: 1000 / mean };
+    console.log(label, summary);
+    report[label] = { ...summary, samples };
+    await page.screenshot({ path: join(out, label + '.png') });
+  }
+  await page.waitForTimeout(2300);
+  await measure('static', false);
+  await page.evaluate(() => {
+    arena.pushFrame(fixture);
+    store.getState().setCurrentFrame(fixture);
+  });
+  await page.waitForTimeout(3800);
+  await measure('action', true);
+  // CPU sampling is deliberately separate from the frame timing runs.
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Profiler.enable');
+  await cdp.send('Profiler.setSamplingInterval', { interval: 200 });
+  await cdp.send('Profiler.start');
+  await page.evaluate(() => sample(180, true));
+  const { profile } = await cdp.send('Profiler.stop');
+  await writeFile(join(out, 'action.cpuprofile'), JSON.stringify(profile));
+  if (await page.evaluate(() => store.getState().floors?.length === 2)) {
+    await page.keyboard.press('4');
+    await page.keyboard.press('[');
+    await page.waitForTimeout(2000);
+    if (await page.evaluate(() => arena.tactical.frame.players.length !== 5)) throw new Error('Wrong lower slice');
+    await measure('lower', true);
+  }
+  if (failures.length) throw new Error(failures.slice(0, 3).join('\n'));
+  await writeFile(join(out, 'timing.json'), JSON.stringify(report, null, 2));
+} finally {
+  await browser.close();
+}

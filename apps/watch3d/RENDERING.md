@@ -1,0 +1,72 @@
+# Watch3D rendering
+
+## Reading a multilevel map
+
+Press `4` for a north-up view, `2` for the angled table and `R` to reset.
+From the full map, `[` selects the bottom floor and `]` the top. Step past
+either end to return to all floors. The picker also shows living CT and T
+counts and the planted bomb so that a fight on the other floor stays visible
+in the UI. Choosing a floor manually releases the director.
+
+The map manifest supplies the height intervals in Source coordinates. Nuke
+splits at Z = -495, with the boundary on the upper floor. The automatic
+selection follows the observed player, then the director's subject, then a
+planted bomb. It waits 0.3 seconds before crossing floors and 0.8 seconds
+before dropping a lost subject. Both delays use replay time. The director
+and score still see the full frame.
+
+* [OpenReplay](https://github.com/Jlembry/OpenReplay) shows the trade-off
+  between stacked and individually selected floors in CS2. Watch3D keeps one
+  camera and one world coordinate system, with floor labels in the full view.
+* [ArcGIS floor filtering](https://pro.arcgis.com/en/pro-app/3.4/help/data/indoors/visualize-floor-aware-data-using-the-floor-filter.htm)
+  applies a selection across related layers. Here the same interval clips
+  surfaces, shadows, player markers, utility, tracers and bomb markers.
+* [Mapbox indoor mapping](https://docs.mapbox.com/android/maps/guides/indoor/)
+  populates its selector from available floors. Single-level maps hide the
+  picker. For local overlaps such as Mirage, enable **查看下穿通道** under
+  **沙盘显示选项**. This uses the low and high walkable surfaces in the nav mask.
+* [Burns and Finkelstein's adaptive cutaways](https://gfx.cs.princeton.edu/gfx/pubs/Burns_2008_ACF/adaptive_cutaways.pdf)
+  motivate revealing a subject while keeping its surroundings. With roof
+  cutting enabled, the director opens a narrow path above the subject along
+  the sightline. This is a simplified geometric test.
+
+## Native references and costs
+
+Compare `src/renderer/shaders/source2Map.ts` with `map_full.wgsl` and
+`shadow_sample.wgsl` under `crates/renderer/src/shaders`. Check the packed
+lightmap alpha, directional decode, vertex lighting and material UV sets.
+Compare `vpost.ts` with native `post_gpu` and `post.wgsl` for exposure, bloom
+weights and display-space compositing. The web renderer uses fixed exposure,
+Three.js environment reflections and blur, procedural water and smoke, and
+approximate smoke shadows. It does not simulate the native smoke voxel field.
+
+Wide WebGPU views record opaque map draws in a render bundle. Close shots
+use per-mesh frustum culling. For two floors, opaque triangles are partitioned
+once at load time so a floor change can adjust draw ranges. Crossing triangles
+still use fragment clipping. Transparent geometry keeps its original order.
+Medium quality uses a half-resolution team mask. Low skips bloom and halos.
+Maps with water use a single-sample scene depth texture for refraction and
+FXAA above low quality.
+
+## Reproducing the profile
+
+Use Node 24 and run from `apps/watch3d` with the exported Nuke assets present.
+Start `pnpm dev --port 5178 --strictPort` and in another terminal run
+`pnpm profile 5178`. The optional second argument is an output directory.
+Set `CHROME_PATH` to a local Chromium executable if Playwright's matching
+browser is unavailable. Use the same script against a second Vite port for
+the baseline, keeping assets, browser, GPU, viewport and quality identical.
+
+The script checks WebGPU and the detail load, then measures the 1280 × 720
+medium-quality table, first empty and then with ten synthetic players, one
+moving, and one smoke. Each pass warms up for 40 animation frames and saves
+240 frame intervals in `timing.json`. Frame rates are 1000 divided by the
+mean interval in milliseconds. These are uncapped browser frame intervals,
+including CPU scheduling and GPU backpressure. The lower-floor pass uses a
+different camera and five players and is only a separate diagnostic.
+
+Open `action.cpuprofile` in Chrome DevTools to inspect a separate CPU sample
+with a requested 200 µs interval. Check the PNGs for matching content before
+comparing runs. Alternate the baseline and candidate, discard intervals that
+overlap builds, and report the median of repeated runs. Render bundles can
+replay draws that do not appear in Three.js per-frame draw counters.

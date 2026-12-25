@@ -1,11 +1,11 @@
-import { Camera, DirectionalLight, Group, HemisphereLight, MathUtils, Scene, PointLight, Vector3 } from 'three';
-import { CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer.js';
+import { Camera, DirectionalLight, Group, HemisphereLight, Scene, PointLight, Vector3 } from 'three';
 import type { SandboxFrame, SandboxTracer } from '../types/sandbox';
 import type { MapTransform } from './coords';
 import { Beacon, Fire, Grenade, Smoke, Tracer } from './effects';
 import { ActorAssets, Operator } from './Operator';
 import { disposeTree } from './resources';
 import { floorAt, floorName, type MapFloor } from './floors';
+import { arrangeLabels } from './labelLayout';
 
 class Pool<T extends Group> {
   readonly items: T[] = [];
@@ -32,7 +32,9 @@ class Pool<T extends Group> {
 
 export class TacticalOverlay {
   readonly root = new Scene();
-  readonly labels = new CSS2DRenderer();
+  readonly labels = document.createElement('div');
+  private readonly tags: Operator['tag'][] = [];
+  private readonly projected = new Vector3();
   private readonly assets = new ActorAssets();
   private readonly players = new Pool(this.root, Operator);
   private readonly grenades = new Pool(this.root, Grenade);
@@ -50,10 +52,13 @@ export class TacticalOverlay {
   private floors: MapFloor[] = [];
   private top = 0;
   private bottom = 0;
+  private right = 0;
+  private width = 0;
+  private height = 0;
 
   constructor() {
     this.root.add(this.bomb);
-    this.labels.domElement.style.cssText += ';position:absolute;inset:0;pointer-events:none';
+    this.labels.style.cssText = 'position:absolute;inset:0;pointer-events:none;overflow:hidden';
   }
 
   get lightCount() { return this.root.visible ? this.glows.length : 0; }
@@ -61,7 +66,7 @@ export class TacticalOverlay {
   setVisibility(labels: boolean, sightlines: boolean) {
     this.showLabels = labels;
     this.showSightlines = sightlines;
-    this.labels.domElement.hidden = !labels;
+    this.labels.hidden = !labels;
   }
 
   setFloors(floors: MapFloor[]) {
@@ -95,8 +100,8 @@ export class TacticalOverlay {
     const time = frame.matchTimeSec;
     for (const p of frame.players) {
       const floor = this.floors.length > 1 ? floorName(this.floors[floorAt(this.floors, p.position.z)]) : '';
-      this.players.take().updatePlayer(this.assets, p, undefined, 1, transform, time,
-        this.showLabels, this.showSightlines, floor);
+      this.players.take().updatePlayer(this.assets, p, transform, time,
+        this.showLabels, this.showSightlines, floor, this.width < 600);
     }
     this.players.finish();
     if (this.dirty || this.lastTransform !== transform) {
@@ -138,49 +143,43 @@ export class TacticalOverlay {
     this.bomb.sync(frame.bomb, transform, time, frame.tick, frame.tickRate);
   }
 
-  resize(width: number, height: number, top: number, bottom: number) {
-    this.labels.setSize(width, height);
+  resize(width: number, height: number, top: number, bottom: number, right: number) {
+    this.width = width;
+    this.height = height;
     this.top = top;
     this.bottom = height - bottom;
+    this.right = width - right;
   }
 
-  renderLabels(camera: Camera) {
+  renderLabels(camera: Camera, wide: boolean) {
     if (!this.showLabels) return;
-    const { width, height } = this.labels.getSize();
-    const occupied: Vector3[] = [];
+    const { width, height, tags } = this;
     const tagWidth = width < 600 ? 94 : 120;
-    const levels = this.floors.length > 1;
-    const top = levels && (width <= 640 || height <= 490) ? 112 : this.top;
+    tags.length = 0;
+    // The scene pass has already updated every world matrix. Project each
+    // anchor once and reuse that position to place both the marker and label.
     for (const player of this.players.items) {
-      if (!this.frame || !player.visible || !player.tag.visible) continue;
-      const point = player.tag.getWorldPosition(new Vector3()).project(camera);
-      if (Math.abs(point.x) > 1 || Math.abs(point.y) > 1 || Math.abs(point.z) > 1) {
-        player.tag.visible = false;
+      const tag = player.tag;
+      if (!this.frame || !player.visible || !tag.visible) {
+        tag.hide();
         continue;
       }
-      const x = (1 + point.x) * width / 2, y = (1 - point.y) * height / 2;
-      // Keep callouts close to their anchors, including in crowded spawn groups.
-      player.tag.visible = false;
-      rows: for (const dy of [-22, -57, 30, 65, -92]) {
-        point.y = y + dy;
-        if (point.y < top + 17 || point.y > this.bottom - 17) continue;
-        for (const dx of [0, -0.55, 0.55, -1.05, 1.05]) {
-          const inset = tagWidth / 2 + 2;
-          point.x = MathUtils.clamp(x + dx * tagWidth, inset, width - inset);
-          if (occupied.some((p) => Math.abs(p.x - point.x) < tagWidth + 3 && Math.abs(p.y - point.y) < 34)) continue;
-          player.tag.place(tagWidth, x - point.x, y - point.y);
-          player.tag.visible = true;
-          occupied.push(point);
-          break rows;
-        }
+      const point = this.projected.setFromMatrixPosition(tag.matrixWorld).project(camera);
+      if (Math.abs(point.x) > 1 || Math.abs(point.y) > 1 || Math.abs(point.z) > 1) {
+        tag.hide();
+        continue;
       }
+      tag.anchorX = (1 + point.x) * width / 2;
+      tag.anchorY = (1 - point.y) * height / 2;
+      tags.push(tag);
     }
-    this.labels.render(this.root, camera);
+    arrangeLabels(tags, tagWidth, this.top, this.bottom, this.right);
+    for (const tag of tags) tag.place(this.labels, tagWidth, wide);
   }
 
   dispose() {
     this.pushFrame(null);
-    this.labels.domElement.remove();
+    this.labels.remove();
     disposeTree(this.root, ...this.assets.release());
   }
 }

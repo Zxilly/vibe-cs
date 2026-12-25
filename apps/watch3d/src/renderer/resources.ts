@@ -2,7 +2,6 @@ import {
   BufferGeometry, CanvasTexture, InstancedMesh, Material, Object3D, SkinnedMesh,
   Sprite, SRGBColorSpace, Texture,
 } from 'three';
-import { CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
 
 export function paintedTexture(width: number, height: number, paint: (ctx: CanvasRenderingContext2D) => void) {
   const canvas = document.createElement('canvas');
@@ -38,7 +37,6 @@ export function disposeTree(...roots: Object3D[]) {
   const resources = new Set<BufferGeometry | Material | Texture>();
   for (const root of roots) {
     root.traverse((object) => {
-      if (object instanceof CSS2DObject) object.element.remove();
       if (object instanceof InstancedMesh) object.dispose();
       if (object instanceof SkinnedMesh) object.skeleton.dispose();
       if ('geometry' in object && object.geometry instanceof BufferGeometry && !(object instanceof Sprite)) {

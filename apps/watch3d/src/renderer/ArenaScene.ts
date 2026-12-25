@@ -65,6 +65,7 @@ export class ArenaScene {
   private readonly tactical = new TacticalOverlay();
   private readonly stage = document.createElement('div');
   private readonly observer: ResizeObserver;
+  private readonly controlsObserver: MutationObserver;
   private lastTime = performance.now() / 1000;
   private ready = false;
   private disposed = false;
@@ -93,7 +94,7 @@ export class ArenaScene {
     renderer.domElement.style.cssText = 'display:block;width:100%;height:100%';
     stage.style.cssText = `position:relative;width:100%;height:100%;overflow:hidden;
       background:radial-gradient(ellipse at 50% 46%,#151619 0%,#090a0c 72%)`;
-    stage.append(renderer.domElement, this.tactical.labels.domElement);
+    stage.append(renderer.domElement, this.tactical.labels);
     container.append(stage);
 
     scene.fog = new FogExp2(new Color(0x090a0c), 0.004);
@@ -139,19 +140,50 @@ export class ArenaScene {
     );
     this.syncPost();
 
+    // The dock wraps on phones and gains a row when a demo starts. Measure
+    // persistent controls only, so opening a temporary menu never moves play.
+    const surface = container.closest('main')!.parentElement!;
+    const header = surface.querySelector(':scope > header')!;
+    const dock = surface.querySelector(':scope > footer')!;
+    const layout = () => {
+      const { clientWidth: width, clientHeight: height } = stage;
+      if (!width || !height) return;
+      const gap = 8;
+      let top = header.firstElementChild!.getBoundingClientRect().bottom + gap;
+      const bottom = height - dock.querySelector('.watch3d-glass')!.getBoundingClientRect().top + gap;
+      const picker = surface.querySelector<HTMLElement>('.watch3d-floors');
+      let right = 0;
+      if (picker) {
+        const box = picker.getBoundingClientRect();
+        if (box.left > width / 2) {
+          right = width - box.left + gap;
+          picker.style.setProperty('--watch3d-floor-center', `${(top + height - bottom) / 2}px`);
+        } else top = box.bottom + gap;
+      }
+      this.rig.resize({ width, height, top, bottom, right });
+      this.tactical.resize(width, height, top, bottom, right);
+    };
     const resize = () => {
       const { clientWidth: width, clientHeight: height } = stage;
       if (!width || !height) return;
-      this.rig.resize(width, height, 0, 0);
       if (!renderer.xr.isPresenting) renderer.setSize(Math.max(width, 64), Math.max(height, 64), false);
-      this.tactical.resize(width, height, 62, width < 768 ? 142 : 106);
+      layout();
     };
     resize();
-    this.observer = new ResizeObserver(resize);
+    this.observer = new ResizeObserver(entries => {
+      if (entries.some(entry => entry.target === stage)) resize();
+      else layout();
+    });
     this.observer.observe(stage);
+    this.observer.observe(header);
+    this.observer.observe(dock);
+    // FloorPicker mounts on map and preset changes. Observe its siblings
+    // only, excluding the per-frame actor label and score text updates.
+    this.controlsObserver = new MutationObserver(layout);
+    this.controlsObserver.observe(surface, { childList: true });
 
     this.xr = new WebXRBridge(renderer.xr, (supported, presenting) => {
-      this.tactical.labels.domElement.style.visibility = presenting ? 'hidden' : '';
+      this.tactical.labels.style.visibility = presenting ? 'hidden' : '';
       if (!presenting) {
         this.setQuality(this.quality);
         resize();
@@ -207,7 +239,7 @@ export class ArenaScene {
           return;
         }
         this.post.render();
-        this.tactical.renderLabels(this.rig.camera);
+        this.tactical.renderLabels(this.rig.camera, top || this.rig.focusDistance >= MAP_WIDTH * 0.8);
       });
     }).catch((err) => {
       if (!this.disposed) console.error('WebGPURenderer init failed', err);
@@ -374,6 +406,7 @@ export class ArenaScene {
     this.renderer.setAnimationLoop(null);
     this.xr.dispose();
     this.observer.disconnect();
+    this.controlsObserver.disconnect();
     this.rig.dispose();
     this.screen.dispose();
     this.sandbox.dispose();

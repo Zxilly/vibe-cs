@@ -2,6 +2,7 @@ import { MathUtils, PerspectiveCamera, Spherical, Vector3, type Vector4 } from '
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { CameraPreset } from '../types/sandbox';
 import { MAP_WIDTH, type MapTransform } from './coords';
+import { overheadFit, type Viewport } from './overheadFit';
 import { SCREEN_CENTER, SCREEN_DEPTH, SCREEN_HEIGHT, SCREEN_WIDTH } from './CurvedStreamScreen';
 import type { DirectorShot } from './DirectorTracker';
 
@@ -34,7 +35,7 @@ export class CameraRig {
   private directing = false;
   private previousPhi = 0;
   private initialized = false;
-  private verticalFit = 0.86;
+  private viewport!: Viewport;
   private map?: MapTransform;
   private floorClip?: Vector4;
 
@@ -105,10 +106,11 @@ export class CameraRig {
     this.previousPhi = aim.phi;
   };
 
-  resize(width: number, height: number, top: number, bottom: number) {
-    this.verticalFit = MathUtils.clamp(0.94 * (height - top - bottom) / height, 0.32, 0.88);
+  resize(viewport: Viewport) {
+    this.viewport = viewport;
+    const { width, height } = viewport;
     this.camera.aspect = this.goal.aspect = width / height;
-    this.camera.setViewOffset(width, height, 0, (bottom - top) / 2, width, height);
+    this.camera.updateProjectionMatrix();
     this.goal.updateProjectionMatrix();
     if (this.framing) this.frame(this.framing);
     if (!this.initialized) {
@@ -175,11 +177,15 @@ export class CameraRig {
       const width = map && span ? (clip ? clip.z - clip.x : span.x) * map.scale : MAP_WIDTH;
       const depth = map && span ? (clip ? clip.w - clip.y : span.y) * map.scale : MAP_WIDTH;
       const height = map && span ? Math.min(2.5, span.z * map.scale * 0.5) : 1;
-      const half = Math.max(width / (1.84 * this.camera.aspect), depth / 1.52);
+      const { half, offsetX, offsetZ } = overheadFit(this.viewport, width, depth);
       if (clip && map) {
         map.source2ToSandbox({ x: (clip.x + clip.z) / 2, y: (clip.y + clip.w) / 2, z: map.bounds.min.z }, target);
         target.y = height;
       } else target.set(0, height, 0);
+      // Move the orbit target, so leaving the preset for a manual pan keeps
+      // the same projection and never jumps back to the canvas center.
+      target.x += offsetX;
+      target.z += offsetZ;
       this.previousPhi = this.controls.minPolarAngle;
       this.desired.set(half / Math.tan(MathUtils.degToRad(this.camera.fov / 2)), this.previousPhi, 0);
       this.goal.position.setFromSpherical(this.desired).add(target);
@@ -199,7 +205,7 @@ export class CameraRig {
     let distance = 0;
     const fit = (x: number, y: number, z: number) => {
       const p = new Vector3(x, y, z).sub(target);
-      const halfHeight = Math.max(Math.abs(p.dot(up)) / this.verticalFit,
+      const halfHeight = Math.max(Math.abs(p.dot(up)) / 0.88,
         Math.abs(p.dot(right)) / (0.92 * this.camera.aspect));
       distance = Math.max(distance, halfHeight / tan + p.dot(back));
     };

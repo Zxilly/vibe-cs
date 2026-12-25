@@ -1,12 +1,12 @@
 import {
   BoxGeometry, BufferGeometry, CapsuleGeometry, Color, ConeGeometry, DoubleSide, Float32BufferAttribute, Group, MathUtils, Mesh,
-  MeshBasicMaterial, MeshStandardMaterial, PlaneGeometry, RingGeometry, SphereGeometry, Vector3,
+  MeshBasicMaterial, MeshStandardMaterial, Object3D, PlaneGeometry, RingGeometry, SphereGeometry, Vector3,
 } from 'three';
-import { CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { SandboxPlayer } from '../types/sandbox';
 import type { MapTransform } from './coords';
 import { HeldItem } from './HeldItem';
+import { LABEL_HEIGHT, type LabelAnchor } from './labelLayout';
 import { disposeTree, radialTexture } from './resources';
 
 export const TEAM = { CT: '#3b82f6', T: '#f59e0b' };
@@ -168,17 +168,38 @@ const WEAPON_SHORT: Record<string, string> = {
   MOLOTOV: 'Molotov',
 };
 
-class Tag extends CSS2DObject {
-  static readonly height = 26;
+class Tag extends Object3D implements LabelAnchor {
+  anchorX = 0;
+  anchorY = 0;
+  dx = 0;
+  dy = 0;
+  important = false;
+  placed = false;
+  private readonly element = document.createElement('div');
+  private readonly plate = document.createElement('div');
+  private readonly marker = document.createElement('i');
   private readonly stem = document.createElement('i');
   private readonly title = document.createElement('div');
   private readonly hp = document.createElement('div');
   private readonly badge = document.createElement('span');
   private readonly level = document.createElement('span');
+  private mode: 'hidden' | 'marker' | 'plate' | 'both' = 'hidden';
+  private lastX = NaN;
+  private lastY = NaN;
+  private lastDx = NaN;
+  private lastDy = NaN;
+  private lastWidth = 0;
+  private lastName = '';
+  private lastWeapon = '';
+  private lastBadge = '';
+  private lastLevel = '';
+  private lastTeam = '';
+  private lastHealth = -1;
 
   constructor() {
-    super(document.createElement('div'));
-    this.element.style.cssText += `;width:116px;box-sizing:border-box;padding:3px 7px;
+    super();
+    this.element.style.cssText = 'position:absolute;top:0;left:0;width:0;height:0;pointer-events:none;user-select:none';
+    this.plate.style.cssText = `position:absolute;height:${LABEL_HEIGHT}px;box-sizing:border-box;padding:3px 7px;
       color:#f1f1f1;background:rgba(16,17,20,.82);border:1px solid rgba(255,255,255,.12);
       border-radius:6px;
       font:500 10px/13px Inter,system-ui,sans-serif;white-space:nowrap;pointer-events:none;
@@ -190,30 +211,70 @@ class Tag extends CSS2DObject {
     track.style.cssText = 'background:rgba(255,255,255,.14);height:2px;margin-top:3px;border-radius:2px;overflow:hidden';
     this.hp.style.cssText = 'background:var(--team);height:100%;transform-origin:left';
     track.append(this.hp);
-    this.stem.style.cssText = 'position:absolute;left:50%;transform-origin:top left;height:1px;background:rgba(255,255,255,.28)';
-    this.element.append(this.stem, this.level, this.badge, this.title, track);
-    this.center.set(0.5, 1.2);
+    this.stem.style.cssText = 'position:absolute;transform-origin:left center;height:1px;background:rgba(255,255,255,.52)';
+    this.marker.style.cssText = 'position:absolute;left:-4px;top:-4px;width:8px;height:8px;box-sizing:border-box;' +
+      'border:1px solid white;border-radius:50%;background:var(--team);box-shadow:0 0 0 1.5px #13151a,0 1px 4px #000b';
+    this.plate.append(this.level, this.badge, this.title, track);
+    this.element.append(this.stem, this.plate, this.marker);
   }
 
-  place(width: number, dx: number, dy: number) {
-    this.element.style.width = `${width}px`;
-    this.center.set(0.5 + dx / width, 0.5 + dy / Tag.height);
-    const offset = Math.sign(dy) * Tag.height / 2;
-    this.stem.style.top = `calc(50% + ${offset}px)`;
-    this.stem.style.width = `${Math.hypot(dx, dy - offset)}px`;
-    this.stem.style.transform = `rotate(${Math.atan2(dy - offset, dx)}rad)`;
+  hide() {
+    if (this.mode === 'hidden') return;
+    this.mode = 'hidden';
+    this.element.hidden = true;
   }
 
-  sync(player: SandboxPlayer, floor: string) {
-    const raw = player.activeWeapon.replace(/^weapon_/i, '').toUpperCase();
-    const weapon = WEAPON_SHORT[raw] ?? raw;
-    const text = `${player.name}${weapon ? ` \u00b7 ${weapon}` : ''}`;
+  place(container: HTMLElement, width: number, wide: boolean) {
+    const { anchorX, anchorY, dx, dy, placed } = this;
+    const mode = !placed ? 'marker' : wide ? 'both' : 'plate';
+    if (this.mode !== mode) {
+      if (this.mode === 'hidden') {
+        if (!this.element.parentNode) container.append(this.element);
+        this.element.hidden = false;
+      }
+      this.marker.hidden = mode === 'plate';
+      this.plate.hidden = this.stem.hidden = !placed;
+      this.mode = mode;
+    }
+    if (this.lastX !== anchorX || this.lastY !== anchorY) {
+      this.lastX = anchorX;
+      this.lastY = anchorY;
+      this.element.style.transform = `translate(${anchorX}px,${anchorY}px)`;
+    }
+    if (!placed || (width === this.lastWidth && dx === this.lastDx && dy === this.lastDy)) return;
+    this.lastDx = dx;
+    this.lastDy = dy;
+    if (this.lastWidth !== width) {
+      this.lastWidth = width;
+      this.plate.style.width = `${width}px`;
+    }
+    this.plate.style.transform = `translate(${dx - width / 2}px,${dy - LABEL_HEIGHT / 2}px)`;
+    const edge = Math.min((width / 2) / Math.abs(dx), (LABEL_HEIGHT / 2) / Math.abs(dy));
+    this.stem.style.width = `${Math.hypot(dx, dy) * (1 - edge)}px`;
+    this.stem.style.transform = `rotate(${Math.atan2(dy, dx)}rad)`;
+  }
+
+  sync(player: SandboxPlayer, floor: string, compact: boolean) {
+    const item = compact ? '' : player.activeWeapon;
+    if (this.lastName !== player.name || this.lastWeapon !== item) {
+      this.lastName = player.name;
+      this.lastWeapon = item;
+      const raw = item.replace(/^weapon_/i, '').toUpperCase();
+      const weapon = WEAPON_SHORT[raw] ?? raw;
+      this.title.textContent = weapon ? `${player.name} · ${weapon}` : player.name;
+    }
     const badge = player.isPlanting ? 'PLANT' : player.isDefusing ? 'DEFUSE' : player.hasBomb ? 'C4' : '';
-    if (this.title.textContent !== text) this.title.textContent = text;
-    if (this.badge.textContent !== badge) this.badge.textContent = badge;
-    if (this.level.textContent !== floor) this.level.textContent = floor;
-    this.element.style.setProperty('--team', TEAM[player.team]);
-    this.hp.style.transform = `scaleX(${MathUtils.clamp(player.health / 100, 0, 1)})`;
+    this.important = !!badge;
+    if (this.lastBadge !== badge) this.badge.textContent = this.lastBadge = badge;
+    if (this.lastLevel !== floor) this.level.textContent = this.lastLevel = floor;
+    if (this.lastTeam !== player.team) {
+      this.lastTeam = player.team;
+      this.element.style.setProperty('--team', TEAM[player.team]);
+    }
+    if (this.lastHealth !== player.health) {
+      this.lastHealth = player.health;
+      this.hp.style.transform = `scaleX(${MathUtils.clamp(player.health / 100, 0, 1)})`;
+    }
   }
 }
 
@@ -241,7 +302,6 @@ export class Operator extends Group {
     .translate(0, -0.5, 0).rotateZ(Math.PI / 2), new MeshBasicMaterial({
       transparent: true, depthWrite: false, side: DoubleSide,
     }));
-  private readonly last = new Vector3();
 
   constructor() {
     super();
@@ -289,16 +349,13 @@ export class Operator extends Group {
     this.add(this.standing, this.contact, this.base, this.pulse, this.vision, this.tag, this.item);
   }
 
-  updatePlayer(assets: ActorAssets, player: SandboxPlayer, previous: SandboxPlayer | undefined, t: number,
-    transform: MapTransform, time: number, labels: boolean, sightlines: boolean, floor: string) {
+  updatePlayer(assets: ActorAssets, player: SandboxPlayer,
+    transform: MapTransform, time: number, labels: boolean, sightlines: boolean, floor: string, compact: boolean) {
     const { alive, isDucking, isPlanting, isDefusing, hasBomb } = player;
-    const from = previous?.alive === alive ? previous : player;
-    transform.source2ToSandbox(from.position, this.last);
-    transform.source2ToSandbox(player.position, this.position).lerp(this.last, 1 - t);
+    transform.source2ToSandbox(player.position, this.position);
     this.scale.setScalar(transform.scale);
-    const yawDelta = MathUtils.euclideanModulo(player.yaw - from.yaw + 180, 360) - 180;
-    this.rotation.y = MathUtils.degToRad(from.yaw + yawDelta * t);
-    const duck = alive ? MathUtils.lerp(Number(from.isDucking), Number(isDucking), t) : 0;
+    this.rotation.y = MathUtils.degToRad(player.yaw);
+    const duck = Number(alive && isDucking);
     const key = player.team === 'CT' ? 'ct' : 't';
     let body = this.bodies.get(key);
     if (!body) {
@@ -340,7 +397,7 @@ export class Operator extends Group {
     const scoped = player.isScoped || /^(weapon_)?awp$/i.test(player.activeWeapon);
     this.vision.position.y = eye;
     // Local +X is forward. Positive Source pitch looks down before yaw about +Y.
-    const pitch = -MathUtils.degToRad(MathUtils.lerp(from.pitch, player.pitch, t));
+    const pitch = -MathUtils.degToRad(player.pitch);
     this.item.rotation.z = this.vision.rotation.z = pitch;
     if (body) this.item.position.copy(body.hand);
     else this.poseFallback(key === 'ct', alive, eye, duck, pitch);
@@ -351,7 +408,7 @@ export class Operator extends Group {
     this.vision.material.opacity = scoped ? 0.36 : 0.105;
     this.tag.visible = alive && labels;
     this.tag.position.y = eye + 19;
-    if (this.tag.visible) this.tag.sync(player, floor);
+    if (this.tag.visible) this.tag.sync(player, floor, compact);
   }
 
   private poseFallback(ct: boolean, alive: boolean, eye: number, duck: number, pitch: number) {

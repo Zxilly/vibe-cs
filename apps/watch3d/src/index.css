@@ -91,6 +91,7 @@
   place-content: center;
   min-height: 40px;
   min-width: 52px;
+  line-height: 1.25;
   padding: 4px;
   color: #e4e8ee;
   border-radius: 11px;
@@ -124,14 +125,27 @@
 [aria-pressed="true"] .floor-counts span:first-child { color: #005eac; }
 [aria-pressed="true"] .floor-counts span:last-child { color: #914600; }
 
-@media (max-width: 640px), (max-height: 490px) {
+@media (max-width: 640px) and (orientation: portrait) {
   .watch3d-floors {
     top: 60px;
     right: 50%;
     transform: translateX(50%);
     grid-auto-flow: column;
   }
+  header:has(> .pointer-events-none) ~ .watch3d-floors { top: 92px; }
   .watch3d-floors button { min-width: 58px; }
+}
+
+@media (max-height: 490px) and (orientation: landscape) {
+  .watch3d-floors {
+    top: var(--watch3d-floor-center, 42%);
+    grid-template-columns: repeat(2, 1fr);
+  }
+  /* Keep upper and lower together in the outside column. */
+  .watch3d-floors button:last-child { grid-area: 2 / 1; }
+}
+
+@media (max-width: 640px), (max-height: 490px) {
   .watch3d-floors strong { top: 0; right: -4px; font-size: 9px; }
 }
 

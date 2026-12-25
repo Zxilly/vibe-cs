@@ -221,9 +221,10 @@ export class ArenaScene {
         // The reflective stand and video wall would shine through the
         // cutaway and occupy much of the screen in a top-down view.
         const top = !immersive && this.rig.isOverhead;
-        this.screen.root.visible = !top;
-        this.plinth.visible = !top && this.range.maxZ === Infinity;
-        this.sandbox.setBaseVisible(this.plinth.visible);
+        const studio = immersive || !this.rig.isLookingDown;
+        this.screen.root.visible = studio;
+        this.plinth.visible = studio && this.range.maxZ === Infinity;
+        this.sandbox.setBaseVisible(!top && this.range.maxZ === Infinity);
         const fx = this.sandbox.effects;
         fx.uWaterTime.value = time;
         fx.uWaterScale.value = this.sandbox.mapTransform.scale;
@@ -234,7 +235,7 @@ export class ArenaScene {
           scene.environment = fx.sky ?? this.fallbackEnv;
           scene.environmentIntensity = fx.sky ? 0.55 : 0;
         }
-        this.screen.update(time);
+        if (studio) this.screen.update(time);
         if (this.lighting !== this.sandbox.lighting) this.setLighting(this.sandbox.lighting);
         this.tactical.update(time, this.sandbox.mapTransform, key, this.fill);
         this.sandbox.setWideView(!immersive && 'isWebGPUBackend' in renderer.backend &&

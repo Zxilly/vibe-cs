@@ -1,5 +1,5 @@
 import {
-  Box3, BundleGroup, ClampToEdgeWrapping, Color, DataTexture, DataUtils, EquirectangularReflectionMapping,
+  Box3, BundleGroup, ClampToEdgeWrapping, DataTexture, DataUtils, EquirectangularReflectionMapping,
   Group, HalfFloatType, LinearFilter, LinearMipmapLinearFilter, LoadingManager, Mesh,
   MeshStandardMaterial, MeshStandardNodeMaterial, RGBAFormat, RepeatWrapping,
   Texture, TextureLoader, Vector3, Vector4,
@@ -245,16 +245,9 @@ function buildDioramaBase(transform: MapTransform, entry?: MapEntry): Mesh {
   const topY = Math.max(0.02, Math.min(minPt.y, maxPt.y) - 24 * transform.scale);
   const height = Math.max(0.14, topY + 0.08);
 
-  const [gr, gg, gb] = entry?.lighting?.groundColor ?? [0.22, 0.21, 0.2];
-  const color = new Color(
-    0.075 + Math.min(gr, 0.6) * 0.14,
-    0.076 + Math.min(gg, 0.6) * 0.13,
-    0.08 + Math.min(gb, 0.6) * 0.12,
-  );
-
   const slab = new Mesh(
     new RoundedBoxGeometry(width, height, depth, 2, 0.045),
-    new MeshStandardMaterial({ color, roughness: 0.92, metalness: 0.04 }),
+    new MeshStandardMaterial({ color: 0x181a20, roughness: 1 }),
   );
   slab.position.set(cx, topY - height * 0.5, cz);
   slab.receiveShadow = true;

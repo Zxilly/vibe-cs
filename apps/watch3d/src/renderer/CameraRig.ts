@@ -41,6 +41,9 @@ export class CameraRig {
   private floorClip?: Vector4;
 
   get focusDistance() { return this.orbit.radius; }
+  // From above, the glass reflects the map sun and the video wall clips
+  // the skyline. Keep both in the low-angle studio and immersive views.
+  get isLookingDown() { return this.orbit.phi < 1; }
   get isOverhead() { return this.orbit.phi < 0.22; }
 
   setMapTransform(map: MapTransform, floorClip?: Vector4) {

@@ -6,6 +6,8 @@ import {
   normalize, positionLocal, renderGroup, select, texture, uniform, vec2,
 } from 'three/tsl';
 
+export const UNBOUNDED_Z = 1e6;
+
 export const FALLBACK_NAV_MASK = (() => {
   const tex = new DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1, RGBAFormat);
   tex.minFilter = tex.magFilter = LinearFilter;
@@ -22,7 +24,7 @@ export function createDioramaCutUniforms() {
     uNavRangeZ: uniform(new Vector2(0, 1)).setGroup(renderGroup),
     uClipBoxXY: uniform(new Vector4(-1e6, -1e6, 1e6, 1e6)).setGroup(renderGroup),
     uCamSourcePos: uniform(new Vector3(0, 0, 1000)).setGroup(renderGroup),
-    uFloorRange: uniform(new Vector2(-1e6, 1e6)).setGroup(renderGroup),
+    uFloorRange: uniform(new Vector2(-UNBOUNDED_Z, UNBOUNDED_Z)).setGroup(renderGroup),
     uRevealLower: uniform(0).setGroup(renderGroup),
     uFocus: uniform(new Vector4(0, 0, 0, 0)).setGroup(renderGroup),
     navMaskTex,

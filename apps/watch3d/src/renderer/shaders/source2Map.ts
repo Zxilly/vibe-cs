@@ -15,7 +15,7 @@ import {
 } from 'three/tsl';
 import type { MapLighting } from '../../types/sandbox';
 import type { MapEffects, Water } from '../MapEffects';
-import { createDioramaMaskNode, createSightlineMask, type DioramaCutUniforms } from './dioramaCut.ts';
+import { createDioramaMaskNode, createSightlineMask, UNBOUNDED_Z, type DioramaCutUniforms } from './dioramaCut.ts';
 
 export interface Source2Surface {
   alpha: string;
@@ -411,12 +411,15 @@ function getSharedMapNodes(
   // Many inside-only ceilings are also the exterior roof seen from above.
   // Keep the authored albedo, but never project interior radiance or the
   // indoor sun mask onto the outside. Three flips the normal for DoubleSide.
+  // A ceiling exposed by slicing off a higher floor is still indoors.
+  const outside = diorama.uFloorRange.y.greaterThanEqual(UNBOUNDED_Z);
   if (bakedRgb) {
     const sky = effects.uSkyColor.mul(clamp(normalLocal.z.mul(-0.5).add(0.5), 0, 1));
-    bakedRgb = select(frontFacing, bakedRgb.mul(materialAO), sky);
+    bakedRgb = select(frontFacing, bakedRgb.mul(materialAO), select(outside, sky, vec3(0.16)));
   }
   const smokeVis = getSmokeVisibility(effects);
-  const sunVisibility = clamp(select(frontFacing, bakedAlpha, float(1)).mul(smokeVis), 0, 1);
+  const visibility = select(frontFacing, bakedAlpha, select(outside, float(1), float(0)));
+  const sunVisibility = clamp(visibility.mul(smokeVis), 0, 1);
   const colorNode = composedRgb.mul(tint.rgb);
   const normalNode = normalMap(normalSample.xyz);
   const roughnessNode = clamp(materialRoughness.mul(normalSample.a), 0.04, 1);

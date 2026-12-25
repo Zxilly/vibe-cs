@@ -8,7 +8,7 @@ import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
 import { createPlinth } from './tabletop';
 import { MAP_WIDTH, sourceDirection } from './coords';
 import type { CameraPreset, MapLighting, MapLoadProgress, RenderQuality, SandboxFrame } from '../types/sandbox';
-import { DEFAULT_QUALITY, TIERS, TRANSLUCENT_LAYER, configureShadow, renderResolution, sceneSamples } from './quality';
+import { DEFAULT_QUALITY, TRANSLUCENT_LAYER, configureShadow, renderResolution, sceneSamples } from './quality';
 import { roofView, type RoofMode } from './roofMode';
 import { CameraRig } from './CameraRig';
 import { DirectorTracker, type DirectorShot } from './DirectorTracker';
@@ -296,11 +296,10 @@ export class ArenaScene {
     this.quality = quality;
     this.vpost.setQuality(quality);
     if (!this.ready || this.renderer.xr.isPresenting) return;
-    const tier = TIERS[quality];
     this.actorPass.setResolutionScale(quality === 'medium' ? 0.5 : 1);
     this.sizeRenderer();
     configureShadow(this.key.shadow, quality, this.mobile);
-    this.sandbox.setQuality(quality, tier.anisotropy);
+    this.sandbox.setQuality(quality);
     this.setLighting(this.sandbox.lighting);
   }
 

@@ -17,7 +17,7 @@ import { DEFAULT_QUALITY, TIERS, TRANSLUCENT_LAYER } from './quality';
 import { MAP_WIDTH, MapTransform } from './coords';
 import { disposeTree } from './resources';
 import { createPlaceholder } from './tabletop';
-import { createDioramaCutUniforms, FALLBACK_NAV_MASK } from './shaders/dioramaCut';
+import { createDioramaCutUniforms, FALLBACK_NAV_MASK, UNBOUNDED_Z } from './shaders/dioramaCut';
 import {
   attachSource2DetailMaps, createSource2MapMaterial, detachSource2DetailMaps,
   type Source2Surface,
@@ -406,9 +406,9 @@ export class MapSandbox {
     this.root.add(this.placeholder, this.model);
   }
 
-  setQuality(quality: RenderQuality, maxAnisotropy: number) {
+  setQuality(quality: RenderQuality) {
     this.quality = quality;
-    this.anisotropy = Math.min(maxAnisotropy, TIERS[quality].anisotropy);
+    this.anisotropy = TIERS[quality].anisotropy;
     tune(this.textures, this.anisotropy);
     if (this.opaque) this.opaque.bundle.needsUpdate = true;
     void this.detail?.update(quality, this.anisotropy);
@@ -703,7 +703,7 @@ export class MapSandbox {
     this.floorRange = range;
     const { minZ, maxZ } = range;
     this.diorama.uClipBoxXY.value.copy(this.floorClip ?? this.fullClip);
-    this.diorama.uFloorRange.value.set(Math.max(-1e6, minZ), Math.min(1e6, maxZ));
+    this.diorama.uFloorRange.value.set(Math.max(-UNBOUNDED_Z, minZ), Math.min(UNBOUNDED_Z, maxZ));
     this.floorGeometry.setRange(minZ, maxZ);
     this.invalidateBindings();
   }
@@ -723,7 +723,7 @@ export class MapSandbox {
     this.lowerClip = undefined;
     this.floorRange = ALL_HEIGHTS;
     this.floorGeometry = new FloorGeometry();
-    this.diorama.uFloorRange.value.set(-1e6, 1e6);
+    this.diorama.uFloorRange.value.set(-UNBOUNDED_Z, UNBOUNDED_Z);
     this.request?.abort();
     this.detail?.release();
     this.detail = undefined;

@@ -17,7 +17,8 @@ type Panel = {
   outline: XY[];
   top: number;
   // A wall follows an open polyline from left to right as seen from outside.
-  bottom?: number;
+  bottom?: number | number[];
+  startU?: number;
 };
 
 // Source coordinates measured at the wall crowns in the shipped glTFs.
@@ -27,6 +28,13 @@ type Panel = {
 const plaster: Finish = { texture: 73, scale: 128, tint: [255, 255, 255], light: [28, 37, 47, 255] };
 const stone: Finish = { texture: 32, scale: 179.2, tint: [255, 255, 255], light: [32, 34, 37, 254] };
 const factory: Finish = { texture: 113, scale: 256, tint: [61, 61, 61], light: [35, 39, 44, 181] };
+const spawnBrick: Finish = { texture: 47, scale: 256, tint: [255, 255, 255], light: [41, 40, 40, 254] };
+// The arch is symmetric about Y = -1904. Follow its stone rim instead of
+// extending a solid wall across the vehicle opening.
+const halfArch = [[0, -125], [16.5, -129], [37, -133], [55, -138], [71, -145],
+  [84, -153], [92, -162], [95, -171], [96, -180]];
+const arch = [...halfArch.slice(1).reverse(), ...halfArch.map(([y, z]) => [-y, z])];
+
 const panels: Record<string, Panel[]> = {
   de_nuke: [{
     name: 'West annex', top: 232,
@@ -34,6 +42,10 @@ const panels: Record<string, Panel[]> = {
     outline: [[-3072, -2688], [-2292, -2688], [-2292, -1472], [-3016, -1472], [-3016, -2048], [-3072, -2048]],
   }],
   de_mirage: [
+    { name: 'CT west wall', top: -32, bottom: -312, finish: spawnBrick, startU: -16,
+      outline: [[-2112, -1696], [-2112, -1808]] },
+    { name: 'CT arch', top: -32, bottom: arch.map(([, z]) => z), finish: spawnBrick, startU: 96,
+      outline: arch.map(([y]) => [-2112, -1904 + y]) },
     { name: 'Palace tower', top: 556, finish: plaster,
       outline: [[852, -1696], [860, -1704], [1260, -1704], [1260, -1300],
         [1252, -1292], [860, -1292], [852, -1300]] },
@@ -67,7 +79,7 @@ const panels: Record<string, Panel[]> = {
   ],
 };
 
-function panelGeometry({ top, bottom, outline, finish }: Panel) {
+function panelGeometry({ top, bottom, outline, finish, startU = 0 }: Panel) {
   const geometry = new BufferGeometry();
   const xyz: number[] = [], uv: number[] = [], indices: number[] = [];
   const colors: number[] = [], lights: number[] = [];
@@ -81,14 +93,16 @@ function panelGeometry({ top, bottom, outline, finish }: Panel) {
     for (const xy of outline) vertex(xy, top, ...xy);
     indices.push(...ShapeUtils.triangulateShape(outline.map(([x, y]) => new Vector2(x, y)), []).flat());
   } else {
-    let u = 0;
+    let u = startU;
     for (let i = 1; i < outline.length; i++) {
       const a = outline[i - 1], b = outline[i];
       const start = xyz.length / 3;
-      vertex(a, bottom, u, bottom);
+      const zA = typeof bottom === 'number' ? bottom : bottom[i - 1];
+      const zB = typeof bottom === 'number' ? bottom : bottom[i];
+      vertex(a, zA, u, zA);
       vertex(a, top, u, top);
       u += Math.hypot(b[0] - a[0], b[1] - a[1]);
-      vertex(b, bottom, u, bottom);
+      vertex(b, zB, u, zB);
       vertex(b, top, u, top);
       indices.push(start, start + 2, start + 1, start + 1, start + 2, start + 3);
     }

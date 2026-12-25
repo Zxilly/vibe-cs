@@ -48,6 +48,18 @@ test('Mirage roofs step down at the palace and stop before the eastern alley', (
   assert.equal(height(panels, 720, -1400), undefined);
 });
 
+test('Mirage west wall closes the outside face but stops at the CT arch', () => {
+  const meshes = building('de_mirage');
+  const ray = new Raycaster(new Vector3(-2250, -1737, -156), new Vector3(1, 0, 0), 0, 256);
+  assert.equal(ray.intersectObjects(meshes)[0]?.point.x, -2112);
+  ray.ray.origin.y = -1904;
+  assert.equal(ray.intersectObjects(meshes).length, 0);
+  ray.ray.origin.z = -100;
+  assert.equal(ray.intersectObjects(meshes)[0]?.point.x, -2112);
+  ray.ray.origin.set(-2250, -1812, -156);
+  assert.equal(ray.intersectObjects(meshes)[0]?.point.x, -2112);
+});
+
 test('Cache end bays meet the existing high roof without covering it twice', () => {
   const panels = building('de_cache');
   assert.equal(height(panels, 0, -1440), 2390);

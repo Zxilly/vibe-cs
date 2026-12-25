@@ -6,6 +6,7 @@ import {
 } from 'three/webgpu';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { GLTFLoader, type GLTF } from 'three/addons/loaders/GLTFLoader.js';
+import { color } from 'three/tsl';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import type { MapLighting, MapLoadProgress, MapManifest, MapManifestEntry, RenderQuality, Vec3, Vec3Tuple } from '../types/sandbox';
 import { ALL_HEIGHTS, lowerFootprint, type FloorRange, type MapFloor } from './floors';
@@ -169,10 +170,11 @@ function buildDioramaBase(transform: MapTransform, entry?: MapEntry): Mesh {
   const topY = Math.max(0.02, Math.min(minPt.y, maxPt.y) - 24 * transform.scale);
   const height = Math.max(0.14, topY + 0.08);
 
-  const slab = new Mesh(
-    new RoundedBoxGeometry(width, height, depth, 2, 0.045),
-    new MeshStandardMaterial({ color: 0x181a20, roughness: 1 }),
-  );
+  // A hidden slab can miss two shadow map resizes that end at the same
+  // dimensions. A node material refreshes the texture bindings on re-entry.
+  const material = new MeshStandardNodeMaterial({ roughness: 1 });
+  material.colorNode = color(0x181a20);
+  const slab = new Mesh(new RoundedBoxGeometry(width, height, depth, 2, 0.045), material);
   slab.position.set(cx, topY - height * 0.5, cz);
   slab.receiveShadow = true;
   slab.castShadow = false;

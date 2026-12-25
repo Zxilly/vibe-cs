@@ -1,5 +1,5 @@
 import {
-  AdditiveBlending, CatmullRomCurve3, Group, InstancedMesh, Line2NodeMaterial, MathUtils, Mesh,
+  AdditiveBlending, Group, InstancedMesh, Line2NodeMaterial, MathUtils, Mesh,
   MeshBasicMaterial, MeshBasicNodeMaterial, PlaneGeometry, SphereGeometry, Vector3,
 } from 'three/webgpu';
 import {
@@ -9,6 +9,7 @@ import {
 } from 'three/tsl';
 import { Line2 } from 'three/addons/lines/webgpu/Line2.js';
 import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
+import { GRENADE_TRAIL_SAMPLES } from '../types/sandbox';
 import type { SandboxBomb, SandboxGrenade, SandboxTracer, Vec3 } from '../types/sandbox';
 import type { MapTransform } from './coords';
 import { ring } from './Operator';
@@ -29,12 +30,10 @@ function ribbon(segments: number, linewidth: number) {
   return line;
 }
 
-const SEGMENTS = 80;
-
 export class Grenade extends Group {
-  private readonly trail = ribbon(SEGMENTS, 2.2);
+  private readonly trail = ribbon(GRENADE_TRAIL_SAMPLES, 2.2);
   private readonly dot = bead(18);
-  private readonly curve = new CatmullRomCurve3();
+  private readonly previous = new Vector3();
   private readonly sample = new Vector3();
 
   constructor() {
@@ -52,21 +51,22 @@ export class Grenade extends Group {
     if (!this.trail.visible) return;
     this.trail.material.color.set(colors[type]).multiplyScalar(1.7);
     this.trail.material.opacity = detonated ? 0.4 : 0.92;
-    const points = this.curve.points;
-    for (let i = 0; i < trail.length; i++) points[i] = transform.source2ToSandbox(trail[i], points[i]);
-    points.length = trail.length;
-    if (!points[points.length - 1].equals(this.dot.position)) points.push(this.dot.position.clone());
-    if (points.length < 2) {
-      this.trail.visible = false;
-      return;
-    }
+    // Keep the recorded bounce points and append only the interpolated head.
+    // Splines overshoot hard corners and can cross a floor or wall.
     const { instanceStart, instanceEnd } = this.trail.geometry.attributes;
-    for (let i = 0; i <= SEGMENTS; i++) {
-      const { x, y, z } = this.curve.getPoint(i / SEGMENTS, this.sample);
-      if (i < SEGMENTS) instanceStart.setXYZ(i, x, y, z);
-      if (i > 0) instanceEnd.setXYZ(i - 1, x, y, z);
+    const prev = transform.source2ToSandbox(trail[0], this.previous);
+    let count = 0;
+    for (let i = 1; i <= trail.length; i++) {
+      const next = i === trail.length ? this.dot.position : transform.source2ToSandbox(trail[i], this.sample);
+      if (prev.equals(next)) continue;
+      instanceStart.setXYZ(count, prev.x, prev.y, prev.z);
+      instanceEnd.setXYZ(count, next.x, next.y, next.z);
+      prev.copy(next);
+      count++;
     }
-    instanceStart.needsUpdate = true;
+    this.trail.visible = count > 0;
+    this.trail.geometry.instanceCount = count;
+    if (count) instanceStart.needsUpdate = true;
   }
 }
 

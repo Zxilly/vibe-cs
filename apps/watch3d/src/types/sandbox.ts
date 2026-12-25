@@ -69,6 +69,8 @@ export type GrenadeType =
   | 'incendiary'
   | 'decoy';
 
+export const GRENADE_TRAIL_SAMPLES = 48;
+
 export interface SandboxGrenade {
   id: string;
   type: GrenadeType;
@@ -89,7 +91,11 @@ export interface SandboxSmoke {
   endTick: number;
   /** Normalized density 0..1 for bloom/fade-in/fade-out. */
   opacity: number;
-  color?: string;
+  /** Network dye in linear RGB. */
+  color?: Vec3Tuple;
+  /** Source units relative to the cloud centre, in the renderer's Y-up basis. */
+  blasts?: { offset: Vec3; flash: number; recovery: number; surface: number }[];
+  bullets?: { offset: Vec3; delta: Vec3; age: number; invLengthSq: number }[];
 }
 
 export interface SandboxInferno {

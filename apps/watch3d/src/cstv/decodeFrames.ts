@@ -1,4 +1,6 @@
 import { DemoReader, EntityMode, TeamNumber, entityIdFromHandle, type Player } from 'cs2parser/browser';
+import { SmokeInteractions } from './smokeInteractions';
+import { GRENADE_TRAIL_SAMPLES } from '../types/sandbox';
 import type {
   GrenadeType, MatchScore, SandboxBomb, SandboxFrame, SandboxGrenade, SandboxInferno,
   SandboxKillEvent, SandboxObserver, SandboxPlayer, SandboxSmoke, SandboxTracer, TeamSide, Vec3,
@@ -100,6 +102,7 @@ export function createFrameReader(emit: (frame: SandboxFrame) => void): Reader {
   let planter: number | undefined;
   let kills: SandboxKillEvent[] = [];
   let traces: SandboxTracer[] = [];
+  const interactions = new SmokeInteractions();
   const firing = new Map<number, number>();
   const flashes = new Map<number, { onset: number; end: number }>();
   const projectiles = new Map<number, { id: string; type: GrenadeType; trail: Vec3[]; end?: number }>();
@@ -126,7 +129,9 @@ export function createFrameReader(emit: (frame: SandboxFrame) => void): Reader {
   });
   events.on('round_start', () => {
     kills = []; traces = []; planter = undefined; flashes.clear(); firing.clear();
+    interactions.clear();
   });
+  events.on('hegrenade_detonate', ({ x, y, z }) => interactions.detonate(parser.currentTick, { x, y, z }));
   events.on('bomb_beginplant', e => { planter = e.player?.userSlot; });
   events.on('bomb_abortplant', () => { planter = undefined; });
   events.on('bomb_planted', () => { planter = undefined; });
@@ -151,8 +156,10 @@ export function createFrameReader(emit: (frame: SandboxFrame) => void): Reader {
     if (!team || !pos) return;
     const tick = parser.currentTick;
     const height = player?.pawn?.entity?.properties['CCSPlayerPawn.m_vecViewOffset.m_vecZ'] ?? 64;
-    traces.push({ id: `${tick}:${player?.userSlot}:${traces.length}`, tick, team, ttlSec: 0.18,
-      start: { ...pos, z: pos.z + height }, end, weapon: player?.inventory?.activeItem?.name });
+    const tracer = { id: `${tick}:${player?.userSlot}:${traces.length}`, tick, team, ttlSec: 0.18,
+      start: { ...pos, z: pos.z + height }, end, weapon: player?.inventory?.activeItem?.name };
+    traces.push(tracer);
+    interactions.shoot(tracer);
   }
   events.on('bullet_impact', ({ player, x, y, z }) => trace(player, { x, y, z }));
   events.on('bullet_damage', e => {
@@ -211,13 +218,19 @@ export function createFrameReader(emit: (frame: SandboxFrame) => void): Reader {
       if (begin && center) {
         const startTick = tick + begin - (serverTick ?? tick);
         const endTick = startTick + rate * 20;
-        smokes.push({ id: g.id, team: side(owner), position: center, startTick, endTick, radius: 144,
-          opacity: Math.max(0, Math.min(1, (tick - startTick) / rate, (endTick - tick) / (2 * rate))) });
+        const cloud: SandboxSmoke = { id: g.id, team: side(owner), position: center, startTick, endTick, radius: 144,
+          opacity: Math.max(0, Math.min(1, (tick - startTick) / rate, (endTick - tick) / (2 * rate))) };
+        const dye = smoke['CSmokeGrenadeProjectile.m_vSmokeColor'];
+        if (dye?.every(c => c >= 0 && c <= 255)) {
+          cloud.color = [Math.round(dye[0]) / 255, Math.round(dye[1]) / 255, Math.round(dye[2]) / 255];
+        }
+        interactions.apply(cloud, tick, rate);
+        smokes.push(cloud);
         continue;
       }
       if (g.end !== undefined && g.end < tick) continue;
       const position = origin(name, props);
-      g.trail = [...g.trail.slice(-47), position];
+      g.trail = [...g.trail.slice(1 - GRENADE_TRAIL_SAMPLES), position];
       grenades.push({ id: g.id, type: props['CMolotovProjectile.m_bIsIncGrenade'] ? 'incendiary' : g.type,
         position, throwerName: owner?.name, throwerTeam: side(owner), trail: g.trail, detonated: g.end === tick });
     }

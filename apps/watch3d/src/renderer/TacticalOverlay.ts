@@ -94,7 +94,7 @@ export class TacticalOverlay {
       this.lastTransform = transform;
       this.dirty = false;
     }
-    for (const smoke of frame.smokes) this.smokes.take().sync(smoke, transform, time, key, fill);
+    for (const smoke of frame.smokes) this.smokes.take().sync(smoke, transform, frame, key, fill);
     this.smokes.finish();
     let count = 0;
     for (const inferno of frame.infernos) {

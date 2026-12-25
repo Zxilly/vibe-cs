@@ -9,10 +9,10 @@ counts and the planted bomb so that a fight on the other floor stays visible
 in the UI. Choosing a floor manually releases the director.
 
 The map manifest supplies the height intervals in Source coordinates. Nuke
-splits at Z = -495, with the boundary on the upper floor. In wide views automatic floor selection
-keeps all floors visible. In director mode it follows the observed player,
-then the director's subject, then a planted bomb. It waits 0.3 seconds before crossing floors and 0.8 seconds
-before dropping a lost subject. Both delays use replay time. The director
+splits at Z = -495, with the boundary on the upper floor. In wide views
+automatic floor selection keeps all floors visible. In director mode it follows the observed player,
+then the director's subject, then a planted bomb. It waits 0.3 seconds before
+crossing floors and 0.8 seconds before dropping a lost subject. Both delays use replay time. The director
 and score still see the full frame.
 
 * [OpenReplay](https://github.com/Jlembry/OpenReplay) shows the trade-off
@@ -32,6 +32,20 @@ and score still see the full frame.
   holes into the cached sun shadow. In display settings, **保留** suppresses
   that opening and **剖开** exposes walkable interiors. Press C to toggle
   forced cuts. The underpass control does not enable global roof cutting.
+
+## Buildings and framing
+
+The oblique preset fits the projected building bounds between the controls.
+High-angle views hide the reflective glass and video wall. Low-angle studio
+views and XR keep them. The map footprint is independent of roof selection.
+
+Some structures have walls but no exterior roof in the exported mesh.
+`exteriorPanels.ts` supplies the missing spans for the Nuke west annex,
+the Mirage palace and the Cache B hall. The contours and finishes are
+measured approximations in Source coordinates. Check wall heights, vents,
+open alleys and glTF texture indices whenever these maps are re-exported.
+The panels reuse the existing map shader, floor slicing and shadow passes.
+Unspecified buildings keep the original geometry.
 
 ## Native references and costs
 
@@ -55,19 +69,25 @@ once at load time so a floor change can adjust draw ranges. Crossing triangles
 still use fragment clipping. Transparent geometry keeps its original order.
 Medium quality uses a half-resolution team mask. Low skips bloom and halos.
 Maps with water use a single-sample scene depth texture for refraction and
-FXAA above low quality.
+FXAA above low quality. High is the default. On 1× desktop displays high
+and ultra request 1.25× and 1.75× shading resolution with 3072 and 4096
+shadow maps. Pixel budgets reduce the scale on large displays. Coarse
+pointers use smaller budgets and FXAA to limit bandwidth.
 
 ## Reproducing the profile
 
-Use Node 24 and run from `apps/watch3d` with the exported Nuke assets present.
+Use Node 24 or 26 and run from `apps/watch3d` with the exported Nuke assets present.
 Start `pnpm dev --port 5178 --strictPort` and in another terminal run
-`pnpm profile 5178`. The optional second argument is an output directory.
+`pnpm profile 5178`. The second argument sets the output directory, the
+third selects a tier. For example, `pnpm profile 5178 ./capture high`
+measures the shipping default. With no tier specified the profiler uses
+medium to keep the baseline consistent.
 Set `CHROME_PATH` to a local Chromium executable if Playwright's matching
 browser is unavailable. Use the same script against a second Vite port for
 the baseline, keeping assets, browser, GPU, viewport and quality identical.
 
-The script checks WebGPU and the detail load, then measures the 1280 × 720
-medium-quality table, first empty and then with ten synthetic players, one
+The script checks WebGPU and the map load, then measures a 1280 × 720
+viewport, first empty and then with ten synthetic players, one
 moving, and one smoke. Each pass warms up for 40 animation frames and saves
 240 frame intervals in `timing.json`. Frame rates are 1000 divided by the
 mean interval in milliseconds. These are uncapped browser frame intervals,

@@ -1,11 +1,12 @@
 // Run against a local Watch3D Vite server, including an unmodified baseline.
-// pnpm profile [port] [output-directory]  (set CHROME_PATH for a custom browser)
+// pnpm profile [port] [output-directory] [quality]  (set CHROME_PATH for a custom browser)
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
 
-const [, , port = '5178', output] = process.argv;
+const [, , port = '5178', output, quality = 'medium'] = process.argv;
+if (!['low', 'medium', 'high', 'ultra'].includes(quality)) throw new Error('Unknown render quality: ' + quality);
 const out = output ?? await mkdtemp(join(tmpdir(), 'watch3d-'));
 await mkdir(out, { recursive: true });
 console.log(out);
@@ -33,7 +34,7 @@ try {
   await append('store/useWatchStore', `
     window.store = useWatchStore;
     store.getState().setSelectedMapId('de_nuke');
-    store.getState().setRenderQuality('medium');
+    store.getState().setRenderQuality(${JSON.stringify(quality)});
   `);
   await append('renderer/ArenaScene', `
     const setMap = ArenaScene.prototype.setMap;
@@ -46,14 +47,19 @@ try {
   await page.waitForFunction(() => window.arena?.ready);
   await page.keyboard.press('2');
   await page.evaluate(() => arena.sandbox.pending);
-  const adapter = await page.evaluate(async () => {
-    if (!arena.renderer.backend.isWebGPUBackend || !arena.sandbox.detail?.textures.length)
-      throw new Error('Expected WebGPU and a complete Nuke detail load');
+  const adapter = await page.evaluate(async quality => {
+    if (!arena.renderer.backend.isWebGPUBackend || !arena.sandbox.detail)
+      throw new Error('Expected WebGPU and a complete Nuke load');
+    if (quality !== 'low' && !arena.sandbox.detail.textures.length)
+      throw new Error('Expected Nuke detail textures');
+    if (store.getState().renderQuality !== quality) throw new Error('Unexpected quality preset');
     const { vendor, architecture } = (await navigator.gpu.requestAdapter()).info;
     const direction = arena.sandbox.effects.uDirectionTex.value.image;
-    return { vendor, architecture, directionalAtlas: [direction.width, direction.height] };
-  });
-  const report = { adapter, browser: browser.version() };
+    const { width, height } = arena.renderer.domElement;
+    return { vendor, architecture, directionalAtlas: [direction.width, direction.height],
+      drawingBuffer: [width, height], shadowSize: arena.key.shadow.mapSize.x };
+  }, quality);
+  const report = { adapter, browser: browser.version(), quality };
   await page.evaluate(() => {
     const players = Array.from({ length: 10 }, (_, i) => ({
       id: String(i), slot: i, name: 'Player ' + (i + 1), team: i < 5 ? 'CT' : 'T',

@@ -143,14 +143,21 @@ export class SurfaceStream {
     }
   }
 
-  private async loadPack(uri: string, entries: Entry[]) {
+  private needsImage(entry: Entry) {
+    return !this.resident.has(entry) && !this.ready.some(r => r.entry === entry);
+  }
+
+  private async loadPack(uri: string) {
     const request = new AbortController();
     this.active.set(uri, request);
     const { signal } = request;
     try {
       const buffer = await this.read(new URL(uri, this.url).href, signal, { byteLength: this.packSizes.get(uri)! });
-      for (const entry of entries) {
-        if (signal.aborted || !this.wanted.has(entry)) continue;
+      // A floor change can select other views in this pack during either
+      // await. The live Set iterator also sees entries added during decode.
+      for (const entry of this.wanted) {
+        if (signal.aborted) return;
+        if (entry.view.uri !== uri || !this.needsImage(entry)) continue;
         const { offset, length, mimeType, width, height } = entry.view;
         const data = new Uint8Array(buffer, offset, length);
         const image = await createImageBitmap(new Blob([data], { type: mimeType }), {
@@ -219,10 +226,8 @@ export class SurfaceStream {
     if (this.active.size < 2 && this.ready.length < 2) {
       for (const entry of this.wanted) {
         const { uri } = entry.view;
-        if (this.resident.has(entry) || this.active.has(uri) || (this.failed.get(uri) ?? 0) > now) continue;
-        const pending = [...this.wanted].filter(e => e.view.uri === uri && !this.resident.has(e)
-          && !this.ready.some(r => r.entry === e));
-        if (pending.length) void this.loadPack(uri, pending);
+        if (this.active.has(uri) || (this.failed.get(uri) ?? 0) > now || !this.needsImage(entry)) continue;
+        void this.loadPack(uri);
         if (this.active.size === 2) break;
       }
     }

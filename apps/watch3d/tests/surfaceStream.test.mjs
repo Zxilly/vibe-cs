@@ -9,7 +9,7 @@ const bottom = { minZ: -Infinity, maxZ: 50 };
 const all = { minZ: -Infinity, maxZ: Infinity };
 const tileBytes = Math.ceil(512 * 512 * 16 / 3);
 
-function fixture(t, revision = 'aabbccdd') {
+function fixture(t, { revision = 'aabbccdd', waitForRead, waitForDecode } = {}) {
   const camera = new PerspectiveCamera(45, 1, 0.1, 10000);
   camera.position.z = 500;
   const index = {
@@ -32,6 +32,7 @@ function fixture(t, revision = 'aabbccdd') {
   const closed = [];
   globalThis.createImageBitmap = async blob => {
     const [id] = new Uint8Array(await blob.arrayBuffer());
+    if (waitForDecode) await waitForDecode(id);
     return { width: 512, height: 512, id, close: () => closed.push(id) };
   };
   t.after(() => { delete globalThis.createImageBitmap; });
@@ -49,6 +50,7 @@ function fixture(t, revision = 'aabbccdd') {
     slots, async (url, signal, { byteLength }) => {
       assert.equal(byteLength, 4);
       reads.push({ url, signal });
+      if (waitForRead) await waitForRead();
       return new Uint8Array([0, 1, 2, 3]).buffer;
     });
   const transform = { mapMatrix: new Matrix4(), scale: 1 };
@@ -109,8 +111,62 @@ test('leaving a shot cancels an in-flight pack and closes decoded images awaitin
   assert.equal(planes[0].map, bases[0]);
 });
 
+for (const stage of ['read', 'decode']) {
+  test(`changing floors during a delayed ${stage} reuses the pack for the newly visible mip`, async t => {
+    const delay = Promise.withResolvers();
+    const { frame, reads, planes, bases, layered, stream, closed } = fixture(t, {
+      waitForRead: stage === 'read' ? () => delay.promise : undefined,
+      waitForDecode: stage === 'decode' ? () => delay.promise : undefined,
+    });
+    frame(0, top);
+    await flush();
+    frame(10, top);
+    await flush();
+    frame(80, bottom);
+    assert.equal(reads[0].signal.aborted, false);
+    assert.deepEqual(planes.map(p => p.map), bases);
+    delay.resolve();
+    await flush();
+    assert.equal(frame(400, bottom), true);
+    assert.equal(reads.length, 1);
+    assert.equal(planes[0].map, bases[0]);
+    assert.equal(layered.s2LayerMap, bases[0]);
+    assert.equal(planes[1].map.image.id, 1);
+    assert.deepEqual(closed, stage === 'read' ? [] : [0]);
+    stream.dispose();
+  });
+}
+
+test('a late decode from a cancelled shot cannot satisfy or cancel a new request for the same pack', async t => {
+  const first = Promise.withResolvers(), second = Promise.withResolvers();
+  const pending = [first, second];
+  const { frame, reads, planes, bases, stream, closed } = fixture(t, {
+    waitForDecode: () => pending.shift().promise,
+  });
+  frame(0, top);
+  await flush();
+  frame(10, top);
+  await flush();
+  stream.pause();
+  frame(30, top);
+  await flush();
+  assert.equal(reads[0].signal.aborted, true);
+  first.resolve();
+  await flush();
+  assert.equal(frame(40, top), false);
+  assert.deepEqual(closed, [0]);
+  assert.equal(planes[0].map, bases[0]);
+  assert.equal(reads.length, 2);
+  second.resolve();
+  await flush();
+  assert.equal(frame(60, top), true);
+  assert.equal(planes[0].map.image.id, 0);
+  stream.dispose();
+  assert.deepEqual(closed, [0, 0]);
+});
+
 test('a stale spatial index cannot replace textures in a newer scene', async t => {
-  const { frame, reads, stream } = fixture(t, 'bbbbbbbb');
+  const { frame, reads, stream } = fixture(t, { revision: 'bbbbbbbb' });
   const warning = t.mock.method(console, 'warn', () => {});
   frame(0, top);
   await flush();

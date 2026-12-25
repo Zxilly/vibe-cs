@@ -11,6 +11,7 @@ import type { MapLighting, MapLoadProgress, MapManifest, MapManifestEntry, Rende
 import { ALL_HEIGHTS, lowerFootprint, type FloorRange, type MapFloor } from './floors';
 import { FloorGeometry } from './floorGeometry';
 import { MapEffects } from './MapEffects';
+import { detailTextures, type DetailSlot, type DetailSlots, type TextureView } from './detailTextures';
 import { TIERS, TRANSLUCENT_LAYER } from './quality';
 import { MAP_WIDTH, MapTransform } from './coords';
 import { disposeTree } from './resources';
@@ -269,10 +270,6 @@ function buildDioramaBase(transform: MapTransform, entry?: MapEntry): Mesh {
   return slab;
 }
 
-interface DetailSlot { index: number; texCoord: number }
-interface DetailSlots { normalTexture?: DetailSlot; occlusionTexture?: DetailSlot }
-interface View { byteOffset: number; byteLength: number }
-
 function tune(textures: Texture[], anisotropy: number) {
   textures.forEach(texture => {
     if (texture.anisotropy === anisotropy) return;
@@ -283,32 +280,24 @@ function tune(textures: Texture[], anisotropy: number) {
 
 class MapDetail {
   readonly materials = new Map<MeshStandardNodeMaterial, DetailSlots>();
-  private readonly views = new Map<number, View>();
+  private readonly views: Map<number, TextureView>;
   private readonly url: URL;
   private readonly capture: Environment;
-  private readonly environmentView: View;
-  private readonly directional: number;
+  private readonly environmentView: TextureView;
+  private readonly directional: number | null;
   private textures: Texture[] = [];
   private request?: AbortController;
   private anisotropy = 1;
 
   constructor(gltf: GLTF, slots: DetailSlots[], base: string, private readonly effects: MapEffects) {
     const json = gltf.parser.json;
-    const { directionMap, environment } = json.scenes[0].extras;
-    this.directional = directionMap;
+    const { environment } = json.scenes[0].extras;
+    const { directional, views } = detailTextures(json, slots);
+    this.directional = directional;
+    this.views = views;
     this.capture = environment;
     this.environmentView = json.bufferViews[environment.bufferView];
     this.url = new URL(json.buffers[json.bufferViews[environment.bufferView].buffer].uri, base);
-    const add = (index: number | null | undefined) => {
-      if (index == null || !json.textures?.[index] || this.views.has(index)) return;
-      const img = json.images?.[json.textures[index].source];
-      if (img?.bufferView != null) this.views.set(index, json.bufferViews[img.bufferView]);
-    };
-    add(directionMap);
-    for (const { normalTexture, occlusionTexture } of slots) {
-      if (normalTexture) add(normalTexture.index);
-      if (occlusionTexture) add(occlusionTexture.index);
-    }
   }
 
   async update(quality: RenderQuality, anisotropy: number) {
@@ -330,7 +319,10 @@ class MapDetail {
         });
         const texture = new Texture(image);
         texture.flipY = false;
-        if (i === this.directional) texture.minFilter = LinearFilter;
+        if (i === this.directional) {
+          texture.minFilter = LinearFilter;
+          texture.generateMipmaps = false;
+        }
         else texture.wrapS = texture.wrapT = RepeatWrapping;
         texture.needsUpdate = true;
         textures.push(texture);
@@ -353,7 +345,7 @@ class MapDetail {
       for (const [material, slots] of this.materials) {
         attachSource2DetailMaps(material, channel(slots.normalTexture), channel(slots.occlusionTexture));
       }
-      this.effects.setDirectionMap(images.get(this.directional) ?? null);
+      this.effects.setDirectionMap(this.directional === null ? null : images.get(this.directional)!);
       this.effects.sky = env;
       tune(textures, this.anisotropy);
       this.textures = textures;

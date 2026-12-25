@@ -17,7 +17,7 @@ import { createColorLut } from './shaders/vpost';
 import { detailTextures, type DetailSlot, type DetailSlots, type TextureView } from './detailTextures';
 import { EmptyMapResponse, fetchCachedBuffer } from './mapBuffers';
 import { SurfaceStream, type SurfaceSlots } from './surfaceStream';
-import { DEFAULT_QUALITY, MAP_SHADOW_LAYER, TIERS, TRANSLUCENT_LAYER } from './quality';
+import { DEFAULT_QUALITY, MAP_SHADOW_LAYER, TRANSLUCENT_LAYER } from './quality';
 import { MAP_WIDTH, MapTransform } from './coords';
 import { disposeTree } from './resources';
 import { createPlaceholder } from './tabletop';
@@ -181,6 +181,8 @@ function buildDioramaBase(transform: MapTransform, entry?: MapEntry): Mesh {
   return slab;
 }
 
+// Changing a Three texture's version to adjust its sampler also uploads the
+// whole image and regenerates every mip. Pick once, before the first upload.
 function tune(textures: Texture[], anisotropy: number) {
   textures.forEach(texture => {
     // The remaining built-in Three material samplers use static UVs too.
@@ -188,9 +190,7 @@ function tune(textures: Texture[], anisotropy: number) {
       texture.updateMatrix();
       texture.matrixAutoUpdate = false;
     }
-    if (texture.anisotropy === anisotropy) return;
-    texture.anisotropy = anisotropy;
-    texture.needsUpdate = true;
+    if (texture.generateMipmaps) texture.anisotropy = anisotropy;
   });
 }
 
@@ -206,7 +206,6 @@ class MapDetail {
   private readonly directional: number | null;
   private textures: Texture[] = [];
   private request?: AbortController;
-  private anisotropy = 1;
 
   constructor(gltf: GLTF, slots: DetailSlots[], base: string, private readonly revision: string,
     private readonly effects: MapEffects) {
@@ -223,13 +222,12 @@ class MapDetail {
   }
 
   async update(quality: RenderQuality, anisotropy: number) {
-    this.anisotropy = anisotropy;
     if (quality === 'low') return this.release();
     // Medium and above share the same base bindings. Keep the validated
     // index while freeing GPU mips, even when the camera is still close.
     this.stream?.clearTextures();
     this.near = false;
-    if (this.textures.length) return tune(this.textures, anisotropy);
+    if (this.textures.length) return;
     if (this.request) return;
     const request = this.request = new AbortController();
     const { signal } = request;
@@ -275,7 +273,7 @@ class MapDetail {
       }
       this.effects.setDirectionMap(this.directional === null ? null : images.get(this.directional) ?? null);
       this.effects.sky = env;
-      tune(textures, this.anisotropy);
+      tune(textures, anisotropy);
       this.textures = textures;
     } catch (error) {
       disposeTextures(textures);
@@ -331,7 +329,6 @@ export class MapSandbox {
   readonly effects = new MapEffects();
   private detail?: MapDetail;
   private quality: RenderQuality = DEFAULT_QUALITY;
-  private anisotropy = 1;
   lighting?: MapLighting;
   colorLut?: ReturnType<typeof createColorLut>;
   readonly root = new Group();
@@ -353,6 +350,7 @@ export class MapSandbox {
   private pending?: Promise<void>;
 
   constructor(
+    private readonly anisotropy: number,
     private readonly onProgress?: (progress: MapLoadProgress | null) => void,
     private readonly onMapReady?: () => void,
     private readonly onFloors?: (floors: MapFloor[]) => void,
@@ -363,8 +361,6 @@ export class MapSandbox {
 
   setQuality(quality: RenderQuality) {
     this.quality = quality;
-    this.anisotropy = TIERS[quality].anisotropy;
-    tune(this.textures, this.anisotropy);
     if (this.opaque) this.opaque.bundle.needsUpdate = true;
     void this.detail?.update(quality, this.anisotropy);
   }

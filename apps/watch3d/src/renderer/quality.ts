@@ -8,11 +8,11 @@ export const ACTOR_SHADOW_LAYER = 7;
 
 export const DEFAULT_QUALITY: RenderQuality = 'high';
 
-export const TIERS = {
-  low:    { minDpr: 0,    dpr: 1,    pixels: 1920 * 1080, shadow: 1024, anisotropy: 2,  samples: 0 },
-  medium: { minDpr: 0,    dpr: 1.25, pixels: 2560 * 1440, shadow: 2048, anisotropy: 4,  samples: 0 },
-  high:   { minDpr: 1.25, dpr: 1.75, pixels: 3200 * 1800, shadow: 3072, anisotropy: 8,  samples: 4 },
-  ultra:  { minDpr: 1.75, dpr: 2.5,  pixels: 3840 * 2160, shadow: 4096, anisotropy: 16, samples: 4 },
+const TIERS = {
+  low:    { minDpr: 0,    dpr: 1,    pixels: 1920 * 1080, shadow: 1024, samples: 0 },
+  medium: { minDpr: 0,    dpr: 1.25, pixels: 2560 * 1440, shadow: 2048, samples: 0 },
+  high:   { minDpr: 1.25, dpr: 1.75, pixels: 3200 * 1800, shadow: 3072, samples: 4 },
+  ultra:  { minDpr: 1.75, dpr: 2.5,  pixels: 3840 * 2160, shadow: 4096, samples: 4 },
 } satisfies Record<RenderQuality, Record<string, number>>;
 
 const MOBILE = {

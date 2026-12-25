@@ -78,7 +78,7 @@ export class ArenaScene {
   private disposed = false;
 
   constructor(container: HTMLElement, video: HTMLVideoElement, private readonly events: ArenaSceneEvents) {
-    this.sandbox = new MapSandbox(events.onMapLoadProgress, () => {
+    this.sandbox = new MapSandbox(this.mobile ? 8 : 16, events.onMapLoadProgress, () => {
       if (!this.disposed) this.key.shadow.needsUpdate = true;
     }, floors => {
       this.floors = floors;

@@ -179,6 +179,17 @@ comparing runs. Alternate the baseline and candidate, discard intervals that
 overlap builds, and report the median of repeated runs. Render bundles can
 replay draws that do not appear in Three.js per-frame draw counters.
 
+Run `pnpm run profile:quality 5178 ./switch` to measure three High → Medium
+→ High cycles at B. Each sample includes the setter and at least 720 ms
+of animation intervals, including the frames after the first submit. A
+separate fourth pass saves CPU profiles and counts first-frame texture
+copies, mip generation, texture allocations and pipeline creation.
+`completedMs` measures queue completion from the start of the switch,
+including any backlog. `gpuMs` covers timestamped render passes only.
+Map textures keep their sampler settings across quality changes (16×
+anisotropy on desktop, 8× on coarse pointers) so the change in resolution
+and shadow size does not re-upload unchanged image data.
+
 ## Testing streaming latency
 
 With the same Vite server, run `pnpm run profile:streaming 5178 ./network`.

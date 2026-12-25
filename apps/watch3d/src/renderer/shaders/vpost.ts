@@ -1,6 +1,6 @@
-import { MathUtils, type Node, Vector4 } from 'three/webgpu';
+import { Data3DTexture, LinearFilter, MathUtils, type Node, Vector2, Vector4 } from 'three/webgpu';
 import {
-  Fn, clamp, dot, float, min, mix, sRGBTransferOETF, uniform, vec3, vec4,
+  Fn, If, clamp, dot, float, min, mix, sRGBTransferOETF, texture3D, uniform, vec3, vec4,
 } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { gaussianBlur } from 'three/addons/tsl/display/GaussianBlurNode.js';
@@ -9,10 +9,23 @@ import type { MapLighting, RenderQuality, SandboxFrame } from '../../types/sandb
 export interface VPostController {
   readonly outputNode: ReturnType<typeof vec4>;
   setLighting(light?: MapLighting): void;
+  setColorLut(lut?: Data3DTexture): void;
   setQuality(quality: RenderQuality): boolean;
   setActorsVisible(visible: boolean): boolean;
   pushFrame(frame: SandboxFrame | null): void;
   dispose(): void;
+}
+
+// NativeColorLut is RGBA8 with X = red, Y = green, Z = blue. Both the
+// lattice and its output are already in display space, so skip sRGB decoding.
+export function createColorLut(size: number, data: ArrayBuffer): Data3DTexture {
+  if (!Number.isInteger(size) || size < 2 || data.byteLength !== size ** 3 * 4 || data.byteLength > 16 * 1024 * 1024) {
+    throw new RangeError('Invalid VPOST color correction volume');
+  }
+  const lut = new Data3DTexture(new Uint8Array(data), size, size, size);
+  lut.minFilter = lut.magFilter = LinearFilter;
+  lut.needsUpdate = true;
+  return lut;
 }
 
 // post_gpu/{bloom,composite,exposure}.rs. The exported fixed exposure already
@@ -46,12 +59,18 @@ export function configureMapBloom(node: ReturnType<typeof bloom>, strengths: Vec
 export function createCS2VPost(
   sceneColor: any,
   actorColor: any,
+  contact?: Node<'float'>,
 ): VPostController {
   const uCurve = uniform(new Vector4(0.22, 0.3, 0.1, 0.2));
   const uRamp = uniform(new Vector4(0.01, 0.3, 11.2, 1.0));
   const uExposure = uniform(1.0);
   const uStrengths = uniform(new Vector4(0, 0, 0, 0)); // add, screen, blur, blurMix
   const uFlash = uniform(0);
+  // The initial binding determines the sample type when Three builds WGSL.
+  // Keep it filterable even when the sidecar has not arrived yet.
+  const fallback = createColorLut(2, new ArrayBuffer(32));
+  const colorLut = texture3D(fallback);
+  const uLut = uniform(new Vector2(0, 0.5));
 
   const bloomNode = bloom(sceneColor, 0).setResolutionScale(0.25);
   // bloom.wgsl::threshold_sample uses a linear ramp, not a smoothstep.
@@ -72,6 +91,7 @@ export function createCS2VPost(
 
   const composite = (withBloom: boolean, withActors: boolean) => Fn(() => {
     const baseRgb = sceneColor.rgb.toVar();
+    if (withBloom && contact) baseRgb.mulAssign(contact);
     if (withActors) {
       const haloMask = clamp(actorHalo.a.sub(actorColor.a), 0, 1);
       baseRgb.addAssign(actorHalo.rgb.mul(haloMask).mul(0.85));
@@ -89,6 +109,12 @@ export function createCS2VPost(
       const screen = clamp(bl.div(bl.add(0.187)).mul(1.035), 0, 1).mul(uStrengths.y);
       display.addAssign(screen.mul(vec3(1).sub(display)));
     }
+    // post.wgsl grades the master volume after screen bloom, before the
+    // flash fade. Map RGB endpoints to the centres of the outermost texels.
+    If(uLut.x.greaterThan(0), () => {
+      const uvw = clamp(display, 0, 1).mul(uLut.x).add(uLut.y);
+      display.assign(colorLut.sample(uvw).level(float(0)).rgb);
+    });
     return vec4(mix(display, vec3(1), uFlash), sceneColor.a);
   })();
 
@@ -109,6 +135,11 @@ export function createCS2VPost(
 
   return {
     get outputNode() { return outputNode; },
+    setColorLut(lut) {
+      colorLut.value = lut ?? fallback;
+      const size = lut?.image.width ?? 1;
+      uLut.value.set((size - 1) / size, 0.5 / size);
+    },
     setLighting(light) {
       configureMapBloom(bloomNode, uStrengths.value, light);
       if (!light) {
@@ -131,6 +162,7 @@ export function createCS2VPost(
       return syncOutput();
     },
     dispose() {
+      fallback.dispose();
       bloomNode.dispose();
       actorHalo.dispose();
     },

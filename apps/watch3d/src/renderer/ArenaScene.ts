@@ -11,6 +11,7 @@ import type { CameraPreset, MapLighting, MapLoadProgress, RenderQuality, Sandbox
 import { DEFAULT_QUALITY, TRANSLUCENT_LAYER, configureShadow, renderResolution, sceneSamples } from './quality';
 import { roofView, type RoofMode } from './roofMode';
 import { CameraRig } from './CameraRig';
+import { contactVisibility } from './contactVisibility';
 import { DirectorTracker, type DirectorShot } from './DirectorTracker';
 import { WebXRBridge } from './WebXRBridge';
 import { CurvedStreamScreen } from './CurvedStreamScreen';
@@ -49,6 +50,7 @@ export class ArenaScene {
   private readonly mobile = window.matchMedia('(pointer: coarse)').matches;
   private quality: RenderQuality = DEFAULT_QUALITY;
   private lighting?: MapLighting;
+  private colorLut?: MapSandbox['colorLut'];
   private readonly fallbackEnv: DataTexture;
   private lastEnv: typeof this.scene.environment = null;
   private readonly rig: CameraRig;
@@ -142,6 +144,7 @@ export class ArenaScene {
     this.vpost = createCS2VPost(
       scenePass.getTextureNode('output'),
       actorPass.getTextureNode('output'),
+      contactVisibility(scenePass.getTextureNode('depth'), this.rig.camera, this.sandbox.effects.uWaterScale),
     );
     this.syncPost();
 
@@ -237,6 +240,11 @@ export class ArenaScene {
         }
         if (studio) this.screen.update(time);
         if (this.lighting !== this.sandbox.lighting) this.setLighting(this.sandbox.lighting);
+        const lut = this.lighting ? this.sandbox.colorLut : undefined;
+        if (this.colorLut !== lut) {
+          this.colorLut = lut;
+          this.vpost.setColorLut(lut);
+        }
         this.tactical.update(time, this.sandbox.mapTransform, key, this.fill);
         this.sandbox.setWideView(!immersive && 'isWebGPUBackend' in renderer.backend &&
           this.rig.focusDistance >= MAP_WIDTH * 0.8, this.tactical.lightCount);

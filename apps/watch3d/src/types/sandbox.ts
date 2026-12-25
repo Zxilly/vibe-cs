@@ -190,6 +190,7 @@ interface FogLayer {
 
 /** Source Z-up, toward the sun. RGB and irradiance are linear, not CSS colors. */
 export interface MapLighting {
+  colorLut: { size: number; uri: string } | null;
   fog: { gradient: FogLayer | null; cubemap: FogLayer | null; skyTurns: number };
   sunDirection: Vec3Tuple;
   sunColor: Vec3Tuple;

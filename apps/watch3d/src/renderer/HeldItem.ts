@@ -155,7 +155,7 @@ function silhouette(item: Item) {
     }
   }
   const mesh = new Mesh(mergeGeometries(parts), new MeshStandardMaterial({ vertexColors: true, roughness: .52 }));
-  mesh.castShadow = mesh.receiveShadow = true;
+  mesh.receiveShadow = true;
   mesh.position.set(-13, 3, -1);
   return { mesh, tip: tip ? tip - 13 : 0 };
 }

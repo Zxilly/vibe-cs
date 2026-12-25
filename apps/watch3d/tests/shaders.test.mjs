@@ -13,7 +13,7 @@ import { createDioramaCutUniforms } from '../src/renderer/shaders/dioramaCut.ts'
 import {
   attachSource2DetailMaps, createSource2MapMaterial, detachSource2DetailMaps,
 } from '../src/renderer/shaders/source2Map.ts';
-import { configureMapBloom, createCS2VPost } from '../src/renderer/shaders/vpost.ts';
+import { configureMapBloom, createColorLut, createCS2VPost } from '../src/renderer/shaders/vpost.ts';
 
 test('WebGPU executes opaque map bundles before the pass draws decals or copies depth for water', () => {
   const backend = new WebGPUBackend();
@@ -65,6 +65,47 @@ test('VPOST removes inactive render passes and reuses each graph across quality 
   post.dispose();
   scene.dispose();
   actors.dispose();
+});
+
+test('VPOST accepts tightly packed RGBA volumes without decoding or flipping display values', () => {
+  const data = Uint8Array.from({ length: 4 ** 3 * 4 }, (_, i) => i);
+  const lut = createColorLut(4, data.buffer);
+  assert.deepEqual(lut.image, { width: 4, height: 4, depth: 4, data });
+  assert.equal(lut.flipY, false);
+  assert.equal(lut.colorSpace, NoColorSpace);
+  assert.equal(lut.generateMipmaps, false);
+  assert.equal(lut.minFilter, LinearFilter);
+  assert.equal(lut.magFilter, LinearFilter);
+  assert.throws(() => createColorLut(1, new ArrayBuffer(4)), RangeError);
+  assert.throws(() => createColorLut(4, new ArrayBuffer(255)), RangeError);
+  assert.throws(() => createColorLut(4, new ArrayBuffer(257)), RangeError);
+  lut.dispose();
+});
+
+test('VPOST binds a late color LUT to the existing shader and resets it between maps', () => {
+  const scene = pass(new Scene(), new PerspectiveCamera());
+  const post = createCS2VPost(scene.getTextureNode(), scene.getTextureNode());
+  const material = new NodeMaterial();
+  material.fragmentNode = post.outputNode;
+  const shader = build(material);
+  const volume = shader.uniforms.fragment.find(u => u.value?.isData3DTexture);
+  const params = shader.uniforms.fragment.find(u => u.type === 'vec2' && u.value.y === 0.5);
+  const fallback = volume.value;
+  assert.equal(fallback.minFilter, LinearFilter);
+  assert.equal(params.value.x, 0);
+  assert.ok(shader.fragmentShader.includes(`textureSampleLevel( ${volume.name},`));
+  const lut = createColorLut(32, new ArrayBuffer(32 ** 3 * 4));
+  post.setColorLut(lut);
+  assert.equal(post.outputNode, material.fragmentNode);
+  assert.equal(volume.value, lut);
+  assert.deepEqual(params.value.toArray(), [31 / 32, 0.5 / 32]);
+  post.setColorLut(undefined);
+  assert.equal(volume.value, fallback);
+  assert.equal(params.value.x, 0);
+  post.dispose();
+  lut.dispose();
+  scene.dispose();
+  material.dispose();
 });
 
 test('bloom uses pre-bias threshold, per-mip tint and normalized VPOST blend strengths', () => {

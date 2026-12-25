@@ -12,6 +12,7 @@ import { ALL_HEIGHTS, lowerFootprint, type FloorRange, type MapFloor } from './f
 import { exteriorPanels } from './exteriorPanels';
 import { FloorGeometry } from './floorGeometry';
 import { MapEffects } from './MapEffects';
+import { createColorLut } from './shaders/vpost';
 import { detailTextures, type DetailSlot, type DetailSlots, type TextureView } from './detailTextures';
 import { DEFAULT_QUALITY, TIERS, TRANSLUCENT_LAYER } from './quality';
 import { MAP_WIDTH, MapTransform } from './coords';
@@ -379,6 +380,7 @@ export class MapSandbox {
   private quality: RenderQuality = DEFAULT_QUALITY;
   private anisotropy = 1;
   lighting?: MapLighting;
+  colorLut?: ReturnType<typeof createColorLut>;
   readonly root = new Group();
   mapTransform = previewTransform();
   private readonly placeholder = createPlaceholder();
@@ -450,6 +452,18 @@ export class MapSandbox {
     try {
       const navMaskPromise = entry.navMaskUrl ? loadNavMask(entry.navMaskUrl, signal) : Promise.resolve(undefined);
       const gltfUrl = new URL(entry.glbUrl, window.location.href).href;
+      const lut = entry.lighting.colorLut;
+      if (lut) {
+        // Grade independently of geometry and detail downloads, including on Low.
+        void fetch(new URL(lut.uri, gltfUrl), { signal }).then(async response => {
+          if (!response.ok) throw new Error(`LUT HTTP ${response.status}`);
+          const data = await response.arrayBuffer();
+          signal.throwIfAborted();
+          this.colorLut = createColorLut(lut.size, data);
+        }).catch(error => {
+          if (!signal.aborted) console.warn('Unable to load map color correction', error);
+        });
+      }
       emit({ mapId: id, mapName, phase: 'downloading', loadedBytes: 0, totalBytes: entry.fileSizeBytes || 0, percent: 1 });
       const bytes = await fetchCachedBuffer(gltfUrl, signal, undefined, 'model/gltf+json');
       signal.throwIfAborted();
@@ -725,6 +739,8 @@ export class MapSandbox {
     this.floorGeometry = new FloorGeometry();
     this.diorama.uFloorRange.value.set(-UNBOUNDED_Z, UNBOUNDED_Z);
     this.request?.abort();
+    this.colorLut?.dispose();
+    this.colorLut = undefined;
     this.detail?.release();
     this.detail = undefined;
     this.effects.hasWater = false;

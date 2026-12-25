@@ -3,7 +3,8 @@ import type { SandboxFrame, SandboxTracer } from '../types/sandbox';
 import type { MapTransform } from './coords';
 import { Beacon, Fire, Grenade, Smoke, Tracer } from './effects';
 import { ActorAssets, Operator } from './Operator';
-import { disposeTree } from './resources';
+import { ContactShadows } from './contactShadows';
+import { disposeTree, radialTexture } from './resources';
 import { floorAt, floorName, type MapFloor } from './floors';
 import { arrangeLabels } from './labelLayout';
 
@@ -37,6 +38,7 @@ export class TacticalOverlay {
   private readonly projected = new Vector3();
   private readonly assets = new ActorAssets();
   private readonly players = new Pool(this.root, Operator);
+  private readonly contacts = new ContactShadows(radialTexture());
   private readonly grenades = new Pool(this.root, Grenade);
   private readonly smokes = new Pool(this.root, Smoke);
   private readonly fires = new Pool(this.root, Fire);
@@ -57,7 +59,7 @@ export class TacticalOverlay {
   private height = 0;
 
   constructor() {
-    this.root.add(this.bomb);
+    this.root.add(this.bomb, this.contacts);
     this.labels.style.cssText = 'position:absolute;inset:0;pointer-events:none;overflow:hidden';
   }
 
@@ -98,12 +100,17 @@ export class TacticalOverlay {
     this.root.visible = !!frame;
     if (!frame) return;
     const time = frame.matchTimeSec;
+    let contactsDirty = this.dirty || this.lastTransform !== transform;
     for (const p of frame.players) {
       const floor = this.floors.length > 1 ? floorName(this.floors[floorAt(this.floors, p.position.z)]) : '';
-      this.players.take().updatePlayer(this.assets, p, transform, time,
+      const actor = this.players.take();
+      const usedModel = actor.usesModel;
+      actor.updatePlayer(this.assets, p, transform, time,
         this.showLabels, this.showSightlines, floor, this.width < 600);
+      contactsDirty ||= usedModel !== actor.usesModel;
     }
     this.players.finish();
+    if (contactsDirty) this.contacts.sync(frame.players, this.players.items, transform.scale, key.position);
     if (this.dirty || this.lastTransform !== transform) {
       for (const g of frame.grenades) this.grenades.take().sync(g, transform);
       this.grenades.finish();

@@ -1,13 +1,13 @@
 import {
   BoxGeometry, BufferGeometry, CapsuleGeometry, Color, ConeGeometry, DoubleSide, Float32BufferAttribute, Group, MathUtils, Mesh,
-  MeshBasicMaterial, MeshStandardMaterial, Object3D, PlaneGeometry, RingGeometry, SphereGeometry, Vector3,
+  MeshBasicMaterial, MeshStandardMaterial, Object3D, RingGeometry, SphereGeometry, Vector3,
 } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { SandboxPlayer } from '../types/sandbox';
 import type { MapTransform } from './coords';
 import { HeldItem } from './HeldItem';
 import { LABEL_HEIGHT, type LabelAnchor } from './labelLayout';
-import { disposeTree, radialTexture } from './resources';
+import { disposeTree } from './resources';
 
 export const TEAM = { CT: '#3b82f6', T: '#f59e0b' };
 export const TEAM_LAYER = { CT: 5, T: 6 };
@@ -97,7 +97,8 @@ export class ActorAssets {
     }
     scene.traverse(node => {
       if (!(node instanceof Mesh)) return;
-      node.castShadow = node.receiveShadow = true;
+      // The cached sun map only redraws when the environment changes.
+      node.receiveShadow = true;
       if (key === 'ct' || key === 't') prepareAgent(node, asset);
     });
     this.models.set(key, { ...asset, scene });
@@ -295,10 +296,6 @@ export class Operator extends Group {
   private readonly bodies = new Map<string, AgentBody>();
   private silhouette?: Group;
   private maskLayer = 0;
-  private readonly contact = new Mesh(new PlaneGeometry(41, 32), new MeshBasicMaterial({
-    color: 0x000000, map: radialTexture(), transparent: true, depthWrite: false, opacity: .74,
-    polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
-  }));
   private readonly pulse = ring(43, 50);
   private readonly base = ring(28, 35);
   private readonly vision = new Mesh(new ConeGeometry(1, 1, 24, 1, true)
@@ -315,11 +312,10 @@ export class Operator extends Group {
       x: number, y: number, z: number) => {
       const mesh = new Mesh(geometry, material);
       mesh.position.set(x, y, z);
-      mesh.castShadow = mesh.receiveShadow = true;
+      mesh.receiveShadow = true;
       parent.add(mesh);
       return mesh;
     };
-    this.contact.rotation.x = -Math.PI / 2;
     this.standing.add(this.upper);
     this.upper.add(this.ct, this.t, this.aim);
     // Upper-body origin is the eye. Head and helmet both top out at eye + 8.
@@ -349,8 +345,10 @@ export class Operator extends Group {
       arm.quaternion.setFromUnitVectors(new Vector3(0, 1, 0), hand.clone().sub(elbow).normalize());
       part(this.aim, new SphereGeometry(2.8, 8, 6), dark, hand.x, hand.y, hand.z);
     }
-    this.add(this.standing, this.contact, this.base, this.pulse, this.vision, this.tag, this.item);
+    this.add(this.standing, this.base, this.pulse, this.vision, this.tag, this.item);
   }
+
+  get usesModel() { return !this.standing.visible; }
 
   updatePlayer(assets: ActorAssets, player: SandboxPlayer,
     transform: MapTransform, time: number, labels: boolean, sightlines: boolean, floor: string, compact: boolean) {
@@ -385,7 +383,6 @@ export class Operator extends Group {
       });
     }
     this.base.visible = alive;
-    this.contact.scale.x = alive ? 1 : 2.4;
     const color = TEAM[player.team];
     // scene/primitives.rs and replay_store/cadence.rs: 72/54 hull, 64/46 eye.
     const eye = 64 - 18 * duck;

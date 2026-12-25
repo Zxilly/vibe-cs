@@ -1,5 +1,5 @@
 import {
-  Color, DataTexture, LinearFilter, RGBAFormat, Texture, Vector2, Vector3, Vector4,
+  DataTexture, LinearFilter, RGBAFormat, Texture, Vector2, Vector3, Vector4,
 } from 'three/webgpu';
 import {
   Fn, If, clamp, cross, dFdx, dFdy, dot, float, frontFacing, max, min,
@@ -18,8 +18,6 @@ export function createDioramaCutUniforms() {
   const navMaskTex = texture(FALLBACK_NAV_MASK);
   return {
     uRoofCut: uniform(0).setGroup(renderGroup),
-    uFloorMinZ: uniform(-200).setGroup(renderGroup),
-    uBackfaceBase: uniform(new Color(0x16171a)).setGroup(renderGroup),
     uNavBoundsXY: uniform(new Vector4(0, 0, 1, 1)).setGroup(renderGroup),
     uNavRangeZ: uniform(new Vector2(0, 1)).setGroup(renderGroup),
     uClipBoxXY: uniform(new Vector4(-1e6, -1e6, 1e6, 1e6)).setGroup(renderGroup),

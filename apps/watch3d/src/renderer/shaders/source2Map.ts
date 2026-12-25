@@ -192,7 +192,7 @@ class Source2Lighting extends PhysicalLightingModel {
     if (!bakedRgb || wantReflections) super.indirect(builder);
     if (bakedRgb) {
       const indirect = reflectedLight.indirectDiffuse as Node<'vec3'>;
-      indirect.assign(diffuseContribution.mul(select(frontFacing, bakedRgb.mul(materialAO), vec3(1))));
+      indirect.assign(diffuseContribution.mul(bakedRgb));
     }
     const directSpec = reflectedLight.directSpecular as Node<'vec3'>;
     if (!this.surface.generic || this.surface.specular[0]) directSpec.mulAssign(materialAO);
@@ -408,13 +408,16 @@ function getSharedMapNodes(
     bakedAlpha = v.a;
   }
 
+  // Many inside-only ceilings are also the exterior roof seen from above.
+  // Keep the authored albedo, but never project interior radiance or the
+  // indoor sun mask onto the outside. Three flips the normal for DoubleSide.
+  if (bakedRgb) {
+    const sky = effects.uSkyColor.mul(clamp(normalLocal.z.mul(-0.5).add(0.5), 0, 1));
+    bakedRgb = select(frontFacing, bakedRgb.mul(materialAO), sky);
+  }
   const smokeVis = getSmokeVisibility(effects);
-  const sunVisibility = clamp(bakedAlpha.mul(smokeVis), 0, 1);
-
-  const heightFade = smoothstep(diorama.uFloorMinZ, diorama.uFloorMinZ.add(280), positionLocal.z);
-  const backRgb = diorama.uBackfaceBase.mul(mix(float(0.76), float(1.14), heightFade));
-
-  const colorNode = select(frontFacing, composedRgb.mul(tint.rgb), backRgb);
+  const sunVisibility = clamp(select(frontFacing, bakedAlpha, float(1)).mul(smokeVis), 0, 1);
+  const colorNode = composedRgb.mul(tint.rgb);
   const normalNode = normalMap(normalSample.xyz);
   const roughnessNode = clamp(materialRoughness.mul(normalSample.a), 0.04, 1);
   const metalnessNode = opts.metalAlpha ? clamp(composedAlpha, 0, 1) : materialMetalness;
@@ -511,10 +514,8 @@ export function createSource2MapMaterial(
     }
     const smokeVis = getSmokeVisibility(effects);
     const frontRgb = buildWaterColorNode(surface.water, effects, bakedRgb, bakedAlpha, smokeVis);
-    const heightFade = smoothstep(diorama.uFloorMinZ, diorama.uFloorMinZ.add(280), positionLocal.z);
-    const backRgb = diorama.uBackfaceBase.mul(mix(float(0.76), float(1.14), heightFade));
     mat.lights = false;
-    mat.colorNode = select(frontFacing, frontRgb, backRgb);
+    mat.colorNode = select(frontFacing, frontRgb, vec3(...surface.water.fogColor));
     mat.maskNode = getDioramaMask(diorama).and(createSightlineMask(diorama));
     return mat;
   }

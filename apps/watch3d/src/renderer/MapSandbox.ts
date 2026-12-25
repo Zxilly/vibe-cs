@@ -180,15 +180,6 @@ function fitMap(gltf: GLTF, entry?: MapEntry) {
   return new MapTransform(fitBounds, zUp, 1);
 }
 
-function backfaceColor(light?: MapLighting): Color {
-  const [r, g, b] = light?.groundColor ?? [0.22, 0.21, 0.2];
-  return new Color(
-    0.045 + Math.min(r, 0.6) * 0.09,
-    0.046 + Math.min(g, 0.6) * 0.085,
-    0.05 + Math.min(b, 0.6) * 0.08,
-  );
-}
-
 interface Environment {
   bufferView: number;
   size: number;
@@ -585,9 +576,6 @@ export class MapSandbox {
       });
 
       this.lighting = entry?.lighting;
-      const floorMinZ = entry?.playableBoundsMin?.[2] ?? entry?.boundsMin?.[2] ?? -200;
-      this.diorama.uFloorMinZ.value = floorMinZ;
-      this.diorama.uBackfaceBase.value.copy(backfaceColor(this.lighting));
       this.baseSlab = buildDioramaBase(transform, entry);
       this.textures = textures;
       this.scenes = gltf.scenes;

@@ -9,6 +9,7 @@ import { GLTFLoader, type GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import type { MapLighting, MapLoadProgress, MapManifest, MapManifestEntry, RenderQuality, Vec3, Vec3Tuple } from '../types/sandbox';
 import { ALL_HEIGHTS, lowerFootprint, type FloorRange, type MapFloor } from './floors';
+import { exteriorPanels } from './exteriorPanels';
 import { FloorGeometry } from './floorGeometry';
 import { MapEffects } from './MapEffects';
 import { detailTextures, type DetailSlot, type DetailSlots, type TextureView } from './detailTextures';
@@ -530,6 +531,8 @@ export class MapSandbox {
       const converted = new Map<MeshStandardMaterial, MeshStandardNodeMaterial>();
 
       const revealQueue: Mesh[] = [];
+      const exterior = exteriorPanels(id, textures);
+      if (exterior.length) scene.children[0].add(...exterior);
       scene.traverse((node) => {
         node.updateMatrix();
         node.matrixAutoUpdate = false;

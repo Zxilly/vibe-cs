@@ -27,7 +27,7 @@ async function fixture(t, { revision = 'aabbccdd', waitForRead, waitForDecode } 
     })),
   };
   t.mock.method(globalThis, 'fetch', async url => {
-    assert.equal(url.href, 'https://example.org/maps/quality.json.gz');
+    assert.equal(url.href, 'https://example.org/maps/quality.glbuf');
     return new Response(gzipSync(JSON.stringify(index)));
   });
   const closed = [];

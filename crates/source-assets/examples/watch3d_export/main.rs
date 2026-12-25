@@ -132,7 +132,7 @@ fn lighting(scene: &NativeMapScene) -> Result<serde_json::Value> {
 fn write_quality(output: &Path, quality: &serde_json::Value) -> Result<()> {
     let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
     serde_json::to_writer(&mut encoder, quality)?;
-    fs::write(output.join("quality.json.gz"), encoder.finish()?)?;
+    fs::write(output.join("quality.glbuf"), encoder.finish()?)?;
     Ok(())
 }
 

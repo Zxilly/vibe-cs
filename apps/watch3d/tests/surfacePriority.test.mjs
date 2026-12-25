@@ -20,7 +20,7 @@ async function shot(t, tiles, budget = tiles.length) {
     })),
   };
   t.mock.method(globalThis, 'fetch', async url => {
-    assert.equal(url.pathname, '/maps/quality.json.gz');
+    assert.equal(url.pathname, '/maps/quality.glbuf');
     return new Response(gzipSync(JSON.stringify(index)));
   });
   const slots = new Map(tiles.map(({ slot = 'map' }, material) => {

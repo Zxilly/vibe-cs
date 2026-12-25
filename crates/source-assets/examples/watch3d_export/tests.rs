@@ -70,7 +70,7 @@ fn quality_index_round_trips_as_a_standalone_gzip_file() {
         "cells": [[0, 0, -16, 20, 512, 64, 0, -32, 0]]
     });
     super::write_quality(dir.path(), &quality).unwrap();
-    let file = std::fs::File::open(dir.path().join("quality.json.gz")).unwrap();
+    let file = std::fs::File::open(dir.path().join("quality.glbuf")).unwrap();
     let decoded: Value = serde_json::from_reader(flate2::read::GzDecoder::new(file)).unwrap();
     assert_eq!(decoded, quality);
 }

@@ -98,8 +98,8 @@ mips when available. High and Ultra can upgrade these to 1024 and 512 px,
 respectively. A missing higher mip costs no extra download. The exporter
 preserves linear normal, roughness and occlusion channels losslessly and
 groups independently decodable images into roughly 512 KiB files.
-Serve the map's `quality.json.gz` as a standalone gzip file
-(`Content-Type: application/gzip`, no `Content-Encoding`). The browser
+Serve the map's `quality.glbuf` as a standalone gzip file
+(`Content-Type: application/octet-stream`, no `Content-Encoding`). The browser
 decompresses the index and verifies the scene revision before using it.
 
 For close shots, `surfaceStream.ts` ranks 256-unit cells by projected

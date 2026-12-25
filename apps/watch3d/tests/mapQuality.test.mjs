@@ -51,7 +51,7 @@ for (const { id, glbUrl, sceneRevision } of maps) {
     const scene = new URL(glbUrl.slice(1), assets);
     const data = readFileSync(scene);
     const gltf = JSON.parse(data);
-    const index = JSON.parse(gunzipSync(readFileSync(new URL('quality.json.gz', scene))));
+    const index = JSON.parse(gunzipSync(readFileSync(new URL('quality.glbuf', scene))));
     assert.equal(sceneRevision, crc32(data).toString(16).padStart(8, '0'));
     assert.equal(index.sceneRevision, sceneRevision);
     const { cells, textures } = index;

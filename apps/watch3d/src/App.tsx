@@ -204,6 +204,7 @@ export function App() {
         canvasContainerRef={canvasContainerRef}
         videoRef={videoRef}
         rendererMounted={rendererMounted}
+        onRetryMap={() => void rendererRef.current?.setMap(useWatchStore.getState().selectedMapId)}
       />
       <TopBar onConnect={connectStreams} />
       <FloorPicker />

@@ -14,6 +14,7 @@ import { FloorGeometry } from './floorGeometry';
 import { MapEffects } from './MapEffects';
 import { createColorLut } from './shaders/vpost';
 import { detailTextures, type DetailSlot, type DetailSlots, type TextureView } from './detailTextures';
+import { EmptyMapResponse, fetchCachedBuffer } from './mapBuffers';
 import { SurfaceStream, type SurfaceSlots } from './surfaceStream';
 import { DEFAULT_QUALITY, TIERS, TRANSLUCENT_LAYER } from './quality';
 import { MAP_WIDTH, MapTransform } from './coords';
@@ -28,18 +29,7 @@ import {
 type MapEntry = MapManifestEntry & { coordSystem?: string };
 
 const MAP_ASSET_BASE = (import.meta.env.VITE_MAP_ASSET_BASE_URL || '').replace(/\/$/, '');
-const MAP_CACHE_NAME = 'watch3d-maps-v1';
 const PLAYABLE_FIT_PAD = 320;
-
-let mapCachePromise: Promise<Cache | undefined> | undefined;
-function openMapCache(): Promise<Cache | undefined> {
-  if (!mapCachePromise) {
-    mapCachePromise = typeof caches !== 'undefined'
-      ? caches.open(MAP_CACHE_NAME).catch(() => undefined)
-      : Promise.resolve(undefined);
-  }
-  return mapCachePromise;
-}
 
 function resolveMapAssetUrl(pathOrUrl: string): string {
   if (/^https?:\/\//i.test(pathOrUrl)) return pathOrUrl;
@@ -53,96 +43,18 @@ async function lookupMap(id: string, signal: AbortSignal): Promise<MapEntry | un
   const manifest: Partial<MapManifest> = await response.json();
   const entry = manifest.maps?.find((map) => map.id === id);
   if (entry) {
-    const versioned = (path: string) => {
-      const url = new URL(resolveMapAssetUrl(path), window.location.href);
-      url.searchParams.set('scene', entry.sceneRevision);
-      return url.href;
-    };
     return {
       ...entry,
-      glbUrl: versioned(entry.glbUrl),
-      navMaskUrl: entry.navMaskUrl ? versioned(entry.navMaskUrl) : undefined,
+      glbUrl: resolveMapAssetUrl(entry.glbUrl),
+      navMaskUrl: entry.navMaskUrl ? resolveMapAssetUrl(entry.navMaskUrl) : undefined,
       coordSystem: manifest.coordSystem,
     };
   }
 }
 
-async function fetchBufferWithProgress(
-  url: string,
-  signal: AbortSignal,
-  onDelta: (deltaBytes: number) => void,
-): Promise<ArrayBuffer> {
-  // Keep the revision in Cache Storage, but preserve the .glbuf suffix on
-  // the wire. Some download managers intercept suffixed URLs with HTTP 204.
-  const network = new URL(url);
-  const versioned = network.pathname.endsWith('.glbuf') && network.searchParams.has('scene');
-  if (versioned) network.searchParams.delete('scene');
-  const res = await fetch(network, { signal, cache: versioned ? 'no-cache' : 'default' });
-  if (!res.ok || res.status === 204) throw new Error(`HTTP ${res.status} for ${url}`);
-  const reader = res.body?.getReader();
-  if (!reader) {
-    const buf = await res.arrayBuffer();
-    onDelta(buf.byteLength);
-    return buf;
-  }
-  const chunks: Uint8Array[] = [];
-  let received = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value) {
-      chunks.push(value);
-      received += value.byteLength;
-      onDelta(value.byteLength);
-    }
-  }
-  const merged = new Uint8Array(received);
-  let offset = 0;
-  for (const chunk of chunks) {
-    merged.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return merged.buffer;
-}
-
-async function fetchCachedBuffer(
-  url: string,
-  signal: AbortSignal,
-  onDelta?: (deltaBytes: number) => void,
-  contentType = 'application/octet-stream',
-): Promise<ArrayBuffer> {
-  const cache = await openMapCache();
-  signal.throwIfAborted();
-  if (cache) {
-    try {
-      const hit = await cache.match(url);
-      if (hit && hit.ok) {
-        const buf = await hit.arrayBuffer();
-        signal.throwIfAborted();
-        if (buf.byteLength > 0) {
-          onDelta?.(buf.byteLength);
-          return buf;
-        }
-      }
-    } catch {
-      // Ignore cache read errors and fall through to network.
-    }
-  }
-  const buf = await fetchBufferWithProgress(url, signal, onDelta ?? (() => {}));
-  if (cache && buf.byteLength > 0) {
-    void cache.put(
-      url,
-      new Response(buf, {
-        headers: { 'Content-Type': contentType, 'Cache-Control': 'public, max-age=31536000, immutable' },
-      }),
-    ).catch(() => {});
-  }
-  return buf;
-}
-
-async function loadNavMask(url: string, signal: AbortSignal): Promise<Texture | undefined> {
+async function loadNavMask(url: string, signal: AbortSignal, revision: string): Promise<Texture | undefined> {
   try {
-    const buf = await fetchCachedBuffer(url, signal, undefined, 'image/png');
+    const buf = await fetchCachedBuffer(new URL(url, location.href).href, signal, { revision, contentType: 'image/png' });
     signal.throwIfAborted();
     const objUrl = URL.createObjectURL(new Blob([buf], { type: 'image/png' }));
     try {
@@ -286,6 +198,7 @@ class MapDetail {
   private near = false;
   private readonly views: Map<number, TextureView>;
   private readonly url: URL;
+  private readonly byteLength: number;
   private readonly capture: Environment;
   private readonly environmentView: TextureView;
   private readonly directional: number | null;
@@ -293,7 +206,8 @@ class MapDetail {
   private request?: AbortController;
   private anisotropy = 1;
 
-  constructor(gltf: GLTF, slots: DetailSlots[], base: string, private readonly effects: MapEffects) {
+  constructor(gltf: GLTF, slots: DetailSlots[], base: string, private readonly revision: string,
+    private readonly effects: MapEffects) {
     const json = gltf.parser.json;
     const { environment } = json.scenes[0].extras;
     const { directional, views } = detailTextures(json, slots);
@@ -301,8 +215,9 @@ class MapDetail {
     this.views = views;
     this.capture = environment;
     this.environmentView = json.bufferViews[environment.bufferView];
-    this.url = new URL(json.buffers[json.bufferViews[environment.bufferView].buffer].uri, base);
-    this.url.search = new URL(base).search;
+    const buffer = json.buffers[this.environmentView.buffer];
+    this.url = new URL(buffer.uri, base);
+    this.byteLength = buffer.byteLength;
   }
 
   async update(quality: RenderQuality, anisotropy: number) {
@@ -317,7 +232,7 @@ class MapDetail {
     const { signal } = request;
     const textures: Texture[] = [];
     try {
-      const buffer = await fetchCachedBuffer(this.url.href, signal);
+      const buffer = await fetchCachedBuffer(this.url.href, signal, { revision: this.revision, byteLength: this.byteLength });
       signal.throwIfAborted();
       const images = new Map<number, Texture>();
       const results = await Promise.allSettled(Array.from(this.views, async ([i, view]) => {
@@ -376,7 +291,7 @@ class MapDetail {
     }
     if (this.request) return false;
     this.near = true;
-    this.stream ??= new SurfaceStream(this.url, this.materials, fetchCachedBuffer);
+    this.stream ??= new SurfaceStream(this.url, this.revision, this.materials, fetchCachedBuffer);
     return this.stream.update(now, camera, transform, height, range, clip, budget);
   }
 
@@ -466,9 +381,16 @@ export class MapSandbox {
       if (!signal.aborted) this.onProgress?.(progress);
     };
     emit({ mapId: id, mapName: id, phase: 'manifest', loadedBytes: 0, totalBytes: 0, percent: 0 });
+    const fail = (mapName: string, error: unknown) => {
+      if (signal.aborted) return;
+      this.selected = undefined;
+      this.placeholder.visible = true;
+      emit({ mapId: id, mapName, phase: 'error', emptyHost: error instanceof EmptyMapResponse ? error.host : undefined });
+      console.warn(`Unable to load map ${id}`, error);
+    };
     const entry = await lookupMap(id, signal).catch(() => undefined);
     if (signal.aborted || !entry) {
-      emit(null);
+      fail(id, new Error('Missing map manifest entry'));
       return;
     }
     const mapName = entry.name || id;
@@ -484,7 +406,8 @@ export class MapSandbox {
     const blobUrls: string[] = [];
     let gltf: GLTF | undefined;
     try {
-      const navMaskPromise = entry.navMaskUrl ? loadNavMask(entry.navMaskUrl, signal) : Promise.resolve(undefined);
+      const revision = entry.sceneRevision;
+      const navMaskPromise = entry.navMaskUrl ? loadNavMask(entry.navMaskUrl, signal, revision) : Promise.resolve(undefined);
       const gltfUrl = new URL(entry.glbUrl, window.location.href).href;
       const lut = entry.lighting.colorLut;
       if (lut) {
@@ -499,7 +422,7 @@ export class MapSandbox {
         });
       }
       emit({ mapId: id, mapName, phase: 'downloading', loadedBytes: 0, totalBytes: entry.fileSizeBytes || 0, percent: 1 });
-      const bytes = await fetchCachedBuffer(gltfUrl, signal, undefined, 'model/gltf+json');
+      const bytes = await fetchCachedBuffer(gltfUrl, signal, { revision, contentType: 'model/gltf+json' });
       signal.throwIfAborted();
 
       const baseDir = new URL('.', gltfUrl);
@@ -521,20 +444,19 @@ export class MapSandbox {
         const urlMap = new Map<string, string>();
         const group = new AbortController();
         const download = AbortSignal.any([signal, group.signal]);
+        const onDelta = (delta: number) => {
+          if (download.aborted) return;
+          loadedBytes += delta;
+          const now = performance.now();
+          if (now - lastEmit >= 80 || loadedBytes >= totalBytes) {
+            lastEmit = now;
+            const percent = totalBytes > 0 ? Math.min(99, Math.round((loadedBytes / totalBytes) * 100)) : 0;
+            emit({ mapId: id, mapName, phase: 'downloading', loadedBytes, totalBytes, percent });
+          }
+        };
         await Promise.all(requiredBuffers.map(async (b) => {
           const absUrl = new URL(b.uri, baseDir).href;
-          const url = new URL(absUrl);
-          url.search = new URL(gltfUrl).search;
-          const buf = await fetchCachedBuffer(url.href, download, (delta) => {
-            if (download.aborted) return;
-            loadedBytes += delta;
-            const now = performance.now();
-            if (now - lastEmit >= 80 || loadedBytes >= totalBytes) {
-              lastEmit = now;
-              const percent = totalBytes > 0 ? Math.min(99, Math.round((loadedBytes / totalBytes) * 100)) : 0;
-              emit({ mapId: id, mapName, phase: 'downloading', loadedBytes, totalBytes, percent });
-            }
-          });
+          const buf = await fetchCachedBuffer(absUrl, download, { revision, byteLength: b.byteLength, onDelta });
           download.throwIfAborted();
           const blobUrl = URL.createObjectURL(new Blob([buf], { type: 'application/octet-stream' }));
           blobUrls.push(blobUrl);
@@ -582,7 +504,7 @@ export class MapSandbox {
       textures[scene.userData.lightMap].channel = 1;
       tune(textures, this.anisotropy);
       const transform = fitMap(gltf, entry);
-      const detail = new MapDetail(gltf, slots, gltfUrl, this.effects);
+      const detail = new MapDetail(gltf, slots, gltfUrl, revision, this.effects);
       const converted = new Map<MeshStandardMaterial, MeshStandardNodeMaterial>();
 
       const revealQueue: Mesh[] = [];
@@ -717,8 +639,7 @@ export class MapSandbox {
       }
     } catch (error) {
       disposeMap(gltf?.scenes ?? [], textures);
-      emit(null);
-      if (!signal.aborted) console.error(`Unable to load map ${id}:`, error instanceof Error ? error.stack : error);
+      fail(mapName, error);
     } finally {
       signal.removeEventListener('abort', abort);
       for (const url of blobUrls) URL.revokeObjectURL(url);

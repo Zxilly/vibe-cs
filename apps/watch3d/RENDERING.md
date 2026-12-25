@@ -114,7 +114,16 @@ Above Low, the composite samples eight neighbors in the scene depth
 buffer within a 30-unit radius with a 0.5-unit bias. This approximates
 native indirect-light occlusion on the combined HDR color with a 28%
 attenuation cap. Player soles and short body shadows use a separate
-instanced draw. Only static casters enter the cached sun map.
+draw that updates only the changed quad vertices. Only static casters
+enter the cached sun map.
+
+Keep `.glbuf` request URLs free of query parameters. IDM can take over a
+query-suffixed buffer and return HTTP 204 to the browser. The scene
+revision belongs in the Cache Storage key. On a cache miss the browser
+revalidates the original file URL. Empty and truncated buffers are
+rejected before caching or decoding. Run
+`node scripts/check-map-download.mjs 5178 ./download-test` against Vite
+to inject a 204 and check recovery, cache contents and HD requests.
 
 ## Reproducing the profile
 

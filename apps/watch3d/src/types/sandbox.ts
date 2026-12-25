@@ -9,14 +9,12 @@ export type TeamSide = 'CT' | 'T';
 export type CameraPreset = 'stream' | 'sandbox' | 'free' | 'overhead';
 export type RenderQuality = 'low' | 'medium' | 'high' | 'ultra';
 
-export interface MapLoadProgress {
-  mapId: string;
-  mapName: string;
+export type MapLoadProgress = { mapId: string; mapName: string } & ({
   phase: 'manifest' | 'downloading' | 'decoding' | 'detail';
   loadedBytes: number;
   totalBytes: number;
   percent: number;
-}
+} | { phase: 'error'; emptyHost?: string });
 
 export type CstvSourcePreset = 'singapore-a' | 'singapore-b' | 'custom' | 'demo';
 

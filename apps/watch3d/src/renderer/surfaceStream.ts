@@ -63,11 +63,13 @@ function rank(index: Index, materials: Entry[][], camera: PerspectiveCamera, tra
   }
 }
 
-type ReadPack = (url: string, signal: AbortSignal) => Promise<ArrayBuffer>;
+type ReadPack = (url: string, signal: AbortSignal, options: { byteLength: number }) => Promise<ArrayBuffer>;
 
 /** One stream per loaded map. Keep the base images intact for instant eviction. */
 export class SurfaceStream {
   private readonly url: URL;
+  private readonly revision: string;
+  private readonly packSizes = new Map<string, number>();
   private readonly read: ReadPack;
   private readonly bindings: Map<MeshStandardNodeMaterial, SurfaceSlots>;
   private readonly entries = new Map<number, Entry>();
@@ -85,8 +87,9 @@ export class SurfaceStream {
   private range?: FloorRange;
   private settled = false;
 
-  constructor(url: URL, bindings: Map<MeshStandardNodeMaterial, SurfaceSlots>, read: ReadPack) {
+  constructor(url: URL, revision: string, bindings: Map<MeshStandardNodeMaterial, SurfaceSlots>, read: ReadPack) {
     this.url = url;
+    this.revision = revision;
     this.bindings = bindings;
     this.read = read;
   }
@@ -95,13 +98,15 @@ export class SurfaceStream {
     const request = this.loading = new AbortController();
     try {
       const url = new URL('quality.json', this.url);
-      url.search = this.url.search;
-      const response = await fetch(url, { signal: request.signal });
+      const response = await fetch(url, { signal: request.signal, cache: 'no-cache' });
       if (!response.ok) throw new Error(`Texture index HTTP ${response.status}`);
       const index: Index = await response.json();
       request.signal.throwIfAborted();
-      if (index.sceneRevision !== url.searchParams.get('scene')) throw new Error('Mismatched map texture index');
+      if (index.sceneRevision !== this.revision) throw new Error('Mismatched map texture index');
       const views = new Map(index.textures.map(view => [view.texture, view]));
+      for (const { uri, offset, length } of index.textures) {
+        this.packSizes.set(uri, Math.max(this.packSizes.get(uri) ?? 0, offset + length));
+      }
       for (const [mat, slots] of this.bindings) {
         if (slots.cells) index.cells.push(...slots.cells);
         const surface = mat as Surface;
@@ -143,7 +148,7 @@ export class SurfaceStream {
     this.active.set(uri, request);
     const { signal } = request;
     try {
-      const buffer = await this.read(new URL(uri, this.url).href, signal);
+      const buffer = await this.read(new URL(uri, this.url).href, signal, { byteLength: this.packSizes.get(uri)! });
       for (const entry of entries) {
         if (signal.aborted || !this.wanted.has(entry)) continue;
         const { offset, length, mimeType, width, height } = entry.view;

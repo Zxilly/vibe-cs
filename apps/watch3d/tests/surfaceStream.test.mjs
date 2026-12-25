@@ -26,7 +26,7 @@ function fixture(t, revision = 'aabbccdd') {
     })),
   };
   t.mock.method(globalThis, 'fetch', async url => {
-    assert.equal(url.href, 'https://example.org/maps/quality.json?scene=aabbccdd');
+    assert.equal(url.href, 'https://example.org/maps/quality.json');
     return Response.json(index);
   });
   const closed = [];
@@ -45,8 +45,9 @@ function fixture(t, revision = 'aabbccdd') {
   const layered = { s2LayerMap: bases[0] };
   slots.set(layered, { material: 4, layer: 0 });
   const reads = [];
-  const stream = new SurfaceStream(new URL('https://example.org/maps/detail.glbuf?scene=aabbccdd'),
-    slots, async (url, signal) => {
+  const stream = new SurfaceStream(new URL('https://example.org/maps/detail.glbuf'), 'aabbccdd',
+    slots, async (url, signal, { byteLength }) => {
+      assert.equal(byteLength, 4);
       reads.push({ url, signal });
       return new Uint8Array([0, 1, 2, 3]).buffer;
     });

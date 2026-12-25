@@ -54,7 +54,7 @@ fn main() -> Result<()> {
         let package = VpkArchive::open(store.map_package_path(id)?)?;
         let playable = bounds::playable(&package.read(&format!("maps/{id}.nav"))?)?;
         let radar = store.extract_radar_overview(id)?.radar_transform()?;
-        let (size, bounds, lighting) = export(&store, id, &output.join(id))?;
+        let (size, bounds, lighting, revision) = export(&store, id, &output.join(id))?;
         let min = playable.min[2];
         let max = playable.max[2];
         let floors = if id == "de_nuke" {
@@ -69,6 +69,7 @@ fn main() -> Result<()> {
         maps.push(json!({
             "id": id, "name": name, "glbUrl": format!("/maps/{id}/scene.gltf"),
             "fileSizeBytes": size,
+            "sceneRevision": revision,
             "lighting": lighting,
             "boundsMin": bounds.min, "boundsMax": bounds.max, "center": bounds.center(),
             "playableBoundsMin": playable.min, "playableBoundsMax": playable.max,
@@ -129,7 +130,7 @@ fn export(
     store: &Cs2AssetStore,
     id: &str,
     output: &Path,
-) -> Result<(usize, Bounds, serde_json::Value)> {
+) -> Result<(usize, Bounds, serde_json::Value, String)> {
     println!("{id}: loading");
     let mut sources = store.map_scene_sources(id)?;
     sources.sky = None;
@@ -162,14 +163,14 @@ fn export(
     lighting["colorLut"] = lighting::write_color_lut(output, &scene)?;
     let textures = images.write_hd(&scene.textures, output)?;
     let cells = demand::cells(&batches, &scene.materials, &writer.materials);
-    // Keep both the spatial index and the high mips outside the initial glTF.
-    let quality = json!({"textures": textures, "cells": cells});
-    fs::write(output.join("quality.json"), serde_json::to_vec(&quality)?)?;
     images.write(&mut writer, &scene.textures)?;
     let extras = lighting::write(&mut writer, &scene)?;
     geometry::write(&mut writer, &batches, &scene.materials)?;
     let bounds = writer.bounds;
-    let size = writer.finish(output, id, &extras)?;
+    let (size, revision) = writer.finish(output, id, &extras)?;
+    // A texture number or cell is meaningful only for this glTF layout.
+    let quality = json!({"sceneRevision": revision, "textures": textures, "cells": cells});
+    fs::write(output.join("quality.json"), serde_json::to_vec(&quality)?)?;
     println!("{id}: {size} bytes");
-    Ok((size, bounds, lighting))
+    Ok((size, bounds, lighting, revision))
 }

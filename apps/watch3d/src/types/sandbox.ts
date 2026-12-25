@@ -215,6 +215,7 @@ export interface MapManifestEntry {
   id: string;
   name: string;
   glbUrl: string;
+  sceneRevision: string;
   fileSizeBytes: number;
   boundsMin: Vec3Tuple;
   boundsMax: Vec3Tuple;

@@ -29,6 +29,7 @@
       ],
       "glbUrl": "/maps/de_ancient/scene.gltf",
       "id": "de_ancient",
+      "sceneRevision": "facb4798",
       "lighting": {
         "bloom": {
           "add_strength": 0.16300000250339508,
@@ -222,6 +223,7 @@
       ],
       "glbUrl": "/maps/de_anubis/scene.gltf",
       "id": "de_anubis",
+      "sceneRevision": "3fceee34",
       "lighting": {
         "bloom": {
           "add_strength": 0,
@@ -419,6 +421,7 @@
       ],
       "glbUrl": "/maps/de_cache/scene.gltf",
       "id": "de_cache",
+      "sceneRevision": "dbd79b20",
       "lighting": {
         "bloom": {
           "add_strength": 0,
@@ -612,6 +615,7 @@
       ],
       "glbUrl": "/maps/de_dust2/scene.gltf",
       "id": "de_dust2",
+      "sceneRevision": "73468862",
       "lighting": {
         "bloom": {
           "add_strength": 0,
@@ -792,6 +796,7 @@
       ],
       "glbUrl": "/maps/de_inferno/scene.gltf",
       "id": "de_inferno",
+      "sceneRevision": "ac9390a2",
       "lighting": {
         "bloom": {
           "add_strength": 0.119999997317791,
@@ -989,6 +994,7 @@
       ],
       "glbUrl": "/maps/de_mirage/scene.gltf",
       "id": "de_mirage",
+      "sceneRevision": "4bed5b9f",
       "lighting": {
         "bloom": {
           "add_strength": 0,
@@ -1174,6 +1180,7 @@
       ],
       "glbUrl": "/maps/de_nuke/scene.gltf",
       "id": "de_nuke",
+      "sceneRevision": "d324caa0",
       "lighting": {
         "bloom": {
           "add_strength": 0,

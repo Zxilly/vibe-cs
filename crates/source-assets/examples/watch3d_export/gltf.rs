@@ -98,7 +98,12 @@ impl Writer {
         Ok(self.views.len() - 1)
     }
 
-    pub(super) fn finish(mut self, path: &Path, id: &str, extras: &Value) -> Result<usize> {
+    pub(super) fn finish(
+        mut self,
+        path: &Path,
+        id: &str,
+        extras: &Value,
+    ) -> Result<(usize, String)> {
         if self.primitives.is_empty() || self.images.is_empty() {
             return Err("empty scene".into());
         }
@@ -151,6 +156,6 @@ impl Writer {
             fs::write(path.join(meta["uri"].as_str().unwrap()), chunk)?;
         }
         fs::write(path.join("scene.gltf"), &text)?;
-        Ok(size + text.len())
+        Ok((size + text.len(), format!("{:08x}", crc32fast::hash(&text))))
     }
 }

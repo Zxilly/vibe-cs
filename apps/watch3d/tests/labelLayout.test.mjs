@@ -3,8 +3,15 @@ import test from 'node:test';
 import { arrangeLabels, LABEL_HEIGHT } from '../src/renderer/labelLayout.ts';
 
 function anchor(anchorX, anchorY, important = false) {
-  return { anchorX, anchorY, important, placed: false, dx: 0, dy: 0 };
+  return { anchorX, anchorY, footX: anchorX, footY: anchorY, important, placed: false, dx: 0, dy: 0 };
 }
+
+test('a close-up nameplate clears the projected torso when there is no space above', () => {
+  const player = { ...anchor(250, 75), footY: 145 };
+  arrangeLabels([player], 120, 60, 440, 520);
+  assert.ok(player.placed);
+  assert.ok(player.anchorY + player.dy - LABEL_HEIGHT / 2 >= player.footY + 7 || Math.abs(player.dx) > 77);
+});
 
 test('the first nameplate leaves room for a later player marker', () => {
   const first = anchor(250, 250);

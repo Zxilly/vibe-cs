@@ -171,6 +171,11 @@ export class TacticalOverlay {
       }
       tag.anchorX = (1 + point.x) * width / 2;
       tag.anchorY = (1 - point.y) * height / 2;
+      // In a director shot the torso can be dozens of pixels below the tag.
+      // In the wide view the team marker is the entire exclusion area.
+      if (!wide) point.setFromMatrixPosition(player.matrixWorld).project(camera);
+      tag.footX = (1 + point.x) * width / 2;
+      tag.footY = (1 - point.y) * height / 2;
       tags.push(tag);
     }
     arrangeLabels(tags, tagWidth, this.top, this.bottom, this.right);

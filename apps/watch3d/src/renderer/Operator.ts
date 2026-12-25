@@ -171,6 +171,8 @@ const WEAPON_SHORT: Record<string, string> = {
 class Tag extends Object3D implements LabelAnchor {
   anchorX = 0;
   anchorY = 0;
+  footX = 0;
+  footY = 0;
   dx = 0;
   dy = 0;
   important = false;
@@ -255,7 +257,9 @@ class Tag extends Object3D implements LabelAnchor {
   }
 
   sync(player: SandboxPlayer, floor: string, compact: boolean) {
-    const item = compact ? '' : player.activeWeapon;
+    const badge = player.isPlanting ? 'PLANT' : player.isDefusing ? 'DEFUSE' : player.hasBomb ? 'C4' : '';
+    const item = compact || (badge && floor) || (badge && /^(weapon_)?c4$/i.test(player.activeWeapon))
+      ? '' : player.activeWeapon;
     if (this.lastName !== player.name || this.lastWeapon !== item) {
       this.lastName = player.name;
       this.lastWeapon = item;
@@ -263,7 +267,6 @@ class Tag extends Object3D implements LabelAnchor {
       const weapon = WEAPON_SHORT[raw] ?? raw;
       this.title.textContent = weapon ? `${player.name} · ${weapon}` : player.name;
     }
-    const badge = player.isPlanting ? 'PLANT' : player.isDefusing ? 'DEFUSE' : player.hasBomb ? 'C4' : '';
     this.important = !!badge;
     if (this.lastBadge !== badge) this.badge.textContent = this.lastBadge = badge;
     if (this.lastLevel !== floor) this.level.textContent = this.lastLevel = floor;

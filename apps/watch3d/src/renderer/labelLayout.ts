@@ -3,6 +3,8 @@ export const LABEL_HEIGHT = 26;
 export interface LabelAnchor {
   anchorX: number;
   anchorY: number;
+  footX: number;
+  footY: number;
   important: boolean;
   placed: boolean;
   dx: number;
@@ -30,8 +32,11 @@ export function arrangeLabels(tags: LabelAnchor[], width: number, top: number, b
         if (y < top + 16 || y > bottom - 16) continue;
         for (let j = 0; j < tags.length; j++) {
           const other = tags[j];
-          if (Math.abs(other.anchorX - x) < half + 7 &&
-              Math.abs(other.anchorY - y) < LABEL_HEIGHT / 2 + 7) continue candidate;
+          const pad = Math.max(7, Math.abs(other.footY - other.anchorY) * 0.25);
+          if (x + half > Math.min(other.anchorX, other.footX) - pad &&
+              x - half < Math.max(other.anchorX, other.footX) + pad &&
+              y + LABEL_HEIGHT / 2 > Math.min(other.anchorY, other.footY) - 7 &&
+              y - LABEL_HEIGHT / 2 < Math.max(other.anchorY, other.footY) + 7) continue candidate;
           if (j < i && other.placed && Math.abs(other.anchorX + other.dx - x) < width + 3 &&
               Math.abs(other.anchorY + other.dy - y) < LABEL_HEIGHT + 5) continue candidate;
         }

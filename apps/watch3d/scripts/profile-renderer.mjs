@@ -20,6 +20,14 @@ const browser = await chromium.launch({
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
   const failures = [];
+  const packs = new Set();
+  let streamedBytes = 0;
+  page.on('response', response => {
+    if (/\/hd-[\da-f]+\.glbuf$/i.test(response.url()) && response.ok()) {
+      packs.add(response.url());
+      streamedBytes += Number(response.headers()['content-length'] || 0);
+    }
+  });
   page.on('pageerror', err => failures.push(err.message));
   page.on('console', msg => {
     if (msg.type() === 'error' || /GPUValidationError|GPUDeviceLost/.test(msg.text())) failures.push(msg.text());
@@ -76,7 +84,7 @@ try {
       tracers: [], bomb: null, score: { ...store.getState().matchScore, mapName: 'de_nuke' },
     };
     window.sample = (n, active, warmup = 40) => new Promise(resolve => {
-      let i = -warmup, last = 0;
+      let i = -warmup, last = performance.now();
       const samples = [];
       function step() {
         const now = performance.now();
@@ -94,11 +102,12 @@ try {
     });
   });
 
-  async function measure(label, active) {
-    const samples = await page.evaluate(active => sample(240, active), active);
+  async function measure(label, active, warmup = 40) {
+    const samples = await page.evaluate(([moving, skip]) => sample(240, moving, skip), [active, warmup]);
     const sorted = samples.toSorted((a, b) => a - b);
     const mean = samples.reduce((a, b) => a + b) / samples.length;
-    const summary = { mean, p50: sorted[119], p95: sorted[227], max: sorted.at(-1), fps: 1000 / mean };
+    const summary = { mean, p50: sorted[119], p95: sorted[227], max: sorted.at(-1), fps: 1000 / mean,
+      slowFrames: samples.filter(ms => ms > 1000 / 60).length, packs: packs.size, streamedBytes };
     console.log(label, summary);
     report[label] = { ...summary, samples };
     await page.screenshot({ path: join(out, label + '.png') });
@@ -145,6 +154,19 @@ try {
     await page.waitForTimeout(2000);
     if (await page.evaluate(() => arena.tactical.frame.players.length !== 5)) throw new Error('Wrong lower slice');
     await measure('lower', true);
+    // Walk the camera down to the B site. Sample the transition too, so
+    // texture uploads and any pipeline rebuilds cannot hide in the warmup.
+    await page.evaluate(() => {
+      const { rig, sandbox } = arena;
+      rig.setCameraPreset('free');
+      const target = sandbox.mapTransform.source2ToSandbox({ x: 720, y: -975, z: -735 });
+      rig.controls.target.copy(target);
+      rig.goal.position.setFromSphericalCoords(sandbox.mapTransform.scale * 370, 0.6, 0.32).add(target);
+      rig.controls.update();
+    });
+    await measure('approach', true, 0);
+    await page.waitForTimeout(2100);
+    await measure('close', true);
   }
   if (failures.length) throw new Error(failures.slice(0, 3).join('\n'));
   await writeFile(join(out, 'timing.json'), JSON.stringify(report, null, 2));

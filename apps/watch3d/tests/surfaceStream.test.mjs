@@ -10,7 +10,7 @@ const bottom = { minZ: -Infinity, maxZ: 50 };
 const all = { minZ: -Infinity, maxZ: Infinity };
 const tileBytes = Math.ceil(512 * 512 * 16 / 3);
 
-async function fixture(t, { revision = 'aabbccdd', waitForRead, waitForDecode } = {}) {
+async function fixture(t, { revision = 'aabbccdd', waitForRead, waitForDecode, padding = 0 } = {}) {
   const camera = new PerspectiveCamera(45, 1, 0.1, 10000);
   camera.position.z = 500;
   const index = {
@@ -23,7 +23,7 @@ async function fixture(t, { revision = 'aabbccdd', waitForRead, waitForDecode } 
     ],
     textures: Array.from({ length: 4 }, (_, texture) => ({
       texture, width: 512, height: 512, uri: 'hd-01234567.glbuf',
-      offset: texture, length: 1, mimeType: 'image/webp',
+      offset: padding + texture, length: 1, mimeType: 'image/webp',
     })),
   };
   t.mock.method(globalThis, 'fetch', async url => {
@@ -48,11 +48,13 @@ async function fixture(t, { revision = 'aabbccdd', waitForRead, waitForDecode } 
   slots.set(layered, { material: 4, layer: 0 });
   const reads = [];
   const stream = new SurfaceStream(new URL('https://example.org/maps/detail.glbuf'), 'aabbccdd',
-    slots, async (url, signal, { byteLength }) => {
-      assert.equal(byteLength, 4);
-      reads.push({ url, signal });
+    slots, async (url, signal, { byteLength, range }) => {
+      assert.equal(byteLength, padding + 4);
+      reads.push({ url, signal, range });
       if (waitForRead) await waitForRead();
-      return new Uint8Array([0, 1, 2, 3]).buffer;
+      const data = new Uint8Array(byteLength);
+      data.set([0, 1, 2, 3], padding);
+      return range ? data.buffer.slice(range.start, range.end) : data.buffer;
     });
   const transform = { mapMatrix: new Matrix4(), scale: 1 };
   const box = new Vector4(-80, -80, 80, 80);
@@ -62,6 +64,35 @@ async function fixture(t, { revision = 'aabbccdd', waitForRead, waitForDecode } 
   while (stream.loading) await flush();
   return { stream, planes, bases, layered, frame, reads, closed, camera };
 }
+
+test('adjacent visible images share one range with offsets relative to its start', async t => {
+  const padding = 128 * 1024;
+  const { frame, reads, planes, stream } = await fixture(t, { padding });
+  frame(10, all, tileBytes * 2);
+  await flush();
+  frame(20, all, tileBytes * 2);
+  frame(40, all, tileBytes * 2);
+  assert.deepEqual(reads.map(r => r.range), [{ start: padding, end: padding + 2 }]);
+  assert.deepEqual(planes.map(p => p.map.image.id), [0, 1, undefined, undefined]);
+  stream.clearTextures();
+});
+
+test('changing floors abandons a range that cannot serve the new image in the same pack', async t => {
+  const padding = 128 * 1024;
+  const delay = Promise.withResolvers();
+  const { frame, reads, planes, stream } = await fixture(t, { padding, waitForRead: () => delay.promise });
+  frame(10, top);
+  frame(20, bottom);
+  assert.ok(reads[0].signal.aborted);
+  delay.resolve();
+  await flush();
+  frame(30, bottom);
+  await flush();
+  frame(40, bottom);
+  assert.deepEqual(reads.map(r => r.range.start), [padding, padding + 1]);
+  assert.deepEqual(planes.map(p => p.map.image.id), [undefined, 1, undefined, undefined]);
+  stream.clearTextures();
+});
 
 test('one pack can feed multiple visible slots without upgrading clipped or minified tiles', async t => {
   const { frame, planes, bases, layered, reads, closed, stream } = await fixture(t);
@@ -172,6 +203,37 @@ test('a quality change frees GPU mips but preserves the validated index for the 
   assert.equal(frame(60, top), true);
   assert.equal(planes[0].map.image.id, 0);
   assert.equal(fetch.mock.callCount(), 1);
+  stream.clearTextures();
+});
+
+test('reducing a close-up budget immediately drops only the excess and reuses the central mip', async t => {
+  const { frame, stream, planes, reads, closed } = await fixture(t);
+  frame(10, all, tileBytes * 2);
+  await flush();
+  frame(20, all, tileBytes * 2);
+  frame(40, all, tileBytes * 2);
+  const central = planes[0].map;
+  frame(50, all, tileBytes);
+  assert.equal(stream.bytes, tileBytes);
+  assert.equal(planes[0].map, central);
+  assert.deepEqual(closed, [1]);
+  assert.equal(reads.length, 1);
+  frame(60, all, tileBytes * 2);
+  await flush();
+  frame(80, all, tileBytes * 2);
+  assert.equal(planes[0].map, central);
+  assert.equal(stream.bytes, tileBytes * 2);
+  stream.clearTextures();
+});
+
+test('a floor change discards decoded obsolete mips before the next upload', async t => {
+  const { frame, stream, closed, planes } = await fixture(t);
+  frame(10, all, tileBytes * 2);
+  await flush();
+  assert.equal(stream.ready.length, 2);
+  assert.equal(frame(20, bottom), true);
+  assert.deepEqual(closed, [0]);
+  assert.equal(planes[1].map.image.id, 1);
   stream.clearTextures();
 });
 

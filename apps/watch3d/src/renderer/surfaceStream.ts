@@ -2,6 +2,7 @@ import { Matrix4, Texture, TextureSource, type MeshStandardNodeMaterial, type Pe
 import type { MapTransform } from './coords';
 import type { DetailSlots } from './detailTextures';
 import type { FloorRange } from './floors';
+import { evictCachedPack } from './mapBuffers.ts';
 
 export interface SurfaceSlots extends DetailSlots {
   material: number;
@@ -69,7 +70,12 @@ function rank(index: Index, materials: Entry[][], camera: PerspectiveCamera, tra
   }
 }
 
-type ReadPack = (url: string, signal: AbortSignal, options: { byteLength: number }) => Promise<ArrayBuffer>;
+interface Span { start: number; end: number }
+type ReadPack = (url: string, signal: AbortSignal, options: { byteLength: number; range?: Span }) => Promise<ArrayBuffer>;
+
+function covers({ start, end }: Span, { offset, length }: View) {
+  return offset >= start && offset + length <= end;
+}
 
 /** One stream per loaded map. Keep the base images intact for instant eviction. */
 export class SurfaceStream {
@@ -81,13 +87,14 @@ export class SurfaceStream {
   private readonly entries = new Map<number, Entry>();
   private readonly materials: Entry[][] = [];
   private readonly resident = new Map<Entry, Resident>();
-  private readonly active = new Map<string, AbortController>();
+  private readonly active = new Map<string, Span & { controller: AbortController }>();
   private readonly failed = new Map<string, number>();
   private readonly ready: { entry: Entry; image: ImageBitmap }[] = [];
   private index?: Index;
   private loading?: AbortController;
   private readonly wanted = new Set<Entry>();
   private bytes = 0;
+  private budget = 0;
   private nextCheck = 0;
   private nextUpload = 0;
   private range?: FloorRange;
@@ -154,25 +161,64 @@ export class SurfaceStream {
     return !this.resident.has(entry) && !this.ready.some(r => r.entry === entry);
   }
 
-  private async loadPack(uri: string) {
-    const request = new AbortController();
+  // Merge adjacent visible images to share an RTT. Don't put a large,
+  // low-priority neighbor in front of the first small central texture.
+  private span(first: Entry, byteLength: number): Span {
+    const { uri, offset, length } = first.view;
+    if (byteLength <= 32 * 1024) return { start: 0, end: byteLength };
+    let start = offset, end = offset + length;
+    const group = [...this.wanted].filter(e => e.view.uri === uri && this.needsImage(e))
+      .sort((a, b) => a.view.offset - b.view.offset);
+    const pivot = group.indexOf(first);
+    // Split only the first wave. Once the center starts to resolve, the
+    // cost of another round trip outweighs waiting for adjacent images.
+    const join = (e: Entry) => this.resident.size > 0 || e.view.length <= 64 * 1024 || first.urgency - e.urgency <= 16;
+    for (let i = pivot - 1; i >= 0; i--) {
+      const { view } = group[i];
+      if (view.offset + view.length !== start || !join(group[i])) break;
+      start = view.offset;
+    }
+    for (let i = pivot + 1; i < group.length; i++) {
+      const { view } = group[i];
+      if (view.offset !== end || !join(group[i])) break;
+      end += view.length;
+    }
+    return { start, end };
+  }
+
+  private async loadPack(first: Entry) {
+    const { uri } = first.view;
+    const byteLength = this.packSizes.get(uri)!;
+    const span = this.span(first, byteLength);
+    const request = { ...span, controller: new AbortController() };
     this.active.set(uri, request);
-    const { signal } = request;
+    const { signal } = request.controller;
+    const url = new URL(uri, this.url).href;
     try {
-      const buffer = await this.read(new URL(uri, this.url).href, signal, { byteLength: this.packSizes.get(uri)! });
+      const buffer = await this.read(url, signal, { byteLength, range: span });
       // A floor change can select other views in this pack during either
       // await. The live Set iterator also sees entries added during decode.
       for (const entry of this.wanted) {
         if (signal.aborted) return;
-        if (entry.view.uri !== uri || !this.needsImage(entry)) continue;
+        if (entry.view.uri !== uri || !covers(span, entry.view) || !this.needsImage(entry)) continue;
+        // Keep a burst of cached ranges compressed until the GPU catches up.
+        while (this.ready.length >= 3 && !signal.aborted) await new Promise(requestAnimationFrame);
+        if (signal.aborted) return;
+        if (!this.wanted.has(entry)) continue;
         const { offset, length, mimeType, width, height } = entry.view;
-        const data = new Uint8Array(buffer, offset, length);
-        const image = await createImageBitmap(new Blob([data], { type: mimeType }), {
-          premultiplyAlpha: 'none', colorSpaceConversion: 'none',
-        });
-        if (image.width !== width || image.height !== height) {
-          image.close();
-          throw new Error('Incorrect HD mip dimensions');
+        const data = new Uint8Array(buffer, offset - span.start, length);
+        let image;
+        try {
+          image = await createImageBitmap(new Blob([data], { type: mimeType }), {
+            premultiplyAlpha: 'none', colorSpaceConversion: 'none',
+          });
+          if (image.width !== width || image.height !== height) {
+            image.close();
+            throw new Error('Incorrect HD mip dimensions');
+          }
+        } catch (error) {
+          if (!signal.aborted) await evictCachedPack(url);
+          throw error;
         }
         if (signal.aborted || !this.wanted.has(entry)) image.close();
         else this.ready.push({ entry, image });
@@ -202,8 +248,9 @@ export class SurfaceStream {
       if (!this.loading && now >= this.nextCheck) void this.loadIndex();
       return false;
     }
-    if (now >= this.nextCheck || range !== this.range) {
+    if (now >= this.nextCheck || range !== this.range || budget !== this.budget) {
       this.range = range;
+      this.budget = budget;
       this.settled = false;
       this.nextCheck = now + 180;
       for (const entry of this.entries.values()) entry.score = entry.urgency = 0;
@@ -231,35 +278,33 @@ export class SurfaceStream {
       this.wanted.clear();
       for (const entry of queue) this.wanted.add(entry);
       for (const [uri, request] of this.active) {
-        if (![...this.wanted].some(entry => entry.view.uri === uri)) request.abort();
+        if (!queue.some(e => e.view.uri === uri && covers(request, e.view))) request.controller.abort();
       }
+      for (let i = this.ready.length - 1; i >= 0; i--) {
+        if (!this.wanted.has(this.ready[i].entry)) this.ready.splice(i, 1)[0].image.close();
+      }
+      this.trim(budget);
     }
 
     if (this.settled) return false;
-    if (this.active.size < 2 && this.ready.length < 2) {
+    const limit = this.resident.size ? 5 : 3;
+    if (this.active.size < limit && this.ready.length < 2) {
       for (const entry of this.wanted) {
         const { uri } = entry.view;
         if (this.active.has(uri) || (this.failed.get(uri) ?? 0) > now || !this.needsImage(entry)) continue;
-        void this.loadPack(uri);
-        if (this.active.size === 2) break;
+        void this.loadPack(entry);
+        if (this.active.size === limit) break;
       }
     }
     // Leave room for presentation between uploads on an uncapped display.
     if (now < this.nextUpload) return false;
-    const ready = this.ready.shift();
+    const ready = this.ready.sort((a, b) => b.entry.urgency - a.entry.urgency).shift();
     if (!ready) {
       this.settled = this.active.size === 0;
       return false;
     }
     const { entry, image } = ready;
-    if (!this.wanted.has(entry)) {
-      image.close();
-      return false;
-    }
-    for (const old of this.resident.keys()) {
-      if (this.bytes + entry.bytes <= budget) break;
-      if (!this.wanted.has(old)) this.evict(old);
-    }
+    this.trim(budget - entry.bytes);
     const replacements = new Map<Texture, Texture>();
     const source = new TextureSource(image);
     for (const { surface, slot, base } of entry.bindings) {
@@ -278,10 +323,17 @@ export class SurfaceStream {
     return true;
   }
 
+  trim(budget: number) {
+    for (const old of this.resident.keys()) {
+      if (this.bytes <= budget) break;
+      if (!this.wanted.has(old)) this.evict(old);
+    }
+  }
+
   pause() {
     this.loading?.abort();
     this.loading = undefined;
-    for (const request of this.active.values()) request.abort();
+    for (const request of this.active.values()) request.controller.abort();
     this.active.clear();
     for (const ready of this.ready) ready.image.close();
     this.ready.length = 0;

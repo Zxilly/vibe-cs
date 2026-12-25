@@ -225,8 +225,10 @@ class MapDetail {
     if (quality === 'low') return this.release();
     // Medium and above share the same base bindings. Keep the validated
     // index while freeing GPU mips, even when the camera is still close.
-    this.stream?.clearTextures();
-    this.near = false;
+    if (quality === 'medium') {
+      this.stream?.clearTextures();
+      this.near = false;
+    }
     if (this.textures.length) return;
     if (this.request) return;
     const request = this.request = new AbortController();
@@ -284,10 +286,11 @@ class MapDetail {
   }
 
   streamSurfaces(now: number, camera: PerspectiveCamera, transform: MapTransform, height: number,
-    range: FloorRange, clip: Vector4, budget: number) {
-    if (!budget) {
+    range: FloorRange, clip: Vector4, near: boolean, budget: number) {
+    if (!near || !budget) {
       if (this.near) this.stream?.pause();
       this.near = false;
+      this.stream?.trim(budget);
       return false;
     }
     if (this.request) return false;
@@ -676,9 +679,9 @@ export class MapSandbox {
 
   streamSurfaces(now: number, camera: PerspectiveCamera, height: number, focusDistance: number, mobile: boolean) {
     const near = focusDistance < MAP_WIDTH * 0.8;
-    const mb = !near ? 0 : this.quality === 'ultra' ? 192 : this.quality === 'high' ? 96 : 0;
+    const mb = this.quality === 'ultra' ? 192 : this.quality === 'high' ? 96 : 0;
     if (this.detail?.streamSurfaces(now, camera, this.mapTransform, height, this.floorRange, this.diorama.uClipBoxXY.value,
-      mb * 1024 * 1024 / (mobile ? 3 : 1))) this.invalidateBindings();
+      near, mb * 1024 * 1024 / (mobile ? 3 : 1))) this.invalidateBindings();
   }
 
   setCameraPosition(worldPos: Vector3, focus?: Vec3) {

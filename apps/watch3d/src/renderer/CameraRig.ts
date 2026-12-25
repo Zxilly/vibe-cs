@@ -3,6 +3,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { CameraPreset } from '../types/sandbox';
 import { MAP_WIDTH, type MapTransform } from './coords';
 import { overheadFit, type Viewport } from './overheadFit';
+import { sandboxFit } from './sandboxFit';
 import { SCREEN_CENTER, SCREEN_DEPTH, SCREEN_HEIGHT, SCREEN_WIDTH } from './CurvedStreamScreen';
 import type { DirectorShot } from './DirectorTracker';
 
@@ -43,10 +44,11 @@ export class CameraRig {
   get isOverhead() { return this.orbit.phi < 0.22; }
 
   setMapTransform(map: MapTransform, floorClip?: Vector4) {
-    if (this.map === map && this.floorClip === floorClip) return;
+    const changedMap = this.map !== map;
+    if (!changedMap && this.floorClip === floorClip) return;
     this.map = map;
     this.floorClip = floorClip;
-    if (this.framing === 'overhead') this.frame('overhead');
+    if (this.framing === 'overhead' || (changedMap && this.framing === 'sandbox')) this.frame(this.framing);
   }
 
   constructor(private readonly canvas: HTMLCanvasElement, private readonly onManual: () => void) {
@@ -166,7 +168,18 @@ export class CameraRig {
   private frame(framing: Framing) {
     this.framing = framing;
     const target = this.controls.target;
-    const stream = framing === 'stream', table = framing === 'sandbox';
+    if (framing === 'sandbox') {
+      const map = this.map;
+      const size = map ? map.bounds.clone().applyMatrix4(map.mapMatrix).getSize(this.delta)
+        : this.delta.set(MAP_WIDTH, MAP_WIDTH * 0.25, MAP_WIDTH);
+      const pose = sandboxFit(this.viewport, size, this.camera.fov);
+      target.copy(pose.target);
+      this.previousPhi = pose.phi;
+      this.desired.set(pose.radius, pose.phi, pose.yaw);
+      this.goal.position.setFromSpherical(this.desired).add(target);
+      this.controls.update();
+      return;
+    }
     if (framing === 'overhead') {
       // North up. Fit the actual map aspect, leaving room for controls on
       // portrait screens. Only reframe explicit selections. Auto tracking
@@ -192,16 +205,16 @@ export class CameraRig {
       this.controls.update();
       return;
     }
+    const stream = framing === 'stream';
     if (stream) target.copy(SCREEN_CENTER);
-    else target.set(0, table ? 0.65 : 4.65, table ? 1.1 : 0);
-    const phi = halfPi - MathUtils.degToRad(stream ? 0 : table ? 49 : 18);
-    const yaw = table ? 0.1 : 0;
-    const back = new Vector3().setFromSphericalCoords(1, phi, yaw);
+    else target.set(0, 4.65, 0);
+    const phi = halfPi - MathUtils.degToRad(stream ? 0 : 18);
+    const back = new Vector3().setFromSphericalCoords(1, phi, 0);
     const right = new Vector3().crossVectors(this.camera.up, back).normalize();
     const up = new Vector3().crossVectors(back, right);
     const tan = Math.tan(MathUtils.degToRad(this.camera.fov / 2));
     // Frame the playable center boldly, letting decorative outskirts extend under the floating dock.
-    const extent = MAP_WIDTH * (table ? 0.34 : 0.42);
+    const extent = MAP_WIDTH * 0.42;
     let distance = 0;
     const fit = (x: number, y: number, z: number) => {
       const p = new Vector3(x, y, z).sub(target);
@@ -211,12 +224,12 @@ export class CameraRig {
     };
     for (const x of [-1, 1]) {
       for (const y of [-1, 1]) {
-        if (!table) fit(x * SCREEN_WIDTH / 2, SCREEN_CENTER.y + y * SCREEN_HEIGHT / 2, SCREEN_CENTER.z + SCREEN_DEPTH);
+        fit(x * SCREEN_WIDTH / 2, SCREEN_CENTER.y + y * SCREEN_HEIGHT / 2, SCREEN_CENTER.z + SCREEN_DEPTH);
         if (!stream) fit(x * extent, 0, y * extent);
       }
     }
     this.previousPhi = phi;
-    this.desired.set(distance, phi, yaw);
+    this.desired.set(distance, phi, 0);
     this.goal.position.setFromSpherical(this.desired).add(target);
     this.controls.update();
   }

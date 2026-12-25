@@ -74,6 +74,48 @@ and ultra request 1.25× and 1.75× shading resolution with 3072 and 4096
 shadow maps. Pixel budgets reduce the scale on large displays. Coarse
 pointers use smaller budgets and FXAA to limit bandwidth.
 
+## Map detail and grading
+
+From the repository root, point `GAME_DIR` at the installed CS2 content
+and `OUTPUT_DIR` at a clean staging directory. The first command needs
+FFmpeg with libwebp. Neither step launches the game.
+
+```sh
+cargo run --release -p vibe-cs-source-assets --example watch3d_export -- GAME_DIR OUTPUT_DIR
+cargo run --release -p vibe-cs-source-assets --example watch3d_export_nav -- GAME_DIR OUTPUT_DIR
+```
+
+Publish the staged maps together. The scene revision is the CRC32 of the
+glTF document. Both the cache keys and the high-resolution index use it.
+Check exterior panel placement and run the Watch3D tests when changing
+the source maps. Replace the LUT test checksums only after verifying the
+corresponding native VPOSTs. The production EdgeOne bundle excludes
+`maps/`. Upload the map files to the configured asset host and publish
+`manifest.json` last.
+
+The base export selects a 256 px color mip and 128 px normal and AO
+mips when available. High and Ultra can upgrade these to 1024 and 512 px,
+respectively. A missing higher mip costs no extra download. The exporter
+preserves linear normal, roughness and occlusion channels losslessly and
+groups independently decodable images into roughly 512 KiB files.
+
+For close shots, `surfaceStream.ts` ranks 256-unit cells by projected
+area and UV coverage within the active map cut. It reads at most two
+packs concurrently and promotes at most one image per frame, with a
+10 ms minimum interval. Estimates for additional GPU textures including
+mips are capped at 96 MiB on High and 192 MiB on Ultra, or one third of
+those values on coarse pointers. This excludes base images, pending
+decodes and driver overhead. Returning to a wide shot stops new requests
+and retains the bounded working set. Changing quality or maps frees it.
+
+The 32³ RGBA8 master LUT is sampled in display space after screen bloom
+and before flash fade on all tiers. Local volume blending is absent.
+Above Low, the composite samples eight neighbors in the scene depth
+buffer within a 30-unit radius with a 0.5-unit bias. This approximates
+native indirect-light occlusion on the combined HDR color with a 28%
+attenuation cap. Player soles and short body shadows use a separate
+instanced draw. Only static casters enter the cached sun map.
+
 ## Reproducing the profile
 
 Use Node 24 or 26 and run from `apps/watch3d` with the exported Nuke assets present.
@@ -88,11 +130,20 @@ the baseline, keeping assets, browser, GPU, viewport and quality identical.
 
 The script checks WebGPU and the map load, then measures a 1280 × 720
 viewport, first empty and then with ten synthetic players, one
-moving, and one smoke. Each pass warms up for 40 animation frames and saves
+moving, and one smoke. Each steady shot warms up for 40 animation frames and saves
 240 frame intervals in `timing.json`. Frame rates are 1000 divided by the
 mean interval in milliseconds. These are uncapped browser frame intervals,
 including CPU scheduling and GPU backpressure. The lower-floor pass uses a
-different camera and five players and is only a separate diagnostic.
+different camera and five players. The approach to B starts without a
+warmup to capture streaming stalls. A final steady close-up checks the
+loaded result. `slowFrames` counts intervals over 16.67 ms. `packs` is
+the cumulative count of distinct successful HD pack URLs. `streamedBytes`
+sums their response Content-Length headers, excluding the index and LUT.
+
+On timestamp-query adapters, `gpu` and `gpuMedian` sample render-pass
+durations in milliseconds separately from the animation intervals. These
+are quantized device timestamps. They exclude CPU work, presentation,
+time between passes and texture transfers outside those passes.
 
 Open `action.cpuprofile` in Chrome DevTools to inspect a separate CPU sample
 with a requested 200 µs interval. A third pass counts calls and bytes sent

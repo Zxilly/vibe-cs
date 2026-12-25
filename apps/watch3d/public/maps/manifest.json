@@ -74,6 +74,10 @@
             0.20000000298023224
           ]
         },
+        "colorLut": {
+          "size": 32,
+          "uri": "color.lut"
+        },
         "exposure": 1,
         "exposureParams": {
           "bias_scale": 1,
@@ -262,6 +266,10 @@
             0.15109600126743317,
             0.3956160545349121
           ]
+        },
+        "colorLut": {
+          "size": 32,
+          "uri": "color.lut"
         },
         "exposure": 0.699999988079071,
         "exposureParams": {
@@ -456,6 +464,10 @@
             0.33637645840644836
           ]
         },
+        "colorLut": {
+          "size": 32,
+          "uri": "color.lut"
+        },
         "exposure": 0.9330329895019532,
         "exposureParams": {
           "bias_scale": 0.9330329895019532,
@@ -645,6 +657,10 @@
             0.19999998807907104
           ]
         },
+        "colorLut": {
+          "size": 32,
+          "uri": "color.lut"
+        },
         "exposure": 0.925000011920929,
         "exposureParams": {
           "bias_scale": 1,
@@ -820,6 +836,10 @@
             0.19999998807907104,
             0.19999998807907104
           ]
+        },
+        "colorLut": {
+          "size": 32,
+          "uri": "color.lut"
         },
         "exposure": 0.800000011920929,
         "exposureParams": {
@@ -1014,6 +1034,10 @@
             0.39566171169281006
           ]
         },
+        "colorLut": {
+          "size": 32,
+          "uri": "color.lut"
+        },
         "exposure": 0.800000011920929,
         "exposureParams": {
           "bias_scale": 1,
@@ -1194,6 +1218,10 @@
             0.11108023673295976,
             0.5556790232658386
           ]
+        },
+        "colorLut": {
+          "size": 32,
+          "uri": "color.lut"
         },
         "exposure": 1,
         "exposureParams": {

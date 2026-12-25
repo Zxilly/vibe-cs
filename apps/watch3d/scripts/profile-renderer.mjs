@@ -1,5 +1,5 @@
 // Run against a local Watch3D Vite server, including an unmodified baseline.
-// pnpm profile [port] [output-directory] [quality]  (set CHROME_PATH for a custom browser)
+// pnpm run profile [port] [output-directory] [quality]  (set CHROME_PATH for a custom browser)
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

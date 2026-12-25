@@ -78,8 +78,8 @@ pointers use smaller budgets and FXAA to limit bandwidth.
 
 Use Node 24 or 26 and run from `apps/watch3d` with the exported Nuke assets present.
 Start `pnpm dev --port 5178 --strictPort` and in another terminal run
-`pnpm profile 5178`. The second argument sets the output directory, the
-third selects a tier. For example, `pnpm profile 5178 ./capture high`
+`pnpm run profile 5178`. The second argument sets the output directory, the
+third selects a tier. For example, `pnpm run profile 5178 ./capture high`
 measures the shipping default. With no tier specified the profiler uses
 medium to keep the baseline consistent.
 Set `CHROME_PATH` to a local Chromium executable if Playwright's matching

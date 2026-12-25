@@ -276,7 +276,7 @@ export class SurfaceStream {
     this.range = undefined;
   }
 
-  dispose() {
+  clearTextures() {
     this.pause();
     for (const entry of this.resident.keys()) this.evict(entry);
   }

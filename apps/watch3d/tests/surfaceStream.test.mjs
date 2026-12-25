@@ -74,7 +74,7 @@ test('one pack can feed multiple visible slots without upgrading clipped or mini
   assert.equal(planes[0].map, layered.s2LayerMap);
   assert.equal(layered.s2LayerMap.colorSpace, SRGBColorSpace);
   assert.deepEqual(planes.map(p => p.map.image.id), [0, 1, undefined, undefined]);
-  stream.dispose();
+  stream.clearTextures();
   assert.deepEqual(planes.map(p => p.map), bases);
   assert.deepEqual(closed, [0, 1]);
 });
@@ -93,7 +93,7 @@ test('changing floors under a one-image budget evicts the previous mip and resto
   assert.equal(layered.s2LayerMap, bases[0]);
   assert.equal(planes[1].map.image.id, 1);
   assert.deepEqual(closed, [0]);
-  stream.dispose();
+  stream.clearTextures();
 });
 
 test('leaving a shot cancels an in-flight pack and closes decoded images awaiting upload', async t => {
@@ -106,7 +106,7 @@ test('leaving a shot cancels an in-flight pack and closes decoded images awaitin
   assert.equal(reads[0].signal.aborted, true);
   frame(20, top);
   await flush();
-  stream.dispose();
+  stream.clearTextures();
   assert.deepEqual(closed, [0]);
   assert.equal(planes[0].map, bases[0]);
 });
@@ -133,7 +133,7 @@ for (const stage of ['read', 'decode']) {
     assert.equal(layered.s2LayerMap, bases[0]);
     assert.equal(planes[1].map.image.id, 1);
     assert.deepEqual(closed, stage === 'read' ? [] : [0]);
-    stream.dispose();
+    stream.clearTextures();
   });
 }
 
@@ -161,8 +161,27 @@ test('a late decode from a cancelled shot cannot satisfy or cancel a new request
   await flush();
   assert.equal(frame(60, top), true);
   assert.equal(planes[0].map.image.id, 0);
-  stream.dispose();
+  stream.clearTextures();
   assert.deepEqual(closed, [0, 0]);
+});
+
+test('a quality change frees GPU mips but preserves the validated index for the same base bindings', async t => {
+  const { frame, planes, bases, stream, closed } = fixture(t);
+  frame(0, top);
+  await flush();
+  frame(10, top);
+  await flush();
+  assert.equal(frame(20, top), true);
+  stream.clearTextures();
+  assert.equal(stream.bytes, 0);
+  assert.equal(planes[0].map, bases[0]);
+  assert.deepEqual(closed, [0]);
+  frame(40, top);
+  await flush();
+  assert.equal(frame(60, top), true);
+  assert.equal(planes[0].map.image.id, 0);
+  assert.equal(fetch.mock.callCount(), 1);
+  stream.clearTextures();
 });
 
 test('a stale spatial index cannot replace textures in a newer scene', async t => {
@@ -173,5 +192,5 @@ test('a stale spatial index cannot replace textures in a newer scene', async t =
   frame(10, top);
   assert.equal(reads.length, 0);
   assert.match(warning.mock.calls[0].arguments[1].message, /Mismatched/);
-  stream.dispose();
+  stream.clearTextures();
 });

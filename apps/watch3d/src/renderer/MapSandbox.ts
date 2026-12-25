@@ -223,11 +223,12 @@ class MapDetail {
   }
 
   async update(quality: RenderQuality, anisotropy: number) {
-    this.stream?.dispose();
-    this.stream = undefined;
-    this.near = false;
     this.anisotropy = anisotropy;
     if (quality === 'low') return this.release();
+    // Medium and above share the same base bindings. Keep the validated
+    // index while freeing GPU mips, even when the camera is still close.
+    this.stream?.clearTextures();
+    this.near = false;
     if (this.textures.length) return tune(this.textures, anisotropy);
     if (this.request) return;
     const request = this.request = new AbortController();
@@ -298,8 +299,9 @@ class MapDetail {
   }
 
   release() {
-    this.stream?.dispose();
+    this.stream?.clearTextures();
     this.stream = undefined;
+    this.near = false;
     this.request?.abort();
     this.request = undefined;
     this.effects.setDirectionMap(null);

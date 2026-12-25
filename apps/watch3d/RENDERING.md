@@ -106,7 +106,10 @@ packs concurrently and promotes at most one image per frame, with a
 mips are capped at 96 MiB on High and 192 MiB on Ultra, or one third of
 those values on coarse pointers. This excludes base images, pending
 decodes and driver overhead. Returning to a wide shot stops new requests
-and retains the bounded working set. Changing quality or maps frees it.
+and retains the bounded working set. Changing quality or maps frees the
+HD images. The validated index stays in memory while the same map's
+base detail textures remain bound (Medium through Ultra). Switching to
+Low or unloading the map releases both.
 
 The 32³ RGBA8 master LUT is sampled in display space after screen bloom
 and before flash fade on all tiers. Local volume blending is absent.
@@ -172,3 +175,22 @@ medium quality and compare the PNGs for matching content before
 comparing runs. Alternate the baseline and candidate, discard intervals that
 overlap builds, and report the median of repeated runs. Render bundles can
 replay draws that do not appear in Three.js per-frame draw counters.
+
+## Testing streaming latency
+
+With the same Vite server, run `pnpm run profile:streaming 5178 ./network`.
+Chromium loads Nuke and the base detail textures first. The script then
+throttles only its own browser context through the DevTools Protocol.
+It interrupts the index and a partially transferred HD pack at 1200 ms
+and 2 Mbps, changes floors and pulls back. It checks Chromium cancellation
+events, the upload queue and Cache Storage for stale work.
+
+The High preset approaches B with an empty HD cache at local speed,
+180 ms and 12 Mbps, then 600 ms and 4 Mbps. A final Medium-to-High
+switch at the same close camera checks that neither index nor packs
+are fetched again. That sample includes reconfiguring the renderer.
+`streaming.json` records response timing, received bytes, canceled
+requests, frame intervals, image promotions and the peak texture budget.
+`firstMs` and `lastMs` measure until the first and last observed texture
+replacements. Neither measures initial map load or GPU presentation.
+Compare `waiting.png` with `loaded.png` to inspect the fallback image.

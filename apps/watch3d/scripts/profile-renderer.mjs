@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
+import { approachB, instrumentNuke } from './renderer-harness.mjs';
 
 const [, , port = '5178', output, quality = 'medium'] = process.argv;
 if (!['low', 'medium', 'high', 'ultra'].includes(quality)) throw new Error('Unknown render quality: ' + quality);
@@ -32,25 +33,7 @@ try {
   page.on('console', msg => {
     if (msg.type() === 'error' || /GPUValidationError|GPUDeviceLost/.test(msg.text())) failures.push(msg.text());
   });
-  // Instrument the modules in this browser only. No profiling hooks ship.
-  async function append(path, code) {
-    await page.route('**/src/' + path + '.ts*', async route => {
-      const response = await route.fetch();
-      await route.fulfill({ response, body: await response.text() + '\n' + code });
-    });
-  }
-  await append('store/useWatchStore', `
-    window.store = useWatchStore;
-    store.getState().setSelectedMapId('de_nuke');
-    store.getState().setRenderQuality(${JSON.stringify(quality)});
-  `);
-  await append('renderer/ArenaScene', `
-    const setMap = ArenaScene.prototype.setMap;
-    ArenaScene.prototype.setMap = function (...args) {
-      window.arena = this;
-      return setMap.apply(this, args);
-    };
-  `);
+  await instrumentNuke(page, quality);
   await page.goto('http://localhost:' + Number(port) + '/', { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => window.arena?.ready);
   await page.keyboard.press('2');
@@ -184,14 +167,7 @@ try {
     await measure('lower', true);
     // Walk the camera down to the B site. Sample the transition too, so
     // texture uploads and any pipeline rebuilds cannot hide in the warmup.
-    await page.evaluate(() => {
-      const { rig, sandbox } = arena;
-      rig.setCameraPreset('free');
-      const target = sandbox.mapTransform.source2ToSandbox({ x: 720, y: -975, z: -735 });
-      rig.controls.target.copy(target);
-      rig.goal.position.setFromSphericalCoords(sandbox.mapTransform.scale * 370, 0.6, 0.32).add(target);
-      rig.controls.update();
-    });
+    await page.evaluate(approachB);
     await measure('approach', true, 0);
     await page.waitForTimeout(2100);
     await measure('close', true);

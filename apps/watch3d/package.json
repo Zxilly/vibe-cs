@@ -11,6 +11,7 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test tests/*.test.mjs",
     "profile": "node scripts/profile-renderer.mjs",
+    "profile:streaming": "node scripts/profile-streaming.mjs",
     "deploy:edgeone": "node scripts/deploy-edgeone.mjs"
   },
   "dependencies": {

@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
+import { approachB, instrumentNuke } from './renderer-harness.mjs';
 
 const [, , port = '5178', output, quality = 'high'] = process.argv;
 const usage = 'node scripts/check-map-download.mjs [port] [output-directory] [high|ultra] (set CHROME_PATH for a custom browser)';
@@ -67,26 +68,7 @@ try {
     return route.continue();
   });
 
-  // Expose the same local Vite modules as profile-renderer.mjs. All requests,
-  // cache writes, error handling and retries go through production code.
-  async function append(path, code) {
-    await page.route('**/src/' + path + '.ts*', async route => {
-      const response = await route.fetch();
-      await route.fulfill({ response, body: await response.text() + '\n' + code });
-    });
-  }
-  await append('store/useWatchStore', `
-    window.store = useWatchStore;
-    store.getState().setSelectedMapId('de_nuke');
-    store.getState().setRenderQuality(${JSON.stringify(quality)});
-  `);
-  await append('renderer/ArenaScene', `
-    const setMap = ArenaScene.prototype.setMap;
-    ArenaScene.prototype.setMap = function (...args) {
-      window.arena = this;
-      return setMap.apply(this, args);
-    };
-  `);
+  await instrumentNuke(page, quality);
   await page.goto('http://localhost:' + port + '/', { waitUntil: 'domcontentloaded' });
   phase = 'waiting for the HTTP 204 alert and IDM guidance';
   const alert = page.getByRole('alert');
@@ -115,15 +97,8 @@ try {
 
   phase = 'streaming high-resolution textures at Nuke B site';
   const before = requests.length;
-  await page.evaluate(() => {
-    store.getState().setFloorMode(0);
-    const { rig, sandbox } = arena;
-    rig.setCameraPreset('free');
-    const target = sandbox.mapTransform.source2ToSandbox({ x: 720, y: -975, z: -735 });
-    rig.controls.target.copy(target);
-    rig.goal.position.setFromSphericalCoords(sandbox.mapTransform.scale * 370, 0.6, 0.32).add(target);
-    rig.controls.update();
-  });
+  await page.evaluate(() => store.getState().setFloorMode(0));
+  await page.evaluate(approachB);
   await page.waitForFunction(() => arena.sandbox.detail.stream?.resident.size > 0);
   const packs = requests.slice(before).filter(url => hd.test(new URL(url).pathname));
   assert.ok(packs.length, 'No HD pack requested after moving to B site');

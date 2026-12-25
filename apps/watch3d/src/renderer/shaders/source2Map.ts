@@ -6,10 +6,11 @@ import {
   type AnalyticLightNode, type Light, type Node, type NodeBuilder,
 } from 'three/webgpu';
 import {
-  Fn, If, Loop, attribute, cameraPosition, clamp, cos, diffuseContribution, dot, exp, float, frontFacing, fwidth, int,
-  length, materialAlphaTest, materialAO, materialColor,
+  Fn, If, Loop, attribute, cameraPosition, clamp, cos, dFdx, dFdy, diffuseColor, diffuseContribution, dot, exp, float,
+  frontFacing, fwidth, int, inverseSqrt, length, materialAlphaTest, materialAO, materialColor,
   materialMetalness, materialOpacity, materialReference, materialRoughness,
-  max, mix, normalLocal, normalMap, normalView, normalize, positionLocal, positionView, positionViewDirection,
+  max, metalness, min, mix, normalLocal, normalMap, normalView, normalViewGeometry, normalize,
+  positionLocal, positionView, positionViewDirection,
   positionWorld, pow, reflect, roughness, screenUV, select, sin, specularColorBlended, sqrt,
   smoothstep, uv, varying, vec2, vec3, vec4, viewportDepthTexture, viewportSharedTexture,
 } from 'three/tsl';
@@ -132,6 +133,18 @@ function vertexIrradiance() {
   // The native vertex stage decodes before interpolation.
   const v = attribute('_vlight', 'vec4');
   return varying(vec4(v.rgb.mul(v.rgb).mul(25), v.a));
+}
+
+// map_full.wgsl §8. The geometric term is a floor. Only the variation
+// of the final shaded normal broadens highlights on a flat surface.
+function surfaceRoughness(authored: Node<'float'>, filterNormals: boolean) {
+  const gx = dFdx(normalViewGeometry), gy = dFdy(normalViewGeometry);
+  const floor = pow(clamp(max(dot(gx, gx), dot(gy, gy)), 0, 1), 0.333);
+  const r = max(authored, floor);
+  if (!filterNormals) return r;
+  const nx = dFdx(normalView), ny = dFdy(normalView);
+  const variance = min(dot(nx, nx).add(dot(ny, ny)).mul(0.12), 0.06);
+  return sqrt(clamp(r.mul(r).add(variance), 0.05 ** 2, 1));
 }
 
 type DirectLight = Parameters<PhysicalLightingModel['direct']>[0];
@@ -325,6 +338,7 @@ interface SharedTemplateOpts {
   transparent: boolean;
   hasAlphaTest: boolean;
   hasGlass: boolean;
+  filterNormals: boolean;
 }
 
 function getSharedMapNodes(
@@ -341,11 +355,12 @@ function getSharedMapNodes(
   const existing = cache.get(key);
   if (existing) return existing;
 
-  const normalSample = matTexRef('normalMap', NEUTRAL_NORMAL[opts.normalTexCoord]);
+  const normalSample: Node<'vec4'> = matTexRef('normalMap', NEUTRAL_NORMAL[opts.normalTexCoord]);
   const tint = attribute('color', 'vec4');
 
   let composedRgb: any;
   let composedAlpha: any;
+  let glassTint = tint.rgb;
 
   if (opts.kind === 'base') {
     // materialOpacity alone ignores the RGBA base texture. Keep the raw
@@ -383,7 +398,7 @@ function getSharedMapNodes(
       }
     } else if (opts.kind === 'glassLayered' && opts.hasLayer) {
       const tintTex = matTexRef('s2LayerMap', NEUTRAL_WHITE_TEX);
-      composedRgb = composedRgb.mul(tintTex.rgb);
+      glassTint = tint.rgb.mul(tintTex.rgb);
     }
   }
 
@@ -420,16 +435,25 @@ function getSharedMapNodes(
   const smokeVis = getSmokeVisibility(effects);
   const visibility = select(frontFacing, bakedAlpha, select(outside, float(1), float(0)));
   const sunVisibility = clamp(visibility.mul(smokeVis), 0, 1);
-  const colorNode = composedRgb.mul(tint.rgb);
+  let colorNode = composedRgb.mul(tint.rgb);
   const normalNode = normalMap(normalSample.xyz);
-  const roughnessNode = clamp(materialRoughness.mul(normalSample.a), 0.04, 1);
+  const raw = materialRoughness.mul(normalSample.a);
+  const roughnessNode = surfaceRoughness(clamp(opts.hasGlass ? raw.mul(tint.a) : raw, 0.04, 1), opts.filterNormals);
   const metalnessNode = opts.metalAlpha ? clamp(composedAlpha, 0, 1) : materialMetalness;
 
   composedAlpha = composedAlpha.mul(materialOpacity).mul(tint.a);
   let opacityNode: any;
   if (opts.hasGlass) {
-    const glassBoost: any = matFloatRef('s2GlassBoost', 0);
-    opacityNode = clamp(composedAlpha.add(glassBoost), 0.08, 0.92);
+    // map_full.wgsl::shade_glass. The base image describes dust. The
+    // separate tint controls light transmitted through the pane.
+    const dust = mix(matFloatRef('s2GlassMin'), matFloatRef('s2GlassMax', 1), clamp(composedAlpha, 0, 1));
+    const geomV = dot(normalViewGeometry, positionViewDirection);
+    const path = inverseSqrt(geomV.mul(geomV).mul(4 / 9).add(5 / 9));
+    const noV = clamp(dot(normalView, positionViewDirection), 0, 1);
+    const fresnel = mix(0.04, 1, pow(noV.oneMinus(), 5));
+    const transmission = pow(glassTint, vec3(path)).mul(fresnel.oneMinus()).mul(dust.oneMinus());
+    opacityNode = dot(transmission, vec3(0.2125, 0.7154, 0.0721)).oneMinus();
+    colorNode = composedRgb.mul(dust).mul(transmission.mul(pow(glassTint, vec3(1.6))).add(1));
   } else if (opts.transparent) {
     opacityNode = composedAlpha;
   }
@@ -508,7 +532,13 @@ export function createSource2MapMaterial(
   }
 
   if (glass) {
-    bag.s2GlassBoost = glass[0] * 0.25;
+    bag.s2GlassMin = glass[0];
+    bag.s2GlassMax = glass[1];
+    // Dust is already weighted by coverage. Specular stays visible on
+    // clean panes, and the destination receives the transmitted fraction.
+    mat.blending = CustomBlending;
+    mat.blendSrc = mat.blendSrcAlpha = OneFactor;
+    mat.blendDst = mat.blendDstAlpha = OneMinusSrcAlphaFactor;
   }
 
   // Dedicated water refraction shader (0-2 meshes per map).
@@ -561,6 +591,10 @@ export function createSource2MapMaterial(
     }
   }
 
+  // watch3d_export/material.rs sets roughnessFactor to 1 when roughness
+  // comes from the normal texture, and 0.75 for a constant surface.
+  const filterNormals = mat.lights && !surface.generic && !glass && source.name !== 'csgo_foliage' &&
+    source.roughness === 1;
   const key = [
     kind,
     kind === 'base' ? Number(Boolean(source.map)) : Number(hasLayerTex),
@@ -575,6 +609,7 @@ export function createSource2MapMaterial(
     Number(mat.transparent),
     Number(source.alphaTest > 0),
     Number(Boolean(glass)),
+    Number(filterNormals),
     aoTexCoord,
     normalTexCoord,
   ].join(':');
@@ -591,6 +626,7 @@ export function createSource2MapMaterial(
     transparent: mat.transparent,
     hasAlphaTest: source.alphaTest > 0,
     hasGlass: Boolean(glass),
+    filterNormals,
   }, diorama, effects);
 
   mat.colorNode = shared.colorNode;
@@ -598,6 +634,14 @@ export function createSource2MapMaterial(
   mat.roughnessNode = shared.roughnessNode;
   mat.metalnessNode = shared.metalnessNode;
   if (mat.lights) {
+    // MeshStandardNodeMaterial normally adds geometric roughness a second
+    // time. Keep its metalness, F0 and diffuse split with the native floor.
+    mat.setupVariants = () => {
+      metalness.assign(shared.metalnessNode);
+      roughness.assign(shared.roughnessNode);
+      mat.setupSpecular();
+      diffuseContribution.assign(diffuseColor.rgb.mul(metalness.oneMinus()));
+    };
     mat.setupLightingModel = () => new Source2Lighting(shared, surface);
     if (shared.bakedRgb && surface.generic && !surface.specular[1]) mat.setupEnvironment = () => null;
   }

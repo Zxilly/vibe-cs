@@ -1,0 +1,91 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  BufferAttribute, CustomBlending, DirectionalLight, Group, Mesh, MeshStandardMaterial, OneFactor,
+  OneMinusSrcAlphaFactor, PerspectiveCamera, PlaneGeometry, Scene, Texture, WebGPURenderer, WGSLNodeBuilder,
+} from 'three/webgpu';
+import { lights } from 'three/tsl';
+import { MapEffects } from '../src/renderer/MapEffects.ts';
+import { createDioramaCutUniforms } from '../src/renderer/shaders/dioramaCut.ts';
+import { createSource2MapMaterial } from '../src/renderer/shaders/source2Map.ts';
+
+function surfaces() {
+  const cut = createDioramaCutUniforms();
+  const effects = new MapEffects();
+  const scene = new Group();
+  const textures = [new Texture()];
+  return (name, glass = null, roughness = 1) => createSource2MapMaterial(
+    new MeshStandardMaterial({ name, roughness, map: new Texture(), transparent: !!glass }),
+    {
+      mode: glass ? 'glass' : 'base', layer: glass ? 0 : null, third: null, glass,
+      generic: name === 'csgo_lightmappedgeneric', specular: [true, true], alpha: glass ? 'Blend' : 'Opaque',
+    },
+    textures, scene, { sunShadow: { min_roughness: 0.04 } }, cut, effects,
+  );
+}
+
+// Generate WGSL on the CPU. A material graph alone cannot tell us if Three
+// re-sampled the normal map or inserted its own roughness adjustment.
+function shader(material) {
+  const geometry = new PlaneGeometry();
+  geometry.setAttribute('color', new BufferAttribute(new Float32Array(16).fill(1), 4));
+  const renderer = new WebGPURenderer({ canvas: { width: 128, height: 128 } });
+  renderer.hasFeature = renderer.hasCompatibility = () => false;
+  renderer._bindings = { getSharedBindGroup: group => group };
+  const builder = new WGSLNodeBuilder(new Mesh(geometry, material), renderer);
+  builder.scene = new Scene();
+  builder.camera = new PerspectiveCamera();
+  builder.context.material = material;
+  builder.lightsNode = lights([new DirectionalLight()]);
+  return builder.build();
+}
+
+test('Source 2 filters normal-map highlights with a single roughness assignment and no extra samples', () => {
+  const create = surfaces();
+  const filtered = shader(create('csgo_environment')).fragmentShader;
+  const foliage = shader(create('csgo_foliage')).fragmentShader;
+  const generic = shader(create('csgo_lightmappedgeneric')).fragmentShader;
+  const constant = shader(create('csgo_environment', null, 0.75)).fragmentShader;
+  assert.match(filtered, /dpdx\( normalView \)/);
+  assert.match(filtered, /dpdy\( normalView \)/);
+  assert.match(filtered, /Roughness = sqrt\(.*0\.12.*0\.06/);
+  for (const other of [foliage, generic, constant]) {
+    assert.doesNotMatch(other, /dpd[xy]\( normalView \)/);
+    assert.equal(other.match(/textureSample\(/g).length, filtered.match(/textureSample\(/g).length);
+  }
+  for (const wgsl of [filtered, foliage, generic, constant]) {
+    assert.match(wgsl, /Roughness\s*:\s*f32/);
+    assert.equal(wgsl.match(/Roughness = /g).length, 1);
+    assert.match(wgsl, /dpdx\( normalViewGeometry \)/);
+    assert.match(wgsl, /0\.333/);
+    assert.match(wgsl, /SpecularColorBlended = mix\(.*Metalness/);
+    assert.match(wgsl, /DiffuseContribution = .*1\.0 - Metalness/);
+  }
+});
+
+test('glass shares a shader across authored opacity ranges and preserves reflection on clean panes', () => {
+  const create = surfaces();
+  const dusty = create('csgo_glass', [0.07, 0.452]);
+  const clear = create('csgo_glass', [0, 0]);
+  assert.equal(clear.opacityNode, dusty.opacityNode);
+  assert.equal(clear.transparent, true);
+  assert.equal(clear.depthWrite, false);
+  assert.equal(clear.blending, CustomBlending);
+  assert.deepEqual([clear.blendSrc, clear.blendDst], [OneFactor, OneMinusSrcAlphaFactor]);
+  assert.deepEqual([clear.blendSrcAlpha, clear.blendDstAlpha], [OneFactor, OneMinusSrcAlphaFactor]);
+  const { fragmentShader, uniforms, updateNodes } = shader(dusty);
+  assert.match(fragmentShader, /Roughness\s*:\s*f32/);
+  const low = uniforms.fragment.find(u => u.value === 0.07);
+  const high = uniforms.fragment.find(u => u.value === 0.452);
+  assert.ok(low && high);
+  assert.match(fragmentShader, /mix\( 0\.04, 1\.0, pow\(/);
+  assert.match(fragmentShader, /1\.0 - dot\(.*0\.2125, 0\.7154, 0\.0721/);
+  assert.doesNotMatch(fragmentShader, /dpd[xy]\( normalView \)/);
+  for (const node of updateNodes) {
+    if (node.property === 's2GlassMin' || node.property === 's2GlassMax') {
+      node.updateReference({ material: clear });
+      node.update();
+    }
+  }
+  assert.deepEqual([low.value, high.value], [0, 0]);
+});

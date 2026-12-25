@@ -1,8 +1,8 @@
 import {
   AdditiveBlending, CustomBlending, DataTexture, DirectionalLight, DoubleSide, DstColorFactor, Group,
-  LinearFilter, LinearMipmapLinearFilter, MeshStandardMaterial, MeshStandardNodeMaterial, MultiplyBlending,
+  LinearFilter, LinearMipmapLinearFilter, MeshStandardMaterial, MeshStandardNodeMaterial, OneFactor, OneMinusSrcAlphaFactor,
   NoColorSpace, PhysicalLightingModel,
-  RepeatWrapping, RGBAFormat, SrcColorFactor, SRGBColorSpace, Texture, Vector4,
+  RepeatWrapping, RGBAFormat, SrcColorFactor, SRGBColorSpace, Texture, Vector4, ZeroFactor,
   type AnalyticLightNode, type Light, type Node, type NodeBuilder,
 } from 'three/webgpu';
 import {
@@ -488,11 +488,20 @@ export function createSource2MapMaterial(
     mat.polygonOffsetFactor = mat.polygonOffsetUnits = -1;
   }
   if (alpha === 'Additive') mat.blending = AdditiveBlending;
-  if (alpha === 'Multiply') mat.blending = MultiplyBlending;
-  if (alpha === 'Mod2x') {
+  if (alpha === 'Multiply' || alpha === 'Mod2x') {
+    // map_lighting_gpu/pipeline_variants.rs multiplies straight RGB,
+    // independently compositing alpha. Three's Multiply requires premultiplication.
     mat.blending = CustomBlending;
     mat.blendSrc = DstColorFactor;
-    mat.blendDst = SrcColorFactor;
+    mat.blendDst = alpha === 'Multiply' ? ZeroFactor : SrcColorFactor;
+    mat.blendSrcAlpha = OneFactor;
+    mat.blendDstAlpha = OneMinusSrcAlphaFactor;
+    // A multiplier is a linear coefficient. A color material can share
+    // this image (Cache), so keep the sRGB sampler intact for that draw.
+    if (source.map) {
+      source.map = source.map.clone();
+      source.map.colorSpace = NoColorSpace;
+    }
   }
 
   if (glass) {

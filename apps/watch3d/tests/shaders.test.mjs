@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  CustomBlending, DstColorFactor, NoColorSpace, OneFactor, OneMinusSrcAlphaFactor, SrcColorFactor, SRGBColorSpace, ZeroFactor,
   BufferAttribute, DirectionalLight, Group, LinearFilter, Mesh, MeshStandardMaterial,
   NodeMaterial, PerspectiveCamera, PlaneGeometry, Scene, Texture, Vector4,
   WebGPUBackend, WebGPURenderer, WGSLNodeBuilder,
@@ -137,4 +138,21 @@ test('packed lighting stays separate from Three lightMap and detail UVs survive 
   assert.equal(material.normalMap.channel, 2);
   assert.equal(material.aoMap.channel, 3);
   assert.equal(material.version, version);
+});
+
+test('Ancient multiply and Mod2x use linear RGB with independent alpha blending', () => {
+  const image = new Texture();
+  image.colorSpace = SRGBColorSpace;
+  for (const [alpha, dst] of [['Multiply', ZeroFactor], ['Mod2x', SrcColorFactor]]) {
+    const mat = createSource2MapMaterial(
+      new MeshStandardMaterial({ transparent: true, map: image }),
+      { mode: 'base', layer: null, third: null, alpha, specular: [false, false] },
+      [], new Group(), { sunShadow: { min_roughness: 0.04 } }, createDioramaCutUniforms(), new MapEffects(),
+    );
+    assert.equal(mat.blending, CustomBlending);
+    assert.deepEqual([mat.blendSrc, mat.blendDst], [DstColorFactor, dst]);
+    assert.deepEqual([mat.blendSrcAlpha, mat.blendDstAlpha], [OneFactor, OneMinusSrcAlphaFactor]);
+    assert.equal(mat.map.colorSpace, NoColorSpace);
+    assert.equal(image.colorSpace, SRGBColorSpace);
+  }
 });

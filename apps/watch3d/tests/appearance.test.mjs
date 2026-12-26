@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Bone, BufferGeometry, Group, Matrix4, Skeleton, SkinnedMesh } from 'three/webgpu';
-import { LookSlot, gloveLook, weaponLook } from '../src/renderer/viewmodel/appearance.ts';
+import { gloveLook, weaponLook } from '../src/renderer/viewmodel/lookKey.ts';
+import { LookSlot } from '../src/renderer/viewmodel/appearance.ts';
 import { AppearanceMesh } from '../src/renderer/viewmodel/appearanceMesh.ts';
 
 test('the picked-up weapon and the current wearer have independent cache identities', () => {
@@ -87,6 +88,28 @@ test('preparing a future appearance keeps the active body and reuses the in-flig
   assert.ok(slot.update('knife', { model: 2 }));
   assert.equal(knife.attached, 2);
   assert.equal(requests, 2);
+  slot.clear();
+});
+
+test('large future skins stay compressed until the selected receiver changes', async () => {
+  const look = appearance(110 * 1024 * 1024);
+  const waiting = Promise.withResolvers();
+  let fits;
+  const slot = new LookSlot('Weapon', (key, _, canDecode) => {
+    if (key === 'a') return Promise.resolve(look);
+    fits = canDecode;
+    return waiting.promise;
+  });
+  slot.update('a');
+  await Promise.resolve();
+  slot.prepare('b');
+  assert.equal(fits(look.bytes), false);
+  assert.equal(fits(30 * 1024 * 1024), true);
+  slot.update('b');
+  assert.equal(fits(look.bytes), true);
+  waiting.resolve(appearance(look.bytes));
+  await Promise.resolve();
+  assert.equal(look.disposed, 1);
   slot.clear();
 });
 

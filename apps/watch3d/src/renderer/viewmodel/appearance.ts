@@ -1,39 +1,26 @@
-import type { SandboxPlayer } from '../../types/sandbox';
 import type { LocalRig } from './LocalRig';
 import { AppearanceMesh } from './appearanceMesh.ts';
+import { equipmentCatalog, hostedEquipment, recordedLook } from './equipment.ts';
 
 const endpoint = '/__watch3d-rigs/appearance';
 let available: Promise<boolean> | undefined;
-export function localAppearance() {
+export function appearanceAvailable() {
+  if (hostedEquipment) return equipmentCatalog('looks').then(() => true, () => false);
   if (typeof location === 'undefined' || !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) return;
   return available ??= fetch(endpoint, { credentials: 'omit' }).then(async response =>
     response.ok && response.headers.get('content-type')?.includes('application/json') === true &&
     (await response.json()).available === true).catch(() => false);
 }
 
-function paint(kit?: number, seed = 0, wear = 0) {
-  return kit ? { kit, seed, wear } : undefined;
-}
+const meshBudget = 192 * 1024 * 1024;
 
-export function weaponLook(p: SandboxPlayer) {
-  if (!p.weaponDefIndex || !(p.paintKit || p.stickers?.length || p.charm)) return;
-  return JSON.stringify({
-    kind: 'weapon', item: p.weaponDefIndex, paint: paint(p.paintKit, p.paintSeed, p.paintWear),
-    stickers: p.stickers ?? [], charm: p.charm,
-  });
-}
-
-export function gloveLook(p: SandboxPlayer) {
-  const g = p.gloves;
-  if (!g?.paintKit) return;
-  return JSON.stringify({
-    kind: 'gloves', item: g.defIndex, agent: p.characterDefIndex ?? (p.team === 'CT' ? 5037 : 5036),
-    paint: paint(g.paintKit, g.seed, g.wear),
-  });
-}
-
-async function load(body: string, signal: AbortSignal) {
-  if (!await localAppearance()) return;
+async function load(body: string, signal: AbortSignal, canDecode: (bytes: number) => boolean) {
+  if (hostedEquipment) {
+    const bytes = await recordedLook(body, signal, canDecode);
+    if (bytes) return new AppearanceMesh(bytes);
+    return;
+  }
+  if (!await appearanceAvailable()) return;
   signal.throwIfAborted();
   const res = await fetch(endpoint, {
     method: 'POST', credentials: 'omit', signal, body, headers: { 'Content-Type': 'application/json' },
@@ -87,7 +74,8 @@ export class LookSlot {
     const controller = new AbortController();
     this.pending.set(key, controller);
     const { signal } = controller;
-    void this.read(key, signal).then(look => {
+    const canDecode = (bytes: number) => key === this.key || !this.current || this.current.bytes + bytes <= meshBudget;
+    void this.read(key, signal, canDecode).then(look => {
       if (signal.aborted) return look?.dispose();
       this.pending.delete(key);
       if (!look) return;
@@ -95,7 +83,7 @@ export class LookSlot {
       if (selected) this.current = look;
       for (const [k, old] of this.cache) {
         // Preserve the visible gun when a large future skin cannot fit.
-        const large = old.bytes + look.bytes > 192 * 1024 * 1024;
+        const large = old.bytes + look.bytes > meshBudget;
         if (!selected && old === this.current) {
           if (large) return look.dispose();
           continue;
@@ -109,7 +97,7 @@ export class LookSlot {
     }).catch(err => {
       if (signal.aborted) return;
       this.pending.delete(key);
-      console.warn('Local appearance unavailable', err);
+      console.warn('Equipment appearance unavailable', err);
     });
   }
 

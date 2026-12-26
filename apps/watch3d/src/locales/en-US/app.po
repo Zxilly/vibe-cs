@@ -225,7 +225,7 @@ msgstr "Link anyway"
 msgid "低"
 msgstr "Low"
 
-#: src/components/RigMenu.tsx:249
+#: src/components/RigMenu.tsx:250
 msgid "使用待机动画"
 msgstr "Use idle"
 
@@ -312,7 +312,7 @@ msgstr "{kills} kills, {assists} assists, {deaths} deaths"
 msgid "切换到独立播放，将两边暂停在同一事件，再点「对齐此刻」。"
 msgstr "Turn off sync, pause both at the same event, then click Align now."
 
-#: src/components/RigMenu.tsx:146
+#: src/components/RigMenu.tsx:147
 msgid "切枪"
 msgstr "Draw"
 
@@ -356,7 +356,7 @@ msgstr "T Stairs"
 msgid "升高剖切面"
 msgstr "Raise cut height"
 
-#: src/components/RigMenu.tsx:302
+#: src/components/RigMenu.tsx:305
 msgid "单独绑定 GLB 可覆盖模型包，并保留文件自带的外观与动作。"
 msgstr "A single GLB overrides the pack for that weapon and keeps its own appearance and animations."
 
@@ -364,7 +364,7 @@ msgstr "A single GLB overrides the pack for that weapon and keeps its own appear
 msgid "卡车"
 msgstr "Truck"
 
-#: src/components/RigMenu.tsx:291
+#: src/components/RigMenu.tsx:292
 msgid "卸载模型包"
 msgstr "Remove pack"
 
@@ -384,7 +384,7 @@ msgstr "Side by side"
 msgid "反恐精英出生点"
 msgstr "CT Spawn"
 
-#: src/components/RigMenu.tsx:274
+#: src/components/RigMenu.tsx:275
 #: src/components/SourcePanel.tsx:102
 msgid "取消"
 msgstr "Cancel"
@@ -472,13 +472,17 @@ msgstr "Allow user scripts in the extension settings, then install the script be
 msgid "在此浏览器记住这个 Demo 和视频"
 msgstr "Remember this demo and video in this browser"
 
-#: src/components/RigMenu.tsx:262
+#: src/components/RigMenu.tsx:263
 msgid "在此设备上记住"
 msgstr "Remember on this device"
 
 #: src/components/TopBar.tsx:141
 msgid "在视频页直接打开沙盘，或让独立播放器与 Demo 同步。"
 msgstr "Open the map on a video page or sync a demo with the standalone player."
+
+#: src/components/RigMenu.tsx:296
+msgid "在线模型包"
+msgstr "Online model pack"
 
 #: src/components/Callout.tsx:54
 msgid "地下通道"
@@ -594,8 +598,8 @@ msgstr "Roofs"
 msgid "左手"
 msgstr "Left"
 
-#: src/components/RigMenu.tsx:293
-#: src/components/RigMenu.tsx:319
+#: src/components/RigMenu.tsx:294
+#: src/components/RigMenu.tsx:322
 msgid "已保存"
 msgstr "Saved"
 
@@ -616,7 +620,7 @@ msgstr "Decoded through"
 msgid "已记住"
 msgstr "Saved"
 
-#: src/components/RigMenu.tsx:298
+#: src/components/RigMenu.tsx:301
 msgid "已连接本机 VPK · 按 Demo 匹配皮肤、贴纸和手套"
 msgstr "Local VPK connected · Skins, stickers and gloves follow the demo"
 
@@ -633,19 +637,19 @@ msgstr "Dead"
 msgid "平台"
 msgstr "Deck"
 
-#: src/components/RigMenu.tsx:267
+#: src/components/RigMenu.tsx:268
 msgid "应用后将删除已保存的模型包，本次选择仅在当前页面使用。"
 msgstr "Applying this change removes the saved pack. The new pack will only be used in this tab."
 
-#: src/components/RigMenu.tsx:271
+#: src/components/RigMenu.tsx:272
 msgid "应用后将删除已保存的默认模型，本次选择仅在当前页面使用。"
 msgstr "Applying this change removes the saved default. This model will only be used in the current tab."
 
-#: src/components/RigMenu.tsx:277
+#: src/components/RigMenu.tsx:278
 msgid "应用模型"
 msgstr "Apply model"
 
-#: src/components/RigMenu.tsx:277
+#: src/components/RigMenu.tsx:278
 msgid "应用模型包"
 msgstr "Apply model pack"
 
@@ -661,7 +665,7 @@ msgstr "Enable cutaway"
 msgid "开启导播时跟随目标所在楼层，关闭导播时显示全图"
 msgstr "Follow the target’s floor in Director mode, or show all floors when it’s off."
 
-#: src/components/RigMenu.tsx:146
+#: src/components/RigMenu.tsx:147
 msgid "开火"
 msgstr "Fire"
 
@@ -685,7 +689,7 @@ msgstr "No events yet at this point in the replay."
 msgid "影院"
 msgstr "Cinema"
 
-#: src/components/RigMenu.tsx:146
+#: src/components/RigMenu.tsx:147
 msgid "待机"
 msgstr "Idle"
 
@@ -760,15 +764,19 @@ msgstr "Drag to move, double-click to reset"
 msgid "拱门"
 msgstr "Arch"
 
-#: src/components/RigMenu.tsx:238
+#: src/components/RigMenu.tsx:239
 msgid "持有武器时自动载入并匹配动作。单独绑定的模型优先。"
 msgstr "Models and animations load as you equip each weapon. Individual bindings take priority."
+
+#: src/components/RigMenu.tsx:300
+msgid "按 Demo 加载已收录的装备，未收录时使用模型自带外观。"
+msgstr "Load matching equipment from the catalog. Unlisted items keep their model’s finish."
 
 #: src/components/ControlDock.tsx:52
 msgid "按键"
 msgstr "Inputs"
 
-#: src/components/RigMenu.tsx:146
+#: src/components/RigMenu.tsx:147
 msgid "换弹"
 msgstr "Reload"
 
@@ -801,11 +809,11 @@ msgstr "Enlarge video"
 msgid "放大雷达"
 msgstr "Expand radar"
 
-#: src/components/RigMenu.tsx:266
+#: src/components/RigMenu.tsx:267
 msgid "整个模型包将保存在此浏览器，下次自动载入。"
 msgstr "Save the whole pack in this browser and load it automatically next time."
 
-#: src/components/RigMenu.tsx:136
+#: src/components/RigMenu.tsx:137
 msgid "文件超过 128 MiB。"
 msgstr "The file exceeds 128 MiB."
 
@@ -847,7 +855,7 @@ msgstr "Singapore Major A"
 msgid "新加坡 Major B"
 msgstr "Singapore Major B"
 
-#: src/components/RigMenu.tsx:142
+#: src/components/RigMenu.tsx:143
 msgid "无法保存模型，请检查存储权限和剩余空间，或取消勾选后重试。"
 msgstr "Could not save the model. Check storage permissions and free space, or uncheck the box and try again."
 
@@ -855,7 +863,7 @@ msgstr "Could not save the model. Check storage permissions and free space, or u
 msgid "无法删除已保存的关联"
 msgstr "Could not remove the saved link."
 
-#: src/components/RigMenu.tsx:143
+#: src/components/RigMenu.tsx:144
 msgid "无法删除本地模型，请检查存储权限后重试。"
 msgstr "Could not remove the model. Check storage permissions and try again."
 
@@ -863,11 +871,11 @@ msgstr "Could not remove the model. Check storage permissions and try again."
 msgid "无法复制，请改用保存战术图"
 msgstr "Could not copy. Try saving the tactical map."
 
-#: src/components/RigMenu.tsx:141
+#: src/components/RigMenu.tsx:142
 msgid "无法读取本地模型，请重新选择 GLB。"
 msgstr "Could not read the local model. Select the GLB file again."
 
-#: src/components/RigMenu.tsx:138
+#: src/components/RigMenu.tsx:139
 msgid "无法读取此文件，请选择 GLB 2.0 模型。"
 msgstr "Unable to read this file. Choose a GLB 2.0 model."
 
@@ -876,7 +884,7 @@ msgstr "Unable to read this file. Choose a GLB 2.0 model."
 msgid "时移延迟与对齐"
 msgstr "Delay and sync"
 
-#: src/components/RigMenu.tsx:324
+#: src/components/RigMenu.tsx:327
 msgid "映射动作"
 msgstr "Map actions"
 
@@ -897,7 +905,7 @@ msgstr "Pause"
 msgid "更多视角"
 msgstr "More cameras"
 
-#: src/components/RigMenu.tsx:283
+#: src/components/RigMenu.tsx:284
 msgid "更换文件夹"
 msgstr "Change folder"
 
@@ -916,10 +924,6 @@ msgstr "Unverified demo"
 #: src/components/InputHud.tsx:72
 msgid "未记录按键"
 msgstr "No inputs recorded"
-
-#: src/components/RigMenu.tsx:299
-msgid "未连接本机 VPK，使用模型自带外观。"
-msgstr "Local VPK unavailable. Using the model’s own appearance."
 
 #: src/components/PlayerHud.tsx:111
 msgid "本回合击杀 {roundKills}"
@@ -941,7 +945,7 @@ msgstr "Local video"
 msgid "本地解析 Demo，文件不上传"
 msgstr "Demo stays on your device"
 
-#: src/components/RigMenu.tsx:295
+#: src/components/RigMenu.tsx:296
 msgid "本机模型包"
 msgstr "Local model pack"
 
@@ -961,7 +965,7 @@ msgstr "Bridge"
 msgid "梯子"
 msgstr "Ladder"
 
-#: src/components/RigMenu.tsx:146
+#: src/components/RigMenu.tsx:147
 msgid "检视"
 msgstr "Inspect"
 
@@ -973,11 +977,11 @@ msgstr "Upstairs"
 msgid "楼梯"
 msgstr "Stairs"
 
-#: src/components/RigMenu.tsx:139
+#: src/components/RigMenu.tsx:140
 msgid "模型中没有可用的蒙皮或骨骼。"
 msgstr "This model has no usable skinned mesh or skeleton."
 
-#: src/components/RigMenu.tsx:269
+#: src/components/RigMenu.tsx:270
 msgid "模型和动作映射保存在此浏览器，下次持有这把武器时自动载入。"
 msgstr "This browser saves the model and animation assignments and loads them the next time you equip this weapon."
 
@@ -1013,7 +1017,7 @@ msgstr "Main"
 msgid "此场没有已核实的 Demo，可从回放索引手动选择。"
 msgstr "No verified demo for this match. Choose a replay manually."
 
-#: src/components/RigMenu.tsx:231
+#: src/components/RigMenu.tsx:232
 msgid "武器"
 msgstr "Weapons"
 
@@ -1073,7 +1077,7 @@ msgstr "Bridge connected"
 msgid "洞穴"
 msgstr "Cave"
 
-#: src/components/RigMenu.tsx:331
+#: src/components/RigMenu.tsx:334
 msgid "浏览器存储不可用，模型仅在当前页面使用。"
 msgstr "Browser storage is unavailable. Models will only be used in the current tab."
 
@@ -1190,11 +1194,11 @@ msgstr "Temple"
 msgid "秘密通道"
 msgstr "Secret"
 
-#: src/components/RigMenu.tsx:327
+#: src/components/RigMenu.tsx:330
 msgid "移除模型"
 msgstr "Remove model"
 
-#: src/components/RigMenu.tsx:234
+#: src/components/RigMenu.tsx:235
 #: src/components/TopBar.tsx:102
 #: src/components/TopBar.tsx:103
 msgid "第一人称模型"
@@ -1226,7 +1230,7 @@ msgstr "Waiting for player data"
 msgid "粘贴视频、直播链接或 BV 号"
 msgstr "Paste a video or stream URL, or BV ID"
 
-#: src/components/RigMenu.tsx:304
+#: src/components/RigMenu.tsx:307
 msgid "绑定武器"
 msgstr "Weapon binding"
 
@@ -1273,6 +1277,10 @@ msgstr "Street"
 #: src/components/Scoreboard.tsx:78
 msgid "装备"
 msgstr "Equipment"
+
+#: src/components/RigMenu.tsx:302
+msgid "装备库不可用，使用模型自带外观。"
+msgstr "Equipment catalog unavailable. Using the model’s finish."
 
 #: src/components/TopBar.tsx:87
 msgid "观赛信号"
@@ -1321,15 +1329,15 @@ msgstr "Use the full room ID or install the bridge to resolve short IDs."
 msgid "请使用平台播放器的控制栏"
 msgstr "Use the original player controls"
 
-#: src/components/RigMenu.tsx:137
+#: src/components/RigMenu.tsx:138
 msgid "请把贴图和缓冲区嵌入 GLB 文件。"
 msgstr "Embed all textures and buffers in the GLB file."
 
-#: src/components/RigMenu.tsx:140
+#: src/components/RigMenu.tsx:141
 msgid "请检查动画轨道，至少需要一个有名称的待机动作。"
 msgstr "Check the animation tracks. Assign a named clip to idle."
 
-#: src/components/RigMenu.tsx:144
+#: src/components/RigMenu.tsx:145
 msgid "请检查文件夹根目录中的 manifest.json 和对应的 GLB 文件是否完整。"
 msgstr "Check that the selected folder contains manifest.json and every GLB it lists."
 
@@ -1385,13 +1393,13 @@ msgstr "Follow player"
 msgid "车库"
 msgstr "Garage"
 
-#: src/components/RigMenu.tsx:308
-#: src/components/RigMenu.tsx:309
+#: src/components/RigMenu.tsx:311
+#: src/components/RigMenu.tsx:312
 msgid "载入 GLB"
 msgstr "Load GLB"
 
-#: src/components/RigMenu.tsx:277
-#: src/components/RigMenu.tsx:308
+#: src/components/RigMenu.tsx:278
+#: src/components/RigMenu.tsx:311
 msgid "载入中"
 msgstr "Loading"
 
@@ -1455,12 +1463,12 @@ msgstr "Choose .dem"
 msgid "选择地图"
 msgstr "Select map"
 
-#: src/components/RigMenu.tsx:249
+#: src/components/RigMenu.tsx:250
 msgid "选择待机动画"
 msgstr "Choose idle clip"
 
-#: src/components/RigMenu.tsx:283
-#: src/components/RigMenu.tsx:285
+#: src/components/RigMenu.tsx:284
+#: src/components/RigMenu.tsx:286
 msgid "选择模型文件夹"
 msgstr "Choose model folder"
 
@@ -1535,7 +1543,7 @@ msgstr "Upper Tunnel"
 msgid "隧道下层"
 msgstr "Lower Tunnel"
 
-#: src/components/RigMenu.tsx:297
+#: src/components/RigMenu.tsx:298
 msgid "需要动画模型包才能显示手臂和武器。"
 msgstr "Load an animation pack to show arms and weapons."
 

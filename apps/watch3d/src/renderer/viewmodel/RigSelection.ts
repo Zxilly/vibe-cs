@@ -2,7 +2,9 @@ import type { LocalRig } from './LocalRig';
 import type { SandboxPlayer, TeamSide } from '../../types/sandbox';
 import type { FrameTimeline } from '../../cstv/FrameTimeline';
 import { itemKey } from '../itemKey.ts';
-import { gloveLook, localAppearance, LookSlot, weaponLook } from './appearance.ts';
+import { gloveLook, weaponLook } from './lookKey.ts';
+import { appearanceAvailable, LookSlot } from './appearance.ts';
+import { hostedEquipment } from './equipment.ts';
 import { ArmSkin } from './armSkin.ts';
 import { fetchDefaultRig } from './rigPack.ts';
 
@@ -20,11 +22,11 @@ export class RigSelection {
   private readonly arms = new ArmSkin((key, signal) => this.read(key, signal));
   private readonly finish = new LookSlot('Weapon');
   private readonly gloves = new LookSlot('Arms');
-  private native = false;
+  private hasFinishes = hostedEquipment;
 
   constructor(load = fetchDefaultRig) {
     this.load = load;
-    void localAppearance()?.then(available => { this.native = available; });
+    if (!hostedEquipment) void appearanceAvailable()?.then(available => { this.hasFinishes = available; });
   }
 
   get charm() { return this.finish.charm; }
@@ -68,7 +70,7 @@ export class RigSelection {
     const rig = this.choose(key);
     // A standalone import is the user's complete rig and stays untouched.
     const pack = this.manual.has(key) ? undefined : rig;
-    const wearer = this.native && (pack || this.pending) && player;
+    const wearer = this.hasFinishes && (pack || this.pending) && player;
     this.finish.update(wearer ? weaponLook(wearer) : undefined, pack);
     const equipped = this.gloves.update(wearer ? gloveLook(wearer) : undefined, pack);
     this.arms.update(equipped ? undefined : pack, team);
@@ -102,7 +104,7 @@ export class RigSelection {
       this.next = { key, controller: new AbortController() };
       this.request(key, this.next.controller);
     }
-    if (this.native) this.finish.prepare(weaponLook(upcoming));
+    if (this.hasFinishes) this.finish.prepare(weaponLook(upcoming));
   }
 
   private clearNext() {

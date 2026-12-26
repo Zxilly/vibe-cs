@@ -9,7 +9,8 @@ import {
 import { useWatchStore } from '../store/useWatchStore';
 import { indexRigFolder, type RigEntry, type RigFile } from '../renderer/viewmodel/rigManifest';
 import { defaultRigIndex } from '../renderer/viewmodel/rigPack';
-import { localAppearance } from '../renderer/viewmodel/appearance';
+import { appearanceAvailable } from '../renderer/viewmodel/appearance';
+import { hostedEquipment } from '../renderer/viewmodel/equipment';
 import type { RigSelection } from '../renderer/viewmodel/RigSelection';
 import {
   forgetRig, listSavedRigs, readPackFile, readSavedRig, replaceSavedPack, saveRig, type SavedRig,
@@ -39,7 +40,7 @@ export function RigMenu({ open, rigs }: { open: boolean; rigs: RigSelection }) {
   const [defaults, setDefaults] = useState<RigEntry[]>([]);
   const [native, setNative] = useState<boolean>();
   useEffect(() => {
-    if (open) void localAppearance()?.then(setNative);
+    if (open) void appearanceAvailable()?.then(setNative);
   }, [open]);
   const [failedFile, setFailedFile] = useState('');
   const [storage, setStorage] = useState<'pending' | 'ready' | 'unavailable'>('pending');
@@ -292,11 +293,13 @@ export function RigMenu({ open, rigs }: { open: boolean; rigs: RigSelection }) {
         {pack && <small data-saved={pack.remembered || undefined}>
           {summary(pack.entries)}{pack.remembered && ' · ' + t`已保存`}
         </small>}
-        {!pack && defaults.length > 0 && <small>{t`本机模型包`} · {summary(defaults)}</small>}
+        {!pack && defaults.length > 0 && <small>{hostedEquipment ? t`在线模型包` : t`本机模型包`} · {summary(defaults)}</small>}
         {!pack && !defaults.length && !current &&
           <small>{t`需要动画模型包才能显示手臂和武器。`}</small>}
-        {native && <small data-saved>{t`已连接本机 VPK · 按 Demo 匹配皮肤、贴纸和手套`}</small>}
-        {native === false && <small>{t`未连接本机 VPK，使用模型自带外观。`}</small>}
+        {native && <small data-saved>{hostedEquipment
+          ? t`按 Demo 加载已收录的装备，未收录时使用模型自带外观。`
+          : t`已连接本机 VPK · 按 Demo 匹配皮肤、贴纸和手套`}</small>}
+        {native === false && <small>{t`装备库不可用，使用模型自带外观。`}</small>}
         {failedFile && <span role="alert">{failedFile} · {errors.read}</span>}
       </div>
       <p>{t`单独绑定 GLB 可覆盖模型包，并保留文件自带的外观与动作。`}</p>

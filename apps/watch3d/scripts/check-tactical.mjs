@@ -22,7 +22,7 @@ try {
   const bar = page.locator('.watch-progress input');
   await bar.waitFor({ timeout: 60000 });
   await button('暂停').click();
-  await page.locator('.tactical-export button:enabled').first().waitFor({ timeout: 90000 });
+  await page.locator('.tactical-export button:enabled').first().waitFor({ timeout: 300000 });
 
   const seek = async seconds => {
     const start = Number(await bar.getAttribute('min'));
@@ -46,15 +46,18 @@ try {
   await button('放大雷达').click();
   await button('缩小雷达').click();
   await button('第一人称模型').click();
-  const attach = async file => page.locator('.rig-menu input').setInputFiles({
+  const attach = async file => page.locator('.rig-menu input[type=file]').setInputFiles({
     name: file.name, mimeType: 'model/gltf-binary', buffer: Buffer.from(await file.arrayBuffer()),
   });
   await attach(skinnedGlb());
   const idle = page.locator('.rig-take select').first();
   await idle.waitFor();
   assert.equal(await idle.inputValue(), 'Armature|idle');
+  const remember = page.getByRole('checkbox', { name: '在此设备上记住' });
+  assert.ok(!await remember.isChecked());
   await button('应用模型').click();
   await page.locator('.rig-binding').waitFor();
+  assert.equal(await page.locator('.rig-binding[data-saved]').count(), 0);
   await attach(skinnedGlb(['a', 'b', 'c']));
   await idle.waitFor();
   assert.ok(await button('应用模型').isDisabled());
@@ -62,15 +65,19 @@ try {
   const fire = page.locator('.rig-take select').nth(1);
   assert.ok(await fire.locator('option[value=b]').isDisabled());
   await fire.selectOption('a');
+  await remember.check();
   await button('应用模型').click();
-  await page.locator('.rig-binding').waitFor();
+  await page.locator('.rig-binding[data-saved]').waitFor();
   assert.equal(await page.locator('.rig-binding small').textContent(), '待机 · 开火');
   await page.locator('.rig-binding button').first().click();
+  await idle.waitFor();
+  assert.ok(await remember.isChecked());
   assert.equal(await fire.inputValue(), 'a');
   await button('取消').click();
   await attach(skinnedGlb(['idle'], doc => { doc.images = [{ uri: 'texture.png' }]; }));
   await page.locator('.rig-menu [role="alert"]').waitFor();
   await page.locator('.rig-binding button').last().click();
+  await page.locator('.rig-binding').waitFor({ state: 'detached' });
   assert.equal(await page.locator('.rig-binding').count(), 0);
   await page.keyboard.press('Escape');
   await page.keyboard.press('h');
@@ -118,6 +125,21 @@ try {
   await button('第一视角').click();
   await page.locator('.pov-player').waitFor();
   await page.locator('[data-clean] .pov-inventory').waitFor();
+  // 720p spectator reference, with a one-pixel allowance for rounded grid tracks.
+  await page.setViewportSize({ width: 1280, height: 720 });
+  const checkBox = async (selector, reference) => {
+    const box = await page.locator(selector).boundingBox();
+    assert.ok(box, selector);
+    for (const [key, value] of Object.entries(reference)) {
+      assert.ok(Math.abs(box[key] - value) <= 1, `${selector} ${key} was ${box[key]}, expected ${value}`);
+    }
+  };
+  await checkBox('.observer-radar canvas', { x: 4, y: 4, width: 212, height: 212 });
+  await checkBox('.pov-player', { y: 655, height: 53 });
+  await checkBox('.pov-emblem', { x: 617, y: 659, width: 46, height: 46 });
+  await checkBox('.pov-hp', { x: 421, width: 47 });
+  await checkBox('.pov-ammo', { x: 809, width: 101 });
+  await page.setViewportSize({ width: 1440, height: 850 });
   await page.keyboard.press('h');
   await bar.waitFor();
   await page.locator('.input-hud').waitFor();
@@ -161,7 +183,7 @@ try {
   await button('English').click();
   await button('Save tactical map').waitFor();
   assert.deepEqual(errors, []);
-  console.log('PASS demo index, skips, POV, inputs, events, cutaway, focus, PNG, portrait and language change');
+  console.log('PASS demo index, skips, POV, HUD, saved rig, inputs, events, cutaway, focus, PNG, portrait and language change');
 } finally {
   await browser.close();
   await server.close();

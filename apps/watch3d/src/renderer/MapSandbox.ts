@@ -403,6 +403,12 @@ export class MapSandbox {
     this.onFloors?.(floors);
     this.mapTransform = previewTransform(entry);
     const manager = new LoadingManager();
+    // GLTFLoader creates a second set of blob URLs for embedded images.
+    // It revokes those on success only. A failed decode or a map switch
+    // still reports itemError, so release the failed image here.
+    manager.onError = url => {
+      if (url.startsWith('blob:')) URL.revokeObjectURL(url);
+    };
     const abort = () => manager.abort();
     signal.addEventListener('abort', abort);
     const textures: Texture[] = [];

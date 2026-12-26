@@ -153,7 +153,7 @@ pub(super) fn build_catalog(
     })
 }
 
-pub(super) fn item_schema(schema: &KvValue) -> Result<ItemSchema> {
+pub(crate) fn item_schema(schema: &KvValue) -> Result<ItemSchema> {
     let root = schema.child("items_game").unwrap_or(schema);
     let section = |name: &str| {
         root.child(name)

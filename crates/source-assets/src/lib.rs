@@ -33,6 +33,7 @@ mod overview;
 mod resource;
 mod vpk;
 mod vtex;
+mod watch3d_sources;
 
 pub use closed_mesh::closed_triangle_components;
 pub use cosmetics::*;
@@ -106,6 +107,7 @@ use resource::Resource;
 pub use vpk::*;
 use vtex::read_vtex_cube;
 pub use vtex::*;
+pub use watch3d_sources::{Watch3dSourcePlan, Watch3dSourceStats};
 
 #[cfg(test)]
 mod test_support;

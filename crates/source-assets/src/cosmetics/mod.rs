@@ -10,7 +10,8 @@ use crate::{
     decode_vtex_to_browser_image_with_limits,
 };
 
-use catalog::{build_catalog, item_schema, resolve_path};
+use catalog::{build_catalog, resolve_path};
+pub(crate) use catalog::item_schema;
 pub(crate) use keyvalues::{KvValue, decode_catalog_text, parse_key_values};
 
 pub(crate) const ITEMS_GAME_PATH: &str = "scripts/items/items_game.txt";
@@ -90,7 +91,7 @@ impl CosmeticCatalog {
 }
 
 /// What the player assets read of `items_game`: no localisation, no images.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq)]
 pub(crate) struct ItemSchema {
     pub(crate) items: BTreeMap<u16, SchemaItem>,
     pub(crate) paint_kits: BTreeMap<u32, SchemaPaintKit>,

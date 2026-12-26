@@ -8,6 +8,7 @@ mod browser;
 mod header;
 mod light;
 mod material;
+mod repack;
 
 #[cfg(test)]
 mod tests;
@@ -25,6 +26,7 @@ pub(crate) use material::{
     decode_model_rg, decode_vtex_atlas_chain, decode_vtex_linear_chain, mask_chain, material_chain,
 };
 pub use material::{decode_vtex_mask_chain, decode_vtex_mip_chain};
+pub use repack::repack_vtex;
 
 const EXTRA_ENTRY_LENGTH: usize = 12;
 const TEXTURE_HEADER_LENGTH: usize = 40;

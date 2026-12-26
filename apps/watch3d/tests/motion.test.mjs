@@ -126,6 +126,80 @@ test('draw and inspect use demo endpoints and knife identification, including th
   assert.deepEqual(pose(frame(225, 'ak47', close)), pose(frame(225, 'ak47')));
 });
 
+test('a one-tick draw into inspect and a slash retain the outgoing pose across seeks', () => {
+  const t = new FrameTimeline();
+  const draw = { kind: 'draw', startTick: 100, endTick: 164 };
+  const inspect = { kind: 'inspect', startTick: 101 };
+  for (let i = 100; i < 130; i++) {
+    t.push(frame(i, 'knife_butterfly', i === 100 ? draw : i < 108 ? inspect : shot(108, 501)));
+  }
+  const at = tick => pose(t.atTick(tick), t);
+  const start = at(101);
+  assert.equal(start.action, 'inspect');
+  assert.ok(start.position.y < -.25);
+  const slash = at(108);
+  assert.equal(slash.action, 'fire');
+  assert.ok(Math.abs(at(107.99).position.y - slash.position.y) < .001);
+  assert.ok(Math.abs(at(107.99).rotation.z - slash.rotation.z) < .001);
+  const middle = at(111.5);
+  assert.notDeepEqual(at(124).position, middle.position);
+  assert.deepEqual(at(111.5), middle);
+  assert.deepEqual(at(101), start);
+});
+
+test('a cancelled knife inspect settles the handle without a second flip', () => {
+  const inspect = { kind: 'inspect', startTick: 20, cancelTick: 67, variant: 1001 };
+  const at = tick => pose(frame(tick, 'knife_butterfly', inspect)).butterfly;
+  const away = p => Math.abs(p - Math.round(p));
+  assert.ok(away(at(67)) > .2);
+  assert.ok(away(at(80)) < away(at(67)));
+  assert.ok(away(at(95)) < away(at(80)));
+  assert.equal(away(at(121)), 0);
+});
+
+test('a cut never carries the old pose through a respawn, weapon change or missing packets', () => {
+  const inspect = { kind: 'inspect', startTick: 50 };
+  for (const boundary of [
+    frame(149, 'knife', inspect, { alive: false }), frame(149, 'ak47'),
+    { ...frame(149, 'knife', inspect), score: { roundNumber: 2 } }, undefined,
+  ]) {
+    const t = new FrameTimeline();
+    t.push(frame(125, 'knife', inspect));
+    if (boundary) t.push(boundary);
+    const draw = frame(150, 'knife', { kind: 'draw', startTick: 150 });
+    t.push(draw);
+    assert.deepEqual(pose(draw, t), pose(draw));
+  }
+});
+
+test('AK charging contact follows the draw and magazine insertion anchors the tap', () => {
+  const action = { kind: 'draw', startTick: 50, endTick: 150 };
+  const charge = pose(frame(95, 'ak47', action));
+  assert.ok(charge.bolt > .06);
+  assert.equal(charge.charge, 1);
+  assert.deepEqual(charge.support, { x: 0, y: 0, z: 0 });
+  assert.equal(pose(frame(130, 'ak47', action)).charge, 0);
+  const reload = { kind: 'reload', startTick: 50, endTick: 250, insertTick: 124 };
+  const seat = pose(frame(124, 'ak47', reload));
+  assert.deepEqual(seat.magazine, { x: 0, y: 0, z: 0 });
+  assert.equal(seat.magazineTilt, 0);
+  assert.equal(seat.grip, 1);
+  assert.equal(pose(frame(160, 'ak47', reload)).grip, 0);
+  assert.ok(pose(frame(112, 'ak47', reload)).magazine.y < -.1);
+});
+
+test('a shot continues its flash and recoil through an immediate reload', () => {
+  const t = new FrameTimeline();
+  t.push(frame(64, 'ak47', shot(64)));
+  const reload = frame(65, 'ak47', { kind: 'reload', startTick: 65 });
+  t.push(reload);
+  const m = pose(reload, t);
+  assert.equal(m.action, 'reload');
+  assert.ok(m.flash > 0 && m.rotation.x > .035 && m.bolt > .045);
+  assert.deepEqual(m.shots.map(s => s.seed), [64]);
+  assert.equal(pose(frame(74, 'ak47', reload.players[0].weaponAction), t).flash, 0);
+});
+
 test('pin pulls, throws, knife swings and stabs use separate non-ballistic paths', () => {
   assert.equal(pose(frame(120, 'flashbang', shot(64, 201))).hideItem, false);
   const thrown = pose(frame(74, 'flashbang', shot(64, 202)));

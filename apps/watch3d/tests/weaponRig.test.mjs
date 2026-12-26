@@ -97,6 +97,19 @@ test('all 66 actor weapons fit a hand in metres and keep third-person primitives
   }
 });
 
+test('AK support grip lines up with the carrier knob through its full stroke', () => {
+  const rig = new WeaponRig('ak47', template('ak47'));
+  for (const travel of [0, .02, .067, .035, 0]) {
+    rig.pose({ ...idle, bolt: travel }, true);
+    const target = rig.boltTarget.clone();
+    target.z += travel;
+    const box = bounds(rig.bolt);
+    assert.ok(box.containsPoint(target));
+    assert.ok(box.max.x - target.x < .005);
+    assert.ok(Math.abs(target.z + .223 - travel) < 1e-6);
+  }
+});
+
 test('box magazines include enclosed parts and move with the grip, independently of the bolt', () => {
   // Real cartridge/follower islands inside the box, separate from the shell.
   const inserts = { ak47: [3492, 3639, 3719], m4a1: [9625, 9633, 9641], m4a1_silencer: [4693, 4794],

@@ -119,6 +119,9 @@ export class WeaponRig {
       this.boltAxis.copy(point(0, key === 'awp' ? 60.3 : 60.45, z));
       this.boltAxis.z = 0;
       this.handleOffset.set(.065, -.028, -.071);
+    } else if (key === 'ak47') {
+      // The projecting knob is forward of the ejection port on the carrier.
+      this.handleOffset.set(.044, .101, -.223);
     } else this.handleOffset.set(.028, this.muzzle.y, -.11);
     this.boltTarget.addVectors(this.boltAxis, this.handleOffset);
     if (this.kind === 'rifle') {

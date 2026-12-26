@@ -87,8 +87,18 @@ function draw(m: WeaponMotion, key: string, kind: Kind, t: number) {
   m.butterfly = key === 'knife_butterfly' ? ease(t, 0.18, 0.84) : 0;
   m.release = 1 - ease(t, 0.35, 0.72);
   if (blade) return;
+  if (kind === 'ak') {
+    // Roll the carrier towards the support hand, run the charging handle
+    // and catch the handguard on the way back to the shoulder.
+    m.charge = hold(t, .18, .34, .5, .7);
+    m.release = 1 - ease(t, .22, .34);
+    m.bolt = .067 * hold(t, .34, .455, .46, .525);
+    add(m.rotation, hold(t, .09, .32, .46, .76), -.055, .11, .87);
+    add(m.position, m.charge, .025, .024, -.032);
+    add(m.support, hold(t, .5, .58, .59, .7), -.035, .05, -.02);
+  }
   // The supporting hand catches up from below, on the near side of the gun.
-  add(m.support, 1 - ease(t, 0.22, 0.69), -0.086, -0.09, 0.036);
+  add(m.support, (1 - m.charge) * (1 - ease(t, 0.22, 0.69)), -0.086, -0.09, 0.036);
 }
 
 function inspect(m: WeaponMotion, key: string, kind: Kind, t: number, weight: number) {
@@ -105,7 +115,8 @@ function inspect(m: WeaponMotion, key: string, kind: Kind, t: number, weight: nu
     add(m.rotation, turn, 0.27, 0.61, 0.46 - 1.11 * roll);
     add(m.rotation, weight * flick, -0.48, 0.17, 0.65);
     if (key === 'knife_butterfly') {
-      m.butterfly = t < 0.5 ? ease(t, 0.04, 0.26) : ease(t, 0.61, 0.83);
+      const turn = t < 0.5 ? ease(t, 0.04, 0.26) : ease(t, 0.61, 0.83);
+      m.butterfly = turn + (Math.round(turn) - turn) * (1 - weight);
     }
   } else if (compact) {
     add(m.position, lift, -0.051, 0.085, 0.028);
@@ -129,7 +140,7 @@ const reloadSeconds: Record<string, number> = {
   famas: 3.3, tec9: 2.56, usp_silencer: 2.2, m249: 5.7, negev: 5.7,
 };
 
-function reload(m: WeaponMotion, p: SandboxPlayer, key: string, kind: Kind, t: number, weight: number) {
+function reload(m: WeaponMotion, key: string, kind: Kind, t: number, weight: number, seat?: number) {
   const pistol = kind === 'pistol';
   const rock = kind === 'ak';
   const tube = pump(key) || key === 'xm1014';
@@ -149,12 +160,14 @@ function reload(m: WeaponMotion, p: SandboxPlayer, key: string, kind: Kind, t: n
 
   const insert = key === 'usp_silencer' ? 0.41 : key === 'tec9' || manualBolt(key) ? 0.55
     : key === 'famas' ? 0.51 : 0.45;
-  const seated = p.weaponAction?.insertTick !== undefined;
-  const u = seated ? Math.max(1, t / insert) : t / insert;
+  // The insertion event is a second clock anchor. Once observed, run the
+  // tap and recovery from that tick to the recorded attack unlock.
+  if (seat !== undefined && t >= seat) t = insert + (1 - insert) * (t - seat) / (1 - seat);
+  const u = t / insert;
   // Pull the old box out, pass below the bottom of the camera, then return
   // with a fresh one. AK magazines hook in at the front and rotate home.
   const out = hold(u, 0.32, 0.56, 0.69, 1) * weight;
-  const rockAngle = hold(u, 0.25, 0.39, 0.91, 1.075) * weight;
+  const rockAngle = hold(u, 0.25, 0.39, 0.88, 1) * weight;
   const reach = hold(u, 0.04, 0.29, 1.06, 1.33) * weight;
   const tap = hold(u, 0.91, 1.01, 1.04, 1.17) * weight;
   if (key === 'p90') {
@@ -243,7 +256,9 @@ function fire(m: WeaponMotion, key: string, kind: Kind, silenced: boolean, age: 
   add(m.rotation, kick * pitch, 1, yaw * 0.22, -0.17 + yaw * 0.14);
   add(m.position, kick, yaw * 0.0028, pitch * 0.036, pistol ? 0.021 : 0.029);
   m.trigger = Math.max(m.trigger, 1 - ease(t, 0.18, 0.8));
-  m.flash = Math.max(m.flash, (silenced ? 0.14 : 1) * (1 - ease(age, 0.013, 0.05)));
+  // A hot core on ignition decays into a short, softer afterglow.
+  const flash = .58 * (1 - ease(age, .009, .034)) + .42 * (1 - ease(age, .016, .063));
+  m.flash = Math.max(m.flash, (silenced ? 0.14 : 1) * flash);
 
   if (bolt) {
     m.rightBolt = hold(age, 0.11, 0.27, 0.55, 0.82);
@@ -258,16 +273,74 @@ function fire(m: WeaponMotion, key: string, kind: Kind, silenced: boolean, age: 
   }
 }
 
+function neutral(): WeaponMotion {
+  return {
+    action: 'idle', position: origin(), rotation: origin(), magazine: origin(), magazineTilt: 0,
+    bolt: 0, grip: 0, charge: 0, rightBolt: 0, support: origin(), trigger: 0, release: 0,
+    flash: 0, shots: [], leftFire: false, hideItem: false, butterfly: 0,
+  };
+}
+
+function gesture(m: WeaponMotion, key: string, kind: Kind, event: Action, time: number, rate: number) {
+  const duration = event.endTick !== undefined ? (event.endTick - event.startTick) / rate : undefined;
+  const cancelAge = event.cancelTick !== undefined ? Math.max(0, time - event.cancelTick / rate) : 0;
+  const weight = 1 - ease(cancelAge, 0, event.variant === 1001 ? 0.84 : 0.14);
+  if (weight === 0) return;
+  // Return from the interrupted pose, without continuing to extract a
+  // magazine or starting another handle flip during the return.
+  const age = time - event.startTick / rate - cancelAge;
+  switch (event.kind) {
+    case 'draw': {
+      const t = age / (duration ?? (kind === 'sniper' ? 1.25 : 1));
+      if (t >= 1) return;
+      draw(m, key, kind, t);
+      break;
+    }
+    case 'inspect': {
+      const t = age / 4.25;
+      if (t >= 1) return;
+      inspect(m, key, kind, t, weight);
+      break;
+    }
+    case 'reload': {
+      const cycle = duration ?? reloadSeconds[key] ?? (kind === 'pistol' ? 2.25 : 2.8);
+      const t = age / cycle;
+      if (t >= 1) return;
+      const seat = event.insertTick !== undefined ? (event.insertTick - event.startTick) / rate / cycle : undefined;
+      reload(m, key, kind, t, weight, seat);
+      break;
+    }
+    case 'fire':
+      if (kind === 'throwable') throwable(m, event.variant, age);
+      else if (kind === 'knife' && age < 0.91) melee(m, event.variant, age);
+      else if (!kind || kind === 'c4' || age >= 0.91) return;
+      break;
+  }
+  m.action = event.kind;
+}
+
+// A player may inspect one tick after drawing, then slash before the inspect
+// finishes. Rebuild the interrupted pose at each cut, including the original
+// grip and the free handle's nearest open angle. Never reuse a rendered frame.
+function carry(m: WeaponMotion, from: WeaponMotion, age: number) {
+  const w = 1 - ease(age, 0, from.action === 'draw' ? .24 : m.action === 'fire' ? .09 : .16);
+  for (const key of ['position', 'rotation', 'support', 'magazine'] as const) {
+    const v = m[key], p = from[key];
+    add(v, w, p.x - v.x, p.y - v.y, p.z - v.z);
+  }
+  for (const key of ['magazineTilt', 'grip', 'charge', 'rightBolt', 'release', 'bolt'] as const) {
+    m[key] += w * (from[key] - m[key]);
+  }
+  m.butterfly += w * (from.butterfly - Math.round(from.butterfly));
+}
+
 /**
  * Evaluate the pose directly at the demo clock. There is no wall-clock
  * mixer: a paused sample, a seek and continuous playback give the same pose.
  */
 export function sampleMotion(frame: SandboxFrame, player: SandboxPlayer, timeline?: FrameTimeline): WeaponMotion {
-  const m: WeaponMotion = {
-    action: 'idle', position: origin(), rotation: origin(), magazine: origin(), magazineTilt: 0,
-    bolt: 0, grip: 0, charge: 0, rightBolt: 0, support: origin(), trigger: 0, release: 0,
-    flash: 0, shots: [], leftFire: false, hideItem: !player.alive, butterfly: 0,
-  };
+  const m = neutral();
+  m.hideItem = !player.alive;
   if (!player.alive) return m;
   const key = itemKey(player.activeWeapon, player.weaponDefIndex);
   const kind = category(key);
@@ -282,20 +355,28 @@ export function sampleMotion(frame: SandboxFrame, player: SandboxPlayer, timelin
   const gun = kind && kind !== 'knife' && kind !== 'throwable' && kind !== 'c4';
   const silenced = player.silenced ?? (key === 'usp_silencer' || key === 'm4a1_silencer' || key === 'mp5sd');
   m.leftFire = key === 'elite' && event?.variant === 101;
-  const history = gun && event && event.kind !== 'draw' && time - event.startTick / rate < 0.91;
+  const age = event ? time - event.startTick / rate : Infinity;
+  const history = gun && event && event.kind !== 'draw' && age < .91;
+  const blend = event && age < .24 && (event.kind !== 'fire' || !gun);
+  let lastCutTick = -Infinity;
   let previous: SandboxPlayer | undefined, previousTime = 0;
   const shots: Action[] = [];
+  const cuts: Action[] = [];
   // Only read past samples. A draw or death breaks the chain even if the
   // next weapon happens to have the same name as the previous one.
-  timeline?.forEachBetween(time - (history ? 0.91 : 0.12), time, f => {
+  timeline?.forEachBetween(time - (history ? .91 : blend ? .5 : .12), time, f => {
     if (f.score.roundNumber !== frame.score.roundNumber) {
       shots.length = 0;
+      cuts.length = 0;
+      lastCutTick = -Infinity;
       previous = undefined;
       return;
     }
     const p = f.players.find(candidate => candidate.id === player.id);
     if (!p?.alive || p.activeWeapon !== player.activeWeapon || p.weaponDefIndex !== player.weaponDefIndex) {
       shots.length = 0;
+      cuts.length = 0;
+      lastCutTick = -Infinity;
       previous = undefined;
       return;
     }
@@ -304,14 +385,34 @@ export function sampleMotion(frame: SandboxFrame, player: SandboxPlayer, timelin
       previousTime = f.matchTimeSec;
     }
     const past = p.weaponAction;
+    if (blend && f.tick < event.startTick) {
+      lastCutTick = f.tick;
+      if (!past || (past.kind === 'fire' && gun)) cuts.length = 0;
+      else if (past.startTick === cuts.at(-1)?.startTick) cuts[cuts.length - 1] = past;
+      else cuts.push(past);
+    }
     if (past?.kind === 'draw') shots.length = 0;
     if (history && past?.kind === 'fire' && past.startTick < event.startTick && past.startTick !== shots.at(-1)?.startTick) {
       shots.push(past);
     }
   });
+  if (event && event.startTick <= frame.tick) {
+    const continuous = event.startTick - lastCutTick <= rate / 4;
+    if (!continuous) cuts.length = 0;
+    let prior: WeaponMotion | undefined;
+    for (const [i, cut] of cuts.entries()) {
+      const at = (cuts[i + 1] ?? event).startTick / rate;
+      const pose = neutral();
+      gesture(pose, key, kind, cut, at, rate);
+      if (prior) carry(pose, prior, at - cut.startTick / rate);
+      prior = pose.action !== 'idle' ? pose : undefined;
+    }
+    gesture(m, key, kind, event, time, rate);
+    if (event.kind === 'draw' && continuous) prior ??= neutral();
+    if (prior) carry(m, prior, age);
+  }
   sway(m, player, previous, time, time - previousTime);
   if (!event || event.startTick > frame.tick) return m;
-  const age = time - event.startTick / rate;
   // Casings already in flight should finish their arc even if a reload or
   // inspect has taken the place of the recoil animation.
   if (history) {
@@ -320,39 +421,10 @@ export function sampleMotion(frame: SandboxFrame, player: SandboxPlayer, timelin
       const elapsed = time - a.startTick / rate;
       const left = key === 'elite' && a.variant === 101;
       eject(m, key, elapsed, a.startTick, left);
-      if (event.kind === 'fire' && left === m.leftFire) fire(m, key, kind, silenced, elapsed, a.startTick);
+      if (left === m.leftFire && (event.kind === 'fire' || (!manualBolt(key) && !pump(key) && elapsed < .36))) {
+        fire(m, key, kind, silenced, elapsed, a.startTick);
+      }
     }
   }
-  const duration = event.endTick !== undefined ? (event.endTick - event.startTick) / rate : undefined;
-  const cancelAge = event.cancelTick !== undefined ? time - event.cancelTick / rate : -1;
-  const weight = 1 - ease(cancelAge, 0, event.variant === 1001 ? 0.84 : 0.14);
-  if (weight === 0) return m;
-
-  switch (event.kind) {
-    case 'draw': {
-      const t = age / (duration ?? (kind === 'sniper' ? 1.25 : 1));
-      if (t >= 1) return m;
-      draw(m, key, kind, t);
-      break;
-    }
-    case 'inspect': {
-      const t = age / 4.25;
-      if (t >= 1) return m;
-      inspect(m, key, kind, t, weight);
-      break;
-    }
-    case 'reload': {
-      const t = age / (duration ?? reloadSeconds[key] ?? (kind === 'pistol' ? 2.25 : 2.8));
-      if (t >= 1) return m;
-      reload(m, player, key, kind, t, weight);
-      break;
-    }
-    case 'fire':
-      if (kind === 'throwable') throwable(m, event.variant, age);
-      else if (kind === 'knife' && age < 0.91) melee(m, event.variant, age);
-      else if (!history) return m;
-      break;
-  }
-  m.action = event.kind;
   return m;
 }

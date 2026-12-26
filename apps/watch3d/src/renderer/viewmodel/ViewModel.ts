@@ -18,9 +18,11 @@ type Loadout = { right: WeaponRig; left?: WeaponRig };
 function place(grip: Group, rig: WeaponRig, m: WeaponMotion, side: number, active: boolean) {
   const blade = rig.kind === 'knife';
   const long = rig.kind === 'rifle';
-  grip.position.set(side * (long ? .159 : blade ? .174 : .14), long ? -.201 : -.151,
+  // A shoulder-mounted rifle runs nearly parallel to the view axis. Leave
+  // breathing room between the front sight and the centre of the screen.
+  grip.position.set(side * (long ? .182 : blade ? .174 : .14), long ? -.203 : -.151,
     long ? -.314 : blade ? -.378 : -.393);
-  grip.rotation.set(blade ? -.67 : long ? .018 : .047, side * (blade ? .27 : .125), side * (blade ? .23 : -.025));
+  grip.rotation.set(blade ? -.67 : long ? .018 : .047, side * (blade ? .27 : long ? -.022 : .125), side * (blade ? .23 : -.025));
   if (active) {
     grip.position.x += side * m.position.x;
     grip.position.y += m.position.y;
@@ -37,17 +39,17 @@ function muzzleFlash() {
     ctx.globalCompositeOperation = 'lighter';
     const flame = ctx.createRadialGradient(0, 0, 0, 0, 0, 124);
     flame.addColorStop(0, '#ffffff');
-    flame.addColorStop(.24, '#ffdb78c0');
-    flame.addColorStop(.55, '#ff762346');
+    flame.addColorStop(.24, '#ffe5aeb0');
+    flame.addColorStop(.55, '#ffb85c34');
     flame.addColorStop(1, '#ff460000');
     ctx.fillStyle = flame;
-    ctx.globalAlpha = .25;
+    ctx.globalAlpha = .48;
     ctx.fillRect(-128, -128, 256, 256);
     ctx.globalAlpha = 1;
     for (let i = 0; i < 9; i++) {
       ctx.rotate(2.4);
       ctx.save();
-      ctx.scale(.53 + Math.sin(i * 7.6) * .45, .063 + (i % 3) * .039);
+      ctx.scale(.42 + Math.sin(i * 7.6) * .26, .135 + (i % 3) * .044);
       ctx.fillRect(0, -128, 128, 256);
       ctx.restore();
     }
@@ -70,7 +72,7 @@ export class ViewModel {
   private active?: Loadout;
   private hands?: ViewHands;
   private readonly flash = new Sprite(new SpriteMaterial({ map: muzzleFlash(),
-    color: new Color(8, 3.4, 1.4), blending: AdditiveBlending, depthWrite: false }));
+    color: new Color(4.8, 4.1, 3), blending: AdditiveBlending, depthWrite: false }));
   private readonly fireLight = new PointLight(0xffa258, 0, .92);
   private readonly cases: Mesh[] = [];
 
@@ -183,7 +185,7 @@ export class ViewModel {
       this.flash.position.applyQuaternion(grip.quaternion).add(grip.position);
       this.fireLight.position.copy(this.flash.position);
       this.flash.material.rotation = (p.weaponAction?.startTick ?? 0) * .71;
-      this.flash.scale.setScalar(.05 + .27 * m.flash);
+      this.flash.scale.setScalar(.055 + .125 * m.flash);
       this.flash.material.opacity = m.flash;
     }
     for (const [i, casing] of this.cases.entries()) {

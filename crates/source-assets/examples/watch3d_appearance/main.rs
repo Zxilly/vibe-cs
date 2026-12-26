@@ -175,10 +175,89 @@ fn palette(bones: &[NativeActorBone]) -> Result<Vec<&str>> {
         .collect()
 }
 
+fn cross([ax, ay, az]: [f32; 3], [bx, by, bz]: [f32; 3]) -> [f32; 3] {
+    [ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx]
+}
+
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+// Source marks appended accessories with zero tangents to select derivative
+// shading. Three selects the tangent path for the entire geometry, so derive
+// the missing frames from the UV gradients and leave authored frames alone.
+fn fill_tangents(
+    positions: &[[f32; 3]],
+    normals: &[[f32; 3]],
+    uvs: &[[f32; 2]],
+    indices: &[u32],
+    tangents: &mut [[f32; 4]],
+) {
+    let Some(start) = tangents.iter().position(|t| t[3] == 0.0) else {
+        return;
+    };
+    let mut frames = vec![([0.0; 3], [0.0; 3]); tangents.len() - start];
+    for tri in indices.as_chunks::<3>().0 {
+        let vertices = tri.map(|i| i as usize);
+        if vertices.iter().all(|&i| i < start) {
+            continue;
+        }
+        let [origin, first, second] = vertices;
+        let du = uvs[first][0] - uvs[origin][0];
+        let dv = uvs[first][1] - uvs[origin][1];
+        let su = uvs[second][0] - uvs[origin][0];
+        let sv = uvs[second][1] - uvs[origin][1];
+        let det = du * sv - dv * su;
+        if det.abs() < 1e-12 {
+            continue;
+        }
+        for i in vertices {
+            if tangents[i][3] != 0.0 {
+                continue;
+            }
+            let (tangent, bitangent) = &mut frames[i - start];
+            for axis in 0..3 {
+                let a = positions[first][axis] - positions[origin][axis];
+                let b = positions[second][axis] - positions[origin][axis];
+                tangent[axis] += (sv * a - dv * b) / det;
+                bitangent[axis] += (du * b - su * a) / det;
+            }
+        }
+    }
+    for (offset, (direction, bitangent)) in frames.into_iter().enumerate() {
+        let i = start + offset;
+        if tangents[i][3] != 0.0 {
+            continue;
+        }
+        let normal = normals[i];
+        let mut tangent = cross(cross(normal, direction), normal);
+        if dot(tangent, tangent) < 1e-12 {
+            let axis = if normal[2].abs() < 0.9 {
+                [0., 0., 1.]
+            } else {
+                [0., 1., 0.]
+            };
+            tangent = cross(axis, normal);
+        }
+        let sign = if dot(cross(normal, tangent), bitangent) < 0. {
+            -1.
+        } else {
+            1.
+        };
+        let length = dot(tangent, tangent).sqrt();
+        let [x, y, z] = if length > 0.0 {
+            tangent.map(|v| v / length)
+        } else {
+            [1., 0., 0.]
+        };
+        tangents[i] = [x, y, z, sign];
+    }
+}
+
 // Legacy skins can switch the entire body, including its UVs. Gloves also
 // change the topology. Stream the matching vertex layout in Source bind
 // space; the browser supplies the skeleton and animation from its GLB.
-fn prepare(model: NativeSkinnedModel) -> Result<Appearance> {
+fn prepare(mut model: NativeSkinnedModel) -> Result<Appearance> {
     let count = model.positions.len();
     let tangents = model.tangents.len() == count;
     if count == 0
@@ -192,6 +271,15 @@ fn prepare(model: NativeSkinnedModel) -> Result<Appearance> {
         .any(|&n| n != count)
     {
         return Err("inconsistent vertex streams".into());
+    }
+    if tangents {
+        fill_tangents(
+            &model.positions,
+            &model.normals,
+            &model.uvs,
+            &model.indices,
+            &mut model.tangents,
+        );
     }
     let mut pixels = Vec::new();
     let materials = model
@@ -255,6 +343,38 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reconstructs_mirrored_and_degenerate_uvs_without_overwriting_the_weapon() {
+        let mut tangents = [[0.; 4]; 6];
+        tangents[0] = [0., 1., 0., -1.];
+        let positions = [
+            [0., 0., 0.],
+            [1., 0., 0.],
+            [0., 1., 0.],
+            [0., 0., 0.],
+            [1., 0., 0.],
+            [0., 1., 0.],
+        ];
+        let normals = [[0., 0., 1.]; 6];
+        let uvs = [[0., 0.], [1., 0.], [0., -1.], [0., 0.], [0., 0.], [0., 0.]];
+        fill_tangents(
+            &positions,
+            &normals,
+            &uvs,
+            &[0, 1, 2, 3, 4, 5],
+            &mut tangents,
+        );
+        assert_eq!(
+            tangents[0].map(f32::to_bits),
+            [0., 1., 0., -1.].map(f32::to_bits)
+        );
+        assert!(tangents[1][0] > 0.99 && tangents[1][3] < 0.);
+        for [x, y, z, sign] in tangents {
+            assert!((x * x + y * y + z * z - 1.).abs() < 1e-6);
+            assert!(z.abs() < 1e-6 && sign.abs() > 0.99);
+        }
+    }
+
     #[test]
     fn display_case_is_independent_of_weapon_slots() {
         let request = serde_json::from_value::<Request>(json!({

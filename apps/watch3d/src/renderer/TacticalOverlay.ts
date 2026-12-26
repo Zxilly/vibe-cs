@@ -4,6 +4,7 @@ import type { SandboxFrame, SandboxTracer } from '../types/sandbox';
 import type { MapTransform } from './coords';
 import { Beacon, Fire, Grenade, Smoke, Tracer } from './effects';
 import { ActorAssets, Operator } from './Operator';
+import type { RigSelection } from './viewmodel/RigSelection';
 import { ContactShadows } from './contactShadows';
 import { ActorShadows } from './actorShadows';
 import { disposeTree, radialTexture } from './resources';
@@ -69,7 +70,10 @@ export class TacticalOverlay {
   private width = 0;
   private height = 0;
 
-  constructor(key: DirectionalLight) {
+  private readonly rigs?: RigSelection;
+
+  constructor(key: DirectionalLight, rigs?: RigSelection) {
+    this.rigs = rigs;
     this.shadows = new ActorShadows(key);
     this.root.add(this.bomb, this.contacts);
     this.labels.style.cssText = 'position:absolute;inset:0;pointer-events:none;overflow:hidden';
@@ -155,7 +159,8 @@ export class TacticalOverlay {
       const actor = this.players.take();
       const usedModel = actor.usesModel;
       const changed = actor.updatePlayer(this.assets, p, transform, time,
-        this.showLabels, this.showSightlines && !analysis, floor, this.width < 600, this.selected === p.id, this.pov);
+        this.showLabels, this.showSightlines && !analysis, floor, this.width < 600, this.selected === p.id, this.pov,
+        this.rigs);
       if (analysis) actor.tag.position.y = 8;
       shadowChanged ||= changed;
       contactsDirty ||= usedModel !== actor.usesModel;

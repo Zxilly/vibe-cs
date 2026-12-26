@@ -5,6 +5,7 @@ import { itemKey } from '../itemKey.ts';
 import { gloveLook, weaponLook } from './lookKey.ts';
 import { LookSlot } from './appearance.ts';
 import { AppearanceMesh } from './appearanceMesh.ts';
+import { parseWorldModel, type WorldModel } from './worldMesh.ts';
 import { hostedSources } from './equipment.ts';
 import { Compositor } from './compositor.ts';
 import { selectVpkFiles } from './vpkSource.ts';
@@ -26,13 +27,17 @@ export class RigSelection {
   private compositor?: Compositor;
   private connecting?: Compositor;
   private localFiles?: File[];
+  private readonly worldCache = new Map<string, { model: WorldModel; touched: number }>();
+  private readonly worldPending = new Map<string, AbortController>();
+  private readonly worldFailed = new Set<string>();
+  private worldBytes = 0;
 
   private readonly readAppearance = async (body: string, signal: AbortSignal, canDecode: (size: number) => boolean) => {
     if (!this.localFiles && !hostedSources) return;
     if (!this.compositor || this.compositor.closed) {
       this.compositor = new Compositor(this.localFiles);
     }
-    const bytes = await this.compositor.render(body, signal);
+    const bytes = await this.compositor.render(body, signal, 1);
     signal.throwIfAborted();
     if (bytes && canDecode(bytes.byteLength)) return new AppearanceMesh(bytes);
   };
@@ -62,6 +67,7 @@ export class RigSelection {
     }
     this.finish.clear();
     this.gloves.clear();
+    this.clearWorld();
     this.sampled = undefined;
     this.compositor?.dispose();
     this.compositor = this.connecting;
@@ -70,6 +76,57 @@ export class RigSelection {
   }
 
   get charm() { return this.finish.charm; }
+
+  /** Returns a cached third-person agent or weapon model, scheduling background
+   * composition (lower priority than POV) when not yet cached. */
+  worldModel(key?: string, prepare?: (model: WorldModel) => void): WorldModel | undefined {
+    if (!key || (!this.localFiles && !hostedSources)) return;
+    const now = performance.now();
+    const cached = this.worldCache.get(key);
+    if (cached) {
+      cached.touched = now;
+      this.worldCache.delete(key);
+      this.worldCache.set(key, cached);
+      return cached.model;
+    }
+    if (this.worldPending.has(key) || this.worldFailed.has(key)) return;
+    if (!this.compositor || this.compositor.closed) {
+      this.compositor = new Compositor(this.localFiles);
+    }
+    const controller = new AbortController();
+    this.worldPending.set(key, controller);
+    void this.compositor.render(key, controller.signal, 0).then(bytes => {
+      if (controller.signal.aborted) return;
+      this.worldPending.delete(key);
+      const model = parseWorldModel(bytes);
+      prepare?.(model);
+      const budget = 128 * 1024 * 1024;
+      const cutoff = performance.now() - 5000;
+      for (const [oldKey, entry] of this.worldCache) {
+        if (this.worldBytes + model.bytes <= budget) break;
+        if (entry.touched > cutoff) continue;
+        this.worldBytes -= entry.model.bytes;
+        entry.model.dispose();
+        this.worldCache.delete(oldKey);
+      }
+      this.worldCache.set(key, { model, touched: performance.now() });
+      this.worldBytes += model.bytes;
+    }).catch(error => {
+      if (controller.signal.aborted) return;
+      this.worldPending.delete(key);
+      this.worldFailed.add(key);
+      console.warn('Third-person appearance unavailable', error);
+    });
+  }
+
+  private clearWorld() {
+    for (const controller of this.worldPending.values()) controller.abort();
+    this.worldPending.clear();
+    this.worldFailed.clear();
+    for (const entry of this.worldCache.values()) entry.model.dispose();
+    this.worldCache.clear();
+    this.worldBytes = 0;
+  }
 
   private read(key: string, signal: AbortSignal) {
     return this.folder?.(key, signal) ?? this.load(key, signal);
@@ -214,6 +271,7 @@ export class RigSelection {
   }
 
   clear() {
+    this.clearWorld();
     this.connecting?.dispose();
     this.compositor?.dispose();
     this.connecting = this.compositor = undefined;

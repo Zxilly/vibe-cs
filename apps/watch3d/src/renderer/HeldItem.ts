@@ -4,6 +4,7 @@ import {
 } from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { ActorAssets } from './Operator';
+import type { WorldModel } from './viewmodel/worldMesh.ts';
 import { radialTexture } from './resources';
 import { ACTOR_SHADOW_LAYER } from './quality';
 import { category, itemKey, type Item } from './itemKey.ts';
@@ -75,6 +76,7 @@ type Display = { mesh: Group | Mesh; tip: number };
 export class HeldItem extends Group {
   private readonly fallback = new Map<Item, Display>();
   private readonly models = new Map<string, Display>();
+  private custom?: { key: string; model: WorldModel; display: Display };
   private readonly flash = new Sprite(new SpriteMaterial({ map: radialTexture(),
     color: new Color(9, 3.5, .6), blending: AdditiveBlending, depthWrite: false }));
   private active?: Display;
@@ -90,7 +92,8 @@ export class HeldItem extends Group {
     this.add(this.flash);
   }
 
-  sync(assets: ActorAssets, name: string, shooting: boolean, time: number, definition?: number) {
+  sync(assets: ActorAssets, name: string, shooting: boolean, time: number, definition?: number,
+    customKey?: string, customModel?: WorldModel) {
     if (name !== this.itemName || definition !== this.definition) {
       this.itemName = name;
       this.definition = definition;
@@ -98,23 +101,43 @@ export class HeldItem extends Group {
       this.kind = category(this.key);
     }
     const kind = this.kind;
-    let next = this.models.get(this.key);
-    if (!next && kind) {
-      const model = assets.get(this.key);
-      if (model) {
-        const mesh = model.scene.clone();
-        const [x, y, z] = model.hand;
+    let next: Display | undefined;
+    if (customKey && customModel && kind) {
+      if (this.custom?.key !== customKey || this.custom.model !== customModel) {
+        if (this.custom) this.remove(this.custom.display.mesh);
+        const mesh = customModel.scene.clone();
+        const [x, y, z] = customModel.hand;
         mesh.position.set(-x, -z, y);
         const flash = kind !== 'knife' && kind !== 'c4' && kind !== 'throwable';
-        next = { mesh, tip: flash ? model.max[0] - x : 0 };
-        this.models.set(this.key, next);
+        const display: Display = { mesh, tip: flash ? customModel.max[0] - x : 0 };
+        this.custom = { key: customKey, model: customModel, display };
         this.add(mesh);
-      } else {
-        next = this.fallback.get(kind);
-        if (!next) {
-          next = silhouette(kind);
-          this.fallback.set(kind, next);
-          this.add(next.mesh);
+      }
+      next = this.custom.display;
+    } else if (this.custom) {
+      if (this.active === this.custom.display) this.active = undefined;
+      this.remove(this.custom.display.mesh);
+      this.custom = undefined;
+    }
+    if (!next) {
+      next = this.models.get(this.key);
+      if (!next && kind) {
+        const model = assets.get(this.key);
+        if (model) {
+          const mesh = model.scene.clone();
+          const [x, y, z] = model.hand;
+          mesh.position.set(-x, -z, y);
+          const flash = kind !== 'knife' && kind !== 'c4' && kind !== 'throwable';
+          next = { mesh, tip: flash ? model.max[0] - x : 0 };
+          this.models.set(this.key, next);
+          this.add(mesh);
+        } else {
+          next = this.fallback.get(kind);
+          if (!next) {
+            next = silhouette(kind);
+            this.fallback.set(kind, next);
+            this.add(next.mesh);
+          }
         }
       }
     }

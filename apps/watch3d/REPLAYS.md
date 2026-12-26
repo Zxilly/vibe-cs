@@ -54,7 +54,7 @@
 
 载入 Demo 后按 `V` 进入第一视角，按 `H` 打开工具栏，在「第一人称模型」里查看动画模型包和装备来源。公网版从 R2 按需载入动画和地图光照。模型首次载入时可能短暂只显示地图。
 
-浏览器根据武器实体上的涂装编号、图案种子、磨损、五个贴纸槽的投影位置、缩放、旋转和磨损，以及挂件编号、挂点和展示盒贴纸合成外观。捡枪后保留原枪身和贴纸，手套按当前持枪人及其角色匹配。挂件按转向、移动和开火记录摆动。挂件的种子异色尚未实现。缺少对应基础素材、动画骨骼不兼容或合成未完成时保留模型自带外观。
+浏览器根据武器实体上的涂装编号、图案种子、磨损、五个贴纸槽的投影位置、缩放、旋转和磨损，以及挂件编号、挂点和展示盒贴纸实时合成第一人称外观；在沙盘与自由等广角第三人称视角下，同样会按需实时合成自定义干员皮肤、手套与第三人称手持武器涂装和贴纸。捡枪后保留原枪身和贴纸，手套按当前持枪人及其角色匹配。挂件按转向、移动和开火记录摆动。挂件的种子异色尚未实现。缺少对应基础素材、动画骨骼不兼容或合成未完成时保留模型自带外观。
 
 #### 本机开发时自动载入模型包
 
@@ -97,7 +97,7 @@ pnpm run build:appearance
 node scripts/pack-equipment.mjs compositor ../../artifacts/watch3d-cdn
 node scripts/pack-equipment.mjs rigs ../../artifacts/watch3d-cdn
 node scripts/pack-sources.mjs ./licensed-assets ../../artifacts/watch3d-cdn
-cargo run --release --manifest-path ../../Cargo.toml -p vibe-cs-source-assets --example watch3d_extract_sources -- "$WATCH3D_CS2_DIR" ../../artifacts/watch3d-cdn --weapon-edge 1024 --sticker-edge 512 --zstd-level 9
+cargo run --release --manifest-path ../../Cargo.toml -p vibe-cs-source-assets --example watch3d_extract_sources -- "$WATCH3D_CS2_DIR" ../../artifacts/watch3d-cdn --weapon-edge 1024 --agent-edge 512 --sticker-edge 256 --webp-quality 88 --zstd-level 12
 cargo run --release --manifest-path ../../Cargo.toml -p vibe-cs-source-assets --example watch3d_surfaces -- "$WATCH3D_CS2_DIR" public/maps public/maps
 cargo run --release --manifest-path ../../Cargo.toml -p vibe-cs-source-assets --example watch3d_probes -- "$WATCH3D_CS2_DIR" public/maps public/maps
 ```
@@ -107,7 +107,7 @@ cargo run --release --manifest-path ../../Cargo.toml -p vibe-cs-source-assets --
 | R2 目录 | 对象 | 生产配置 |
 | --- | --- | --- |
 | `compositor/` | gzip 压缩的 WASM | 打包输出的 `VITE_COMPOSITOR_REVISION` 和 `VITE_COMPOSITOR_SIZE` |
-| `sources/` | 未压缩的独立素材和 JSON 索引 | `VITE_SOURCE_CATALOG` 为索引文件名中的 SHA-256 |
+| `sources/` | 单层 WebP / Zstd 压缩的独立基础素材和 JSON 索引 | `VITE_SOURCE_CATALOG` 为索引文件名中的 SHA-256 |
 | `rigs/` | gzip 压缩的动画 GLB 和 JSON 索引 | `VITE_RIG_CATALOG` 为索引文件名中的 SHA-256 |
 | `maps/de_*/` | 与地图版本匹配的 `surfaces-*.glbuf` 和 `probes-*.glbuf` | 跟随地图版本 |
 

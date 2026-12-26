@@ -20,3 +20,21 @@ export function gloveLook(p: SandboxPlayer) {
     paint: paint(g.paintKit, g.seed, g.wear),
   });
 }
+
+export function worldAgentLook(p: SandboxPlayer) {
+  const defaultAgent = p.team === 'CT' ? 5037 : 5036;
+  const agent = p.characterDefIndex ?? defaultAgent;
+  const g = p.gloves;
+  const glove = g?.paintKit ? { item: g.defIndex, paint: paint(g.paintKit, g.seed, g.wear)! } : undefined;
+  if (agent === defaultAgent && !glove) return;
+  return JSON.stringify({ kind: 'worldagent', agent, glove });
+}
+
+export function worldWeaponLook(p: SandboxPlayer) {
+  if (!p.weaponDefIndex || !(p.paintKit || p.stickers?.length)) return;
+  return JSON.stringify({
+    kind: 'worldweapon', item: p.weaponDefIndex,
+    paint: paint(p.paintKit, p.paintSeed, p.paintWear),
+    stickers: p.stickers ?? [],
+  });
+}

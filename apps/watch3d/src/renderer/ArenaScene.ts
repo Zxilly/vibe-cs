@@ -81,7 +81,7 @@ export class ArenaScene {
   private readonly floorTracker = new FloorTracker();
   private readonly screen = new CurvedStreamScreen();
   private readonly sandbox: MapSandbox;
-  private readonly tactical = new TacticalOverlay(this.key);
+  private readonly tactical: TacticalOverlay;
   private readonly stage = document.createElement('div');
   private readonly observer: ResizeObserver;
   private readonly controlsObserver: MutationObserver;
@@ -91,6 +91,7 @@ export class ArenaScene {
 
   constructor(container: HTMLElement, video: HTMLVideoElement, private readonly events: ArenaSceneEvents,
     rigs: RigSelection) {
+    this.tactical = new TacticalOverlay(this.key, rigs);
     this.viewModel = new ViewModel(rigs);
     this.sandbox = new MapSandbox(this.mobile ? 8 : 16, events.onMapLoadProgress, () => {
       if (!this.disposed) this.key.shadow.needsUpdate = true;

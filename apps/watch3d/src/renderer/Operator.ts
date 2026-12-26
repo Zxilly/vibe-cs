@@ -10,6 +10,9 @@ import { weaponName } from './weaponName';
 import { LABEL_HEIGHT, type LabelAnchor } from './labelLayout';
 import { disposeTree } from './resources';
 import { ACTOR_SHADOW_LAYER } from './quality';
+import type { RigSelection } from './viewmodel/RigSelection';
+import type { WorldModel } from './viewmodel/worldMesh';
+import { worldAgentLook, worldWeaponLook } from './viewmodel/lookKey';
 
 export const TEAM = { CT: '#3b82f6', T: '#f59e0b' };
 export const TEAM_LAYER = { CT: 5, T: 6 };
@@ -25,18 +28,30 @@ interface Asset {
   hand: XYZ;
 }
 
-interface Model extends Asset { scene: Group }
+interface Model {
+  min: XYZ;
+  max: XYZ;
+  dimensions: XYZ;
+  hand: XYZ;
+  scene: Group;
+}
+
+function prepareWorldAgent(model: WorldModel) {
+  model.scene.traverse(node => {
+    if (node instanceof Mesh) prepareAgent(node, model);
+  });
+}
 
 // One shared relative morph for baked standing meshes. Lower the torso as a
 // unit, keeping feet fixed and bending the knees forward at mid-leg height.
-function crouchDelta(asset: Asset, y: number, out: Vector3) {
+function crouchDelta(asset: Pick<Asset, 'min' | 'dimensions'>, y: number, out: Vector3) {
   const unit = asset.dimensions[2] / 72;
   const height = (y - asset.min[2]) / unit;
   const leg = MathUtils.clamp((height - 4) / 32, 0, 1);
   return out.set(9 * unit * Math.sin(leg * Math.PI), -18 * unit * leg, 0);
 }
 
-function prepareAgent(mesh: Mesh, asset: Asset) {
+function prepareAgent(mesh: Mesh, asset: Pick<Asset, 'min' | 'dimensions'>) {
   const geometry = mesh.geometry;
   if (!geometry.morphAttributes.position) {
     const position = geometry.attributes.position;
@@ -281,6 +296,7 @@ export class Operator extends Group {
   private readonly item = new HeldItem();
   private readonly legs: { thigh: Mesh; shin: Mesh; x: number }[] = [];
   private readonly bodies = new Map<string, AgentBody>();
+  private customBody?: { key: string; model: WorldModel; body: AgentBody };
   private silhouette?: Group;
   private maskLayer = 0;
   private selected = false;
@@ -341,7 +357,7 @@ export class Operator extends Group {
 
   updatePlayer(assets: ActorAssets, player: SandboxPlayer,
     transform: MapTransform, time: number, labels: boolean, sightlines: boolean, floor: string, compact: boolean,
-    selected: boolean, pov: boolean) {
+    selected: boolean, pov: boolean, rigs?: RigSelection) {
     const { alive, isDucking, isPlanting, isDefusing, hasBomb } = player;
     const { x, y, z } = this.position;
     const yaw = this.rotation.y, previousPitch = this.item.rotation.z;
@@ -351,16 +367,34 @@ export class Operator extends Group {
     this.rotation.y = MathUtils.degToRad(player.yaw);
     const duck = Number(alive && isDucking);
     const key = player.team === 'CT' ? 'ct' : 't';
-    let body = this.bodies.get(key);
-    if (!body) {
-      const model = assets.get(key);
-      if (model) {
-        body = new AgentBody(model);
-        this.bodies.set(key, body);
-        this.add(body.scene);
+    const customAgentKey = rigs ? worldAgentLook(player) : undefined;
+    const customAgentModel = customAgentKey ? rigs!.worldModel(customAgentKey, prepareWorldAgent) : undefined;
+    let body: AgentBody | undefined;
+    if (customAgentKey && customAgentModel) {
+      if (this.customBody?.key !== customAgentKey || this.customBody.model !== customAgentModel) {
+        if (this.customBody) this.remove(this.customBody.body.scene);
+        const built = new AgentBody(customAgentModel);
+        this.customBody = { key: customAgentKey, model: customAgentModel, body: built };
+        this.add(built.scene);
+      }
+      body = this.customBody.body;
+    } else {
+      if (this.customBody) {
+        this.remove(this.customBody.body.scene);
+        this.customBody = undefined;
+      }
+      body = this.bodies.get(key);
+      if (!body) {
+        const model = assets.get(key);
+        if (model) {
+          body = new AgentBody(model);
+          this.bodies.set(key, body);
+          this.add(body.scene);
+        }
       }
     }
     for (const candidate of this.bodies.values()) candidate.scene.visible = candidate === body;
+    if (this.customBody) this.customBody.body.scene.visible = this.customBody.body === body;
     body?.pose(alive, duck);
     this.standing.visible = !body;
     const silhouette = body?.scene ?? this.standing;
@@ -398,7 +432,12 @@ export class Operator extends Group {
     if (body) this.item.position.copy(body.hand);
     else this.poseFallback(key === 'ct', alive, eye, duck, pitch);
     this.item.visible = alive;
-    if (alive) this.item.sync(assets, player.activeWeapon, player.isShooting, time, player.weaponDefIndex);
+    if (alive) {
+      const customWeaponKey = rigs ? worldWeaponLook(player) : undefined;
+      const customWeaponModel = customWeaponKey ? rigs!.worldModel(customWeaponKey) : undefined;
+      this.item.sync(assets, player.activeWeapon, player.isShooting, time, player.weaponDefIndex,
+        customWeaponKey, customWeaponModel);
+    }
     this.vision.scale.set(scoped ? 1500 : 520, scoped ? 14 : 40, scoped ? 32 : 245);
     this.vision.material.color.set(scoped ? 0x2cdfff : color).multiplyScalar(scoped ? 2.5 : 1.2);
     this.vision.material.opacity = scoped ? 0.36 : 0.105;

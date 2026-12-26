@@ -1,10 +1,20 @@
-// At most one large mesh may be in flight. A POV switch drops stale jobs
-// before they reach the worker, without discarding its parsed item schema.
+// At most one large mesh may be in flight. POV jobs jump ahead of background
+// third-person jobs, and a POV switch drops stale jobs before they reach the
+// worker without discarding its parsed item schema.
+interface QueuedJob {
+  body: string;
+  signal: AbortSignal;
+  priority: number;
+  resolve(buffer: ArrayBuffer): void;
+  reject(error: unknown): void;
+}
+
 export class Compositor {
   private readonly worker: Worker;
   private stopped?: Error;
   private reject?: (error: Error) => void;
-  private tail: Promise<unknown>;
+  private readonly queue: QueuedJob[] = [];
+  private busy = false;
   get closed() { return !!this.stopped; }
   readonly ready: Promise<void>;
 
@@ -12,8 +22,11 @@ export class Compositor {
     this.worker = new Worker(new URL('./compositor.worker.ts', import.meta.url), { type: 'module' });
     this.worker.onerror = e => this.dispose(Error(e.message || 'Equipment worker failed'));
     this.worker.onmessageerror = () => this.dispose(Error('Invalid equipment worker response'));
-    this.ready = this.send({ files }).then(() => undefined);
-    this.tail = this.ready;
+    this.busy = true;
+    this.ready = this.send({ files }).then(() => {
+      this.busy = false;
+      this.drain();
+    });
   }
 
   private async send(data: { files?: File[] } | string) {
@@ -37,20 +50,46 @@ export class Compositor {
     }
   }
 
-  render(body: string, signal: AbortSignal) {
-    const task = this.tail.then(async () => {
-      signal.throwIfAborted();
-      const bytes = await this.send(body);
-      signal.throwIfAborted();
-      return bytes;
+  private drain() {
+    if (this.busy || this.stopped) return;
+    while (this.queue.length) {
+      const next = this.queue.shift()!;
+      if (next.signal.aborted) {
+        next.reject(next.signal.reason ?? new DOMException('Aborted', 'AbortError'));
+        continue;
+      }
+      this.busy = true;
+      void this.send(next.body).then(
+        bytes => {
+          if (next.signal.aborted) next.reject(next.signal.reason ?? new DOMException('Aborted', 'AbortError'));
+          else next.resolve(bytes);
+        },
+        error => next.reject(error),
+      ).finally(() => {
+        this.busy = false;
+        this.drain();
+      });
+      return;
+    }
+  }
+
+  render(body: string, signal: AbortSignal, priority = 1) {
+    if (this.stopped) return Promise.reject(this.stopped);
+    if (signal.aborted) return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+    return new Promise<ArrayBuffer>((resolve, reject) => {
+      const job: QueuedJob = { body, signal, priority, resolve, reject };
+      // Higher priority runs first; equal priority stays FIFO.
+      let idx = this.queue.length;
+      while (idx > 0 && this.queue[idx - 1].priority < priority) idx--;
+      this.queue.splice(idx, 0, job);
+      this.drain();
     });
-    this.tail = task.catch(() => {});
-    return task;
   }
 
   dispose(error = Error('Equipment worker closed')) {
     this.stopped = error;
     this.worker.terminate();
     this.reject?.(error);
+    while (this.queue.length) this.queue.shift()!.reject(error);
   }
 }

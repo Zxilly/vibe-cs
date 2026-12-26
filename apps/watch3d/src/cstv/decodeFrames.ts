@@ -1,6 +1,6 @@
 import { DemoReader, EntityMode, TeamNumber, entityIdFromHandle, type Player } from 'cs2parser/browser';
-import { SmokeInteractions } from './smokeInteractions';
-import { GRENADE_TRAIL_SAMPLES } from '../types/sandbox';
+import { SmokeInteractions } from './smokeInteractions.ts';
+import { GRENADE_TRAIL_SAMPLES } from '../types/sandbox.ts';
 import type {
   GrenadeType, MatchScore, SandboxBomb, SandboxFrame, SandboxGrenade, SandboxInferno,
   SandboxKillEvent, SandboxObserver, SandboxPlayer, SandboxSmoke, SandboxTracer, TeamSide, Vec3,
@@ -12,6 +12,15 @@ const types = new Map<string, GrenadeType>([
   ['CSmokeGrenadeProjectile', 'smoke'], ['CHEGrenadeProjectile', 'he'],
   ['CFlashbangProjectile', 'flash'], ['CMolotovProjectile', 'molotov'], ['CDecoyProjectile', 'decoy'],
 ]);
+
+interface Projectile {
+  id: string;
+  type: GrenadeType;
+  thrower?: number;
+  last?: SandboxGrenade;
+  end?: number;
+  impact?: Vec3;
+}
 
 function side(p?: Player | null): TeamSide | undefined {
   if (p?.teamNumber === TeamNumber.CounterTerrorists) return 'CT';
@@ -104,8 +113,10 @@ export function createFrameReader(emit: (frame: SandboxFrame) => void): Reader {
   let traces: SandboxTracer[] = [];
   const interactions = new SmokeInteractions();
   const firing = new Map<number, number>();
-  const flashes = new Map<number, { onset: number; end: number }>();
-  const projectiles = new Map<number, { id: string; type: GrenadeType; trail: Vec3[]; end?: number }>();
+  const buttons = new Map<number, number>();
+  const flashes = new Map<number, { onset: number; end: number; reported?: number }>();
+  const projectiles = new Map<number, Projectile>();
+  const retired = new Map<number, Projectile>();
   parser.on('header', h => { map = h.map_name; });
   parser.on('serverinfo', info => {
     map = info.map_name || map;
@@ -117,15 +128,40 @@ export function createFrameReader(emit: (frame: SandboxFrame) => void): Reader {
     epoch = Date.now() - 1000 * (s.rtdelay + s.tick / rate);
   });
   parser.on('net_Tick', msg => { serverTick = msg.tick; });
+  // cs2parser reconstructs deltas per slot. A missing baseline means unknown
+  // input. Preserve bit 35 (inspect) without rounding the uint64 payload.
+  parser.on('usercommand', ({ playerSlot, cmd }) => {
+    const bits = cmd?.base?.buttons_pb?.buttonstate1;
+    if (bits == null) buttons.delete(playerSlot);
+    else buttons.set(playerSlot, Number(BigInt(bits) & 0xf_ffff_ffffn));
+  });
   parser.on('entitycreated', ([index, , , name, serial]) => {
     const type = types.get(name);
-    if (type) projectiles.set(index, { id: `${index}:${serial}`, type, trail: [] });
+    if (type) projectiles.set(index, { id: `${index}:${serial}`, type });
   });
-  parser.on('entitydeleted', id => { projectiles.delete(id); });
+  // Entity removal can precede its detonation event in the same packet.
+  // Keep the last sample for this tick only. Deletion alone is not a hit.
+  parser.on('entitydeleted', id => {
+    const g = projectiles.get(id);
+    if (g?.last && !g.last.detonated) retired.set(id, g);
+    projectiles.delete(id);
+  });
   const events = parser.gameEvents;
   events.on('grenade_flight_end', e => {
-    const g = projectiles.get(e.entityid);
+    const g = retired.get(e.entityid) ?? projectiles.get(e.entityid);
     if (g) g.end = parser.currentTick;
+  });
+  events.on('flashbang_detonate', ({ entityid, x, y, z }) => {
+    const g = retired.get(entityid) ?? projectiles.get(entityid);
+    if (g?.type === 'flash') g.impact = { x, y, z };
+  });
+  // The fire is a separate entity. Only join it to a disappearing bottle
+  // with the same complete pawn handle (including the spawn serial).
+  events.on('inferno_startburn', ({ entityid, x, y, z }) => {
+    const owner = parser.getEntity(entityid, 'CInferno')?.['CInferno.m_hOwnerEntity'];
+    if (entityIdFromHandle(owner ?? -1) == null) return;
+    const matches = [...retired.values()].filter(g => g.type === 'molotov' && g.thrower === owner);
+    if (matches.length === 1) matches[0].impact = { x, y, z };
   });
   events.on('round_start', () => {
     kills = []; traces = []; planter = undefined; flashes.clear(); firing.clear();
@@ -169,7 +205,11 @@ export function createFrameReader(emit: (frame: SandboxFrame) => void): Reader {
   });
 
   parser.on('tickend', tick => {
-    if (tick < 0) return;
+    if (tick < 0) {
+      buttons.clear();
+      retired.clear();
+      return;
+    }
     const now = (serverTick ?? tick) / rate;
     const players: SandboxPlayer[] = [];
     const controllers = parser.playerControllers;
@@ -180,18 +220,42 @@ export function createFrameReader(emit: (frame: SandboxFrame) => void): Reader {
       if (!pawn) continue;
       const props = pawn.entity?.properties;
       const slot = p.userSlot;
+      const alive = pawn.isAlive;
+      // Some broadcasts omit player_blind. The network value is a snapshot,
+      // held constant for many ticks, then occasionally refreshed mid-flash.
+      const reported = props?.['CCSPlayerPawn.m_flFlashDuration'];
+      let flash = flashes.get(slot);
+      if (!alive || (reported === 0 && flash?.reported)) {
+        flashes.delete(slot);
+        flash = undefined;
+      } else if (reported && reported > 0 && reported !== flash?.reported) {
+        const end = tick + reported * rate;
+        const onset = flash && Math.abs(flash.end - end) < 1 ? flash.onset : tick;
+        flash = { onset, end, reported };
+        flashes.set(slot, flash);
+      }
       const steamId = p.steamId;
       const inventory = p.inventory;
+      const active = inventory?.activeItem;
+      const weapon: Record<string, unknown> | undefined = active && /^(CWeapon|CAK47|CDEagle)/.test(active.className)
+        ? parser.entities[active.entityId]?.properties : undefined;
+      const ammo = weapon?.[`${active?.className}.m_iClip1`];
+      const reserve = weapon?.[`${active?.className}.m_pReserveAmmo`];
       const c4 = inventory?.items.find(item => item.className === 'CC4');
       const arming = c4 && parser.getEntity(c4.entityId, 'CC4')?.['CC4.m_bStartedArming'];
       players.push({
         id: steamId && steamId !== '0' ? steamId : `slot:${slot}`, slot, steamId, name: p.name, team,
         position: pawn.position, ...pawn.eyeAngles, health: pawn.health, armor: pawn.armor,
-        hasHelmet: pawn.hasHelmet, hasDefuser: pawn.hasDefuser, hasBomb: Boolean(c4), alive: pawn.isAlive,
-        activeWeapon: inventory?.activeItem?.name ?? '', money: p.money, kills: p.kills,
+        eyeHeight: props?.['CCSPlayerPawn.m_vecViewOffset.m_vecZ'],
+        fov: props?.['CCSPlayerPawn.CCSPlayer_CameraServices.m_iFOV'] || undefined,
+        buttons: buttons.get(slot),
+        hasHelmet: pawn.hasHelmet, hasDefuser: pawn.hasDefuser, hasBomb: Boolean(c4), alive,
+        activeWeapon: active?.name ?? '', money: p.money, kills: p.kills,
+        ammo: typeof ammo === 'number' && ammo >= 0 ? ammo : undefined,
+        reserveAmmo: reserve instanceof Int32Array && reserve[0] >= 0 ? reserve[0] : undefined,
         deaths: p.deaths, assists: p.assists, colorIndex: p.color,
-        flashDuration: Math.max(0, ((flashes.get(slot)?.end ?? 0) - tick) / rate),
-        flashOnsetTick: flashes.get(slot)?.onset,
+        flashDuration: Math.max(0, ((flash?.end ?? 0) - tick) / rate),
+        flashOnsetTick: flash && tick < flash.end ? flash.onset : undefined,
         isScoped: pawn.isScoped, isDucking: Boolean(pawn.flags & 2 ||
           props?.['CCSPlayerPawn.CCSPlayer_MovementServices.m_bDucking'] ||
           props?.['CCSPlayerPawn.CCSPlayer_MovementServices.m_bDucked']),
@@ -200,6 +264,7 @@ export function createFrameReader(emit: (frame: SandboxFrame) => void): Reader {
       });
     }
 
+    buttons.clear();
     const grenades: SandboxGrenade[] = [];
     const smokes: SandboxSmoke[] = [];
     for (const [index, g] of projectiles) {
@@ -210,7 +275,8 @@ export function createFrameReader(emit: (frame: SandboxFrame) => void): Reader {
       }
       const name = entity.className;
       const props: Record<string, unknown> = entity.properties ?? {};
-      const handle = entityIdFromHandle(Number(props[`${name}.m_hThrower`] ?? -1));
+      g.thrower = Number(props[`${name}.m_hThrower`] ?? -1);
+      const handle = entityIdFromHandle(g.thrower);
       const owner = handle == null ? null : parser.getPawn(handle)?.controller;
       const smoke = parser.getEntity(index, 'CSmokeGrenadeProjectile');
       const begin = smoke?.['CSmokeGrenadeProjectile.m_nSmokeEffectTickBegin'];
@@ -229,11 +295,19 @@ export function createFrameReader(emit: (frame: SandboxFrame) => void): Reader {
         continue;
       }
       if (g.end !== undefined && g.end < tick) continue;
-      const position = origin(name, props);
-      g.trail = [...g.trail.slice(1 - GRENADE_TRAIL_SAMPLES), position];
-      grenades.push({ id: g.id, type: props['CMolotovProjectile.m_bIsIncGrenade'] ? 'incendiary' : g.type,
-        position, throwerName: owner?.name, throwerTeam: side(owner), trail: g.trail, detonated: g.end === tick });
+      const position = g.impact ?? origin(name, props);
+      const trail = [...(g.last?.trail ?? []).slice(1 - GRENADE_TRAIL_SAMPLES), position];
+      g.last = { id: g.id, type: props['CMolotovProjectile.m_bIsIncGrenade'] ? 'incendiary' : g.type,
+        position, throwerName: owner?.name, throwerTeam: side(owner), trail, detonated: g.end === tick };
+      grenades.push(g.last);
     }
+    for (const g of retired.values()) {
+      if (!g.last || (!g.impact && g.end !== tick)) continue;
+      const position = g.impact ?? g.last.position;
+      grenades.push({ ...g.last, position, detonated: true,
+        trail: [...(g.last.trail ?? []).slice(1 - GRENADE_TRAIL_SAMPLES), position] });
+    }
+    retired.clear();
     const infernos: SandboxInferno[] = parser.findEntities('CInferno').map(({ entityId, properties: p }) => {
       const begin = p['CInferno.m_nFireEffectTickBegin'];
       const startTick = begin ? tick + begin - (serverTick ?? tick) : tick;

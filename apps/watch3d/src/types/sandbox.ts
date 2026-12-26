@@ -37,6 +37,12 @@ export interface SandboxPlayer {
   yaw: number;
   /** Vertical look angle in degrees (Source 2 pitch). */
   pitch: number;
+  /** Camera offset above the pawn origin in Source units. */
+  eyeHeight?: number;
+  /** Horizontal FOV override in degrees (4:3). */
+  fov?: number;
+  /** Low 36 bits of buttonstate1. Zero means idle, undefined means no command. */
+  buttons?: number;
   health: number;
   armor: number;
   hasHelmet: boolean;
@@ -44,6 +50,9 @@ export interface SandboxPlayer {
   hasBomb: boolean;
   alive: boolean;
   activeWeapon: string;
+  ammo?: number;
+  /** Reserve as reported by the weapon, in magazines on current demos. */
+  reserveAmmo?: number;
   money: number;
   kills: number;
   deaths: number;

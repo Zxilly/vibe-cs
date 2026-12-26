@@ -52,9 +52,9 @@
 
 ### 第一人称模型与装备
 
-公网和生产预览默认从 R2 按需载入已经发布的动画模型、装备和地图光照数据。载入 Demo 后按 `V` 进入第一视角，按 `H` 打开工具栏，在「第一人称模型」中可查看在线模型包。观看时不需要安装游戏或选择文件夹。模型较大，初次载入时可能会短暂只显示地图。
+载入 Demo 后按 `V` 进入第一视角，按 `H` 打开工具栏，在「第一人称模型」里查看动画模型包和装备来源。公网版从 R2 按需载入动画和地图光照。模型首次载入时可能短暂只显示地图。
 
-网页按武器实体记录的涂装、图案种子、磨损、贴纸与挂件精确查找外观，手套按当前角色匹配。捡枪后保留前一位持有人的枪身和贴纸。尚未收录的组合沿用 GLB 默认材质。查找在浏览器中完成，资源请求只包含内容摘要，Demo 和个人导入的文件不会上传。
+浏览器根据武器实体上的涂装编号、图案种子、磨损、五个贴纸槽的投影位置、缩放、旋转和磨损，以及挂件编号、挂点和展示盒贴纸合成外观。捡枪后保留原枪身和贴纸，手套按当前持枪人及其角色匹配。挂件按转向、移动和开火记录摆动。挂件的种子异色尚未实现。缺少对应基础素材、动画骨骼不兼容或合成未完成时保留模型自带外观。
 
 #### 本机开发时自动载入模型包
 
@@ -64,34 +64,51 @@
 
 模型文件不加入 Git，也不打入网站的生产包。清单格式为 `watch3d-local-rig-glb-2.0`，包含 `weaponCount`、`totalBytes` 和按武器标识索引的 `weapons`。每项的 `file` 为 `<武器标识>.glb`，`bytes` 为实际文件字节数。开发时可在 `apps/watch3d` 下运行 `node scripts/check-local-rigs.mjs` 在 Chrome 中逐个验证载入和骨骼采样。
 
-#### 从本机 VPK 还原装备
+#### 浏览器按需合成
 
-在装有 CS2、Rust 和项目依赖的机器上，进入 `apps/watch3d`，运行以下命令。
+- 「在线素材」从 R2 下载基础素材。索引按虚拟资源路径组织，文件按内容摘要去重。同一把枪换种子、换磨损或移动贴纸都不需要重新发布。若站点只配置了在线外观缓存，只有命中该缓存的装备能自动显示。
+- 选择「选择 CS2 目录」，打开本机的 `game/csgo` 文件夹即可启用本机素材，公网版也支持。浏览器只在本次页面中保留选中的 `pak01` 句柄。Worker 先读取目录，再按需读取、校验分卷中的片段。点击「断开本机素材」可恢复站点默认来源。Demo、VPK 和合成结果都不会上传。
+- 两种素材来源共用一个 WebAssembly 合成器。每个来源独立缓存道具定义，切换后丢弃旧结果。已解码的回放会提前准备下一把武器。GPU 负责生成纹理的缩小层级。单独绑定的 GLB 始终保留自带外观。
+
+开发时需要 Rust 的 `wasm32-unknown-unknown` 目标和可编译 zstd 的 Clang、llvm-ar。在 `apps/watch3d` 下执行以下命令。开发服务仅在回环地址提供编译好的模块和动画包，不接受装备合成请求。
 
 ```sh
 pnpm run build:appearance
 pnpm dev --host 127.0.0.1
 ```
 
-打开终端显示的本机地址，载入 Demo，按 `V` 进入第一视角。按 `H` 展开工具栏，打开「第一人称模型」可确认是否已连接 VPK。服务按 Steam 库配置查找游戏。自定义安装可在启动前设置 `WATCH3D_CS2_DIR`，指向含 `game/csgo/pak01_dir.vpk` 的安装根目录。重新编译本地合成程序后刷新页面。
-
-整包播放时，枪身跟随武器实体上的涂装编号、图案种子、磨损和贴纸，手套跟随持枪人。支持五个贴纸槽、独立投影位置、全息与闪亮效果。挂件使用 VPK 挂点与 Demo 中的转向、移动和开火记录计算阻尼摆动。已解码的回放会提前准备下一把武器。首次加载或合成失败时，显示 GLB 自带外观。
-
-开发服务仅向回环地址提供本地 VPK 合成。生产预览使用与线上相同的 R2 索引。单独绑定的 GLB 始终保留自带外观。
+可选的 `node scripts/check-compositor.mjs "<game/csgo 目录>"` 需要本机 Chrome 和上文的动画包。检查会对比两组种子、细微磨损、贴纸偏移和重复请求的结果，并验证手套、挂件与 AK 骨骼的绑定。测试禁止浏览器发起非本地请求和上传。
 
 #### 发布装备和光照
 
-在 `apps/watch3d` 下设置 `WATCH3D_CS2_DIR` 后执行以下命令。使用已准备好且允许发布的工程素材。可一次传入多场 Demo，合成程序按装备去重。
+只发布已获公开分发授权的独立素材。基础素材目录包含 `sources.json`，键是素材解析时使用的虚拟路径，值为该目录内的相对路径。清单需要包含道具定义和所需模型、材质、纹理等依赖。下面是格式示例。
+
+```json
+{
+  "scripts/items/items_game.txt": "data/items.txt",
+  "materials/example.vtex_c": "data/example.vtex_c"
+}
+```
+
+在 `apps/watch3d` 下分别构建需要更新的部分。
 
 ```sh
 pnpm run build:appearance
+node scripts/pack-equipment.mjs compositor ../../artifacts/watch3d-cdn
 node scripts/pack-equipment.mjs rigs ../../artifacts/watch3d-cdn
-node scripts/pack-equipment.mjs looks ../../artifacts/watch3d-cdn match1.dem match2.dem
+node scripts/pack-sources.mjs ./licensed-assets ../../artifacts/watch3d-cdn
 cargo run --release --manifest-path ../../Cargo.toml -p vibe-cs-source-assets --example watch3d_surfaces -- "$WATCH3D_CS2_DIR" public/maps public/maps
 cargo run --release --manifest-path ../../Cargo.toml -p vibe-cs-source-assets --example watch3d_probes -- "$WATCH3D_CS2_DIR" public/maps public/maps
 ```
 
-增量发布时在 `looks` 输出目录参数后、Demo 路径前加 `--extend <旧索引路径>`，旧索引须位于输出目录的 `looks/` 下。修改合成协议或材质算法后用全量 Demo 重建。先上传 `rigs/`、`looks/` 下的 `.glbuf` 及 `maps/de_*/` 下与地图版本匹配的 `surfaces-*.glbuf` 和 `probes-*.glbuf`，再上传装备索引。对象键保持这些前缀。二进制文件使用 `application/octet-stream` 且省略 `Content-Encoding`，页面负责解压。复核 CDN 内容和跨域读取后，将两份索引文件名中的 SHA-256 分别填入 `.env.production` 的 `VITE_RIG_CATALOG` 和 `VITE_LOOK_CATALOG` 并部署。保留旧版本供已打开的网页使用。
+先上传各目录下的二进制对象，再上传索引，R2 对象键保留目录前缀。二进制文件使用 `application/octet-stream`，省略 `Content-Encoding`。核验 CDN 允许跨域读取、对象内容与索引一致后再更新 `.env.production` 并部署。保留旧版本供已打开的网页使用。
+
+| R2 目录 | 对象 | 生产配置 |
+| --- | --- | --- |
+| `compositor/` | gzip 压缩的 WASM | 打包输出的 `VITE_COMPOSITOR_REVISION` 和 `VITE_COMPOSITOR_SIZE` |
+| `sources/` | 未压缩的独立素材和 JSON 索引 | `VITE_SOURCE_CATALOG` 为索引文件名中的 SHA-256 |
+| `rigs/` | gzip 压缩的动画 GLB 和 JSON 索引 | `VITE_RIG_CATALOG` 为索引文件名中的 SHA-256 |
+| `maps/de_*/` | 与地图版本匹配的 `surfaces-*.glbuf` 和 `probes-*.glbuf` | 跟随地图版本 |
 
 #### 在网页上选择模型包
 
@@ -111,7 +128,7 @@ cargo run --release --manifest-path ../../Cargo.toml -p vibe-cs-source-assets --
 
 单文件载入后检查待机、开火、换弹、切枪和检视五个动作。播放器会根据 `idle`、`fire`、`reload`、`draw`、`inspect` 等名称预选片段，也可以手动选择任意命名的动画。必须指定待机，其他未指定的动作会沿用待机。点「应用模型」固定这组动作，之后点铅笔图标可以重新分配。要自动选择动作变体，请使用整包模式。
 
-使用带蒙皮的 GLB 2.0 文件，最大 128 MiB，几何数据和贴图全部内嵌。使用米作为单位，镜头在原点，朝向负 Z，正 Y 朝上。模型按右手姿态创作，左手由播放器镜像。网页不读取 Steam 安装目录，也不能把 VPK 当作 GLB 载入。
+使用带蒙皮的 GLB 2.0 文件，最大 128 MiB，几何数据和贴图全部内嵌。使用米作为单位，镜头在原点，朝向负 Z，正 Y 朝上。模型按右手姿态创作，左手由播放器镜像。选择 VPK 素材与绑定 GLB 是两个独立操作。
 
 ## 对齐播放时间
 

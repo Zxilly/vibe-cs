@@ -8,59 +8,770 @@ msgstr ""
 "Language: zh-CN\n"
 
 #. js-lingui-explicit-id
+#: src/sync/StreamController.ts:47
+msgid "有多场相同对阵，请在回放索引中选择"
+msgstr "有多场相同对阵，请在回放索引中选择"
+
+#. js-lingui-explicit-id
+#: src/sync/StreamController.ts:47
+msgid "未匹配到录像，可在信号源中手动关联"
+msgstr "未匹配到录像，可在信号源中手动关联"
+
+#. js-lingui-explicit-id
+#: src/sync/StreamController.ts:56
+msgid "CSTV 直播已结束"
+msgstr "CSTV 直播已结束"
+
+#. js-lingui-explicit-id
+#: src/sync/StreamController.ts:56
+msgid "Demo 解码完成"
+msgstr "Demo 解码完成"
+
+#. js-lingui-explicit-id
+#: src/sync/StreamController.ts:68
+msgid "已静音自动播放，点击右下角音量图标取消静音"
+msgstr "已静音自动播放，点击右下角音量图标取消静音"
+
+#. js-lingui-explicit-id
+#: src/sync/StreamController.ts:97
+msgid "正在重新解析早于缓存的 Demo 片段…"
+msgstr "正在重新解析早于缓存的 Demo 片段…"
+
+#. js-lingui-explicit-id
+#: src/sync/StreamController.ts:157
+msgid "CSTV 已连接"
+msgstr "CSTV 已连接"
+
+#. js-lingui-explicit-id
+#: src/sync/StreamController.ts:183
+msgid "斗鱼已连接"
+msgstr "斗鱼已连接"
+
+#. js-lingui-explicit-id
+#: src/renderer/floors.ts:49
+msgid "下层"
+msgstr "下层"
+
+#. js-lingui-explicit-id
+#: src/renderer/floors.ts:49
+msgid "上层"
+msgstr "上层"
+
+#. js-lingui-explicit-id
+#: src/player/DouyuPlayer.ts:25
+msgid "请先安装 Watch3D 桥接脚本"
+msgstr "请先安装 Watch3D 桥接脚本"
+
+#. js-lingui-explicit-id
+#: src/player/DouyuPlayer.ts:30
+msgid "斗鱼直播间未开播"
+msgstr "斗鱼直播间未开播"
+
+#. js-lingui-explicit-id
+#: src/player/DouyuPlayer.ts:51
+#: src/player/DouyuPlayer.ts:60
+msgid "当前浏览器不支持此斗鱼直播格式"
+msgstr "当前浏览器不支持此斗鱼直播格式"
+
+#. js-lingui-explicit-id
+#: src/player/DouyuPlayer.ts:67
+msgid "视频播放失败"
+msgstr "视频播放失败"
+
+#. js-lingui-explicit-id
+#: src/player/online.ts:88
+msgid "无法解析 B 站直播短号，请输入完整房间号"
+msgstr "无法解析 B 站直播短号，请输入完整房间号"
+
+#. js-lingui-explicit-id
 #: src/i18n/language.ts:25
 msgid "Watch3D · 3D 沙盘观赛"
 msgstr "Watch3D · 3D 沙盘观赛"
+
+#. placeholder {0}: mapLoadProgress.mapName
+#: src/components/ViewportStage.tsx:45
+msgid "{0} 加载失败"
+msgstr "{0} 加载失败"
 
 #. placeholder {0}: results.length
 #: src/components/ReplayPicker.tsx:60
 msgid "{0} 张地图"
 msgstr "{0} 张地图"
 
+#: src/components/SourcePanel.tsx:218
+msgid "CSTV 地址"
+msgstr "CSTV 地址"
+
+#: src/components/SourcePanel.tsx:202
+msgid "CSTV 数据源"
+msgstr "CSTV 数据源"
+
+#: src/components/FloorPicker.tsx:35
+msgid "CT 存活 {ct}，T 存活 {terrorists}"
+msgstr "CT 存活 {ct}，T 存活 {terrorists}"
+
+#: src/components/SourcePanel.tsx:91
+msgid "Demo 地图 {map} 与录像不符"
+msgstr "Demo 地图 {map} 与录像不符"
+
+#: src/components/SourcePanel.tsx:67
+msgid "Demo 对应 {match}，与当前录像不符。"
+msgstr "Demo 对应 {match}，与当前录像不符。"
+
+#: src/components/ControlDock.tsx:150
+msgid "Demo 播放进度条"
+msgstr "Demo 播放进度条"
+
 #: src/components/ReplayPicker.tsx:11
 msgid "ECL 亚太区决赛"
 msgstr "ECL 亚太区决赛"
 
+#: src/components/SourcePanel.tsx:247
+msgid "Twitch / YouTube / 哔哩哔哩"
+msgstr "Twitch / YouTube / 哔哩哔哩"
+
+#: src/components/ControlDock.tsx:45
+msgid "下穿通道"
+msgstr "下穿通道"
+
+#. placeholder {0}: mapLoadProgress.mapName
+#: src/components/ViewportStage.tsx:64
+msgid "下载 {0}"
+msgstr "下载 {0}"
+
+#: src/components/SourcePanel.tsx:209
+msgid "不连接 CSTV"
+msgstr "不连接 CSTV"
+
+#: src/components/ControlDock.tsx:38
+msgid "中"
+msgstr "中"
+
+#: src/components/ControlDock.tsx:77
+msgid "事件对齐"
+msgstr "事件对齐"
+
+#: src/components/ControlDock.tsx:45
+msgid "仅在上下通道重叠处切开桥面和上层地板"
+msgstr "仅在上下通道重叠处切开桥面和上层地板"
+
+#: src/components/SourcePanel.tsx:250
+msgid "仅看沙盘"
+msgstr "仅看沙盘"
+
+#: src/components/SourcePanel.tsx:101
+#: src/components/SourcePanel.tsx:316
+msgid "仍然关联"
+msgstr "仍然关联"
+
+#: src/components/ControlDock.tsx:38
+msgid "低"
+msgstr "低"
+
+#: src/components/ControlDock.tsx:36
+msgid "保留屋顶和地板"
+msgstr "保留屋顶和地板"
+
+#: src/components/ControlDock.tsx:116
+msgid "俯视"
+msgstr "俯视"
+
+#: src/components/FloorPicker.tsx:15
+#: src/components/FloorPicker.tsx:44
+msgid "全图"
+msgstr "全图"
+
+#: src/components/TopBar.tsx:47
+msgid "全屏"
+msgstr "全屏"
+
+#: src/components/ControlDock.tsx:36
+msgid "全景"
+msgstr "全景"
+
+#: src/components/ControlDock.tsx:35
+msgid "全景保留屋顶，导播时让开目标上方的遮挡，手动选层时剖开屋顶"
+msgstr "全景保留屋顶，导播时让开目标上方的遮挡，手动选层时剖开屋顶"
+
+#: src/components/Broadcast.tsx:83
+#: src/components/Broadcast.tsx:83
+msgid "关闭播放器"
+msgstr "关闭播放器"
+
+#: src/components/TopBar.tsx:33
+msgid "关闭通知"
+msgstr "关闭通知"
+
 #: src/components/ReplayPicker.tsx:61
+#: src/components/SourcePanel.tsx:196
 msgid "关闭面板"
 msgstr "关闭面板"
+
+#. placeholder {0}: mapLoadProgress.mapName
+#: src/components/ViewportStage.tsx:61
+msgid "准备加载 {0}..."
+msgstr "准备加载 {0}..."
+
+#: src/components/ControlDock.tsx:95
+msgid "切换到独立播放，将两边暂停在同一事件，再点「对齐此刻」。"
+msgstr "切换到独立播放，将两边暂停在同一事件，再点「对齐此刻」。"
+
+#: src/components/TopBar.tsx:135
+msgid "刷新观看页，点击右侧的 Watch3D。"
+msgstr "刷新观看页，点击右侧的 Watch3D。"
+
+#: src/components/ControlDock.tsx:205
+msgid "前进 10 秒"
+msgstr "前进 10 秒"
+
+#: src/components/ControlDock.tsx:36
+msgid "剖开"
+msgstr "剖开"
+
+#: src/components/ControlDock.tsx:36
+msgid "剖开屋顶"
+msgstr "剖开屋顶"
+
+#: src/components/ControlDock.tsx:38
+msgid "原画"
+msgstr "原画"
+
+#: src/components/TopBar.tsx:74
+msgid "双屏"
+msgstr "双屏"
+
+#: src/components/SourcePanel.tsx:102
+msgid "取消"
+msgstr "取消"
+
+#: src/components/ControlDock.tsx:190
+msgid "取消静音"
+msgstr "取消静音"
+
+#: src/components/ControlDock.tsx:213
+msgid "同步"
+msgstr "同步"
+
+#: src/components/ControlDock.tsx:91
+msgid "同步中"
+msgstr "同步中"
+
+#: src/components/ControlDock.tsx:204
+msgid "后退 10 秒"
+msgstr "后退 10 秒"
+
+#: src/components/Broadcast.tsx:64
+msgid "哔哩哔哩"
+msgstr "哔哩哔哩"
+
+#: src/components/ControlDock.tsx:154
+msgid "回到实时直播点"
+msgstr "回到实时直播点"
 
 #: src/components/ReplayPicker.tsx:50
 #: src/components/ReplayPicker.tsx:59
 msgid "回放索引"
 msgstr "回放索引"
 
+#: src/components/SourcePanel.tsx:241
+msgid "回放索引 · 玩机器 / 官方"
+msgstr "回放索引 · 玩机器 / 官方"
+
+#: src/components/Broadcast.tsx:72
+msgid "在原站打开"
+msgstr "在原站打开"
+
+#: src/components/SourcePanel.tsx:89
+msgid "在左上角选择 CSTV"
+msgstr "在左上角选择 CSTV"
+
+#: src/components/TopBar.tsx:134
+msgid "在扩展程序设置里允许用户脚本，然后安装下方脚本。"
+msgstr "在扩展程序设置里允许用户脚本，然后安装下方脚本。"
+
+#: src/components/SourcePanel.tsx:287
+msgid "在此浏览器记住这个 Demo 和视频"
+msgstr "在此浏览器记住这个 Demo 和视频"
+
+#: src/components/TopBar.tsx:131
+msgid "在视频页直接打开沙盘，或让独立播放器与 Demo 同步。"
+msgstr "在视频页直接打开沙盘，或让独立播放器与 Demo 同步。"
+
+#. placeholder {0}: mapLoadProgress.emptyHost
+#: src/components/ViewportStage.tsx:48
+msgid "地图文件返回空响应。如果 IDM 接管了下载，请将 {0} 加入自动下载例外列表。"
+msgstr "地图文件返回空响应。如果 IDM 接管了下载，请将 {0} 加入自动下载例外列表。"
+
+#: src/components/TopBar.tsx:84
+msgid "地图跟随比赛"
+msgstr "地图跟随比赛"
+
+#: src/components/SourcePanel.tsx:298
+msgid "地图选择"
+msgstr "地图选择"
+
+#: src/components/SourcePanel.tsx:270
+msgid "存在多场对阵，请从回放索引中选择。"
+msgstr "存在多场对阵，请从回放索引中选择。"
+
+#: src/components/TopBar.tsx:133
+msgid "安装 Tampermonkey"
+msgstr "安装 Tampermonkey"
+
+#: src/components/TopBar.tsx:72
+msgid "安装油猴脚本"
+msgstr "安装油猴脚本"
+
+#: src/components/Broadcast.tsx:78
+msgid "安装脚本后可联动播放器"
+msgstr "安装脚本后可联动播放器"
+
+#: src/components/ControlDock.tsx:213
+msgid "对齐"
+msgstr "对齐"
+
+#: src/components/ControlDock.tsx:93
+msgid "对齐此刻"
+msgstr "对齐此刻"
+
+#: src/components/ControlDock.tsx:124
+msgid "导播"
+msgstr "导播"
+
+#: src/components/TopBar.tsx:74
+msgid "小窗"
+msgstr "小窗"
+
+#: src/components/ControlDock.tsx:47
+#: src/components/ControlDock.tsx:48
+msgid "屋顶"
+msgstr "屋顶"
+
+#: src/components/ControlDock.tsx:102
+msgid "已在此浏览器记住录像和偏移"
+msgstr "已在此浏览器记住录像和偏移"
+
+#: src/components/Broadcast.tsx:76
+#: src/components/SourcePanel.tsx:87
+msgid "已联动"
+msgstr "已联动"
+
+#: src/components/SourcePanel.tsx:277
+msgid "已记住"
+msgstr "已记住"
+
+#: src/components/FloorPicker.tsx:20
+msgid "开启导播时跟随目标所在楼层，关闭导播时显示全图"
+msgstr "开启导播时跟随目标所在楼层，关闭导播时显示全图"
+
+#: src/components/ControlDock.tsx:178
+msgid "当前浏览器或设备不支持 WebXR"
+msgstr "当前浏览器或设备不支持 WebXR"
+
+#: src/components/TopBar.tsx:74
+msgid "影院"
+msgstr "影院"
+
+#: src/components/SourcePanel.tsx:281
+msgid "忘记"
+msgstr "忘记"
+
+#: src/components/TopBar.tsx:80
+msgid "打开信号源与地图设置"
+msgstr "打开信号源与地图设置"
+
+#. placeholder {0}: target.source.page
+#: src/components/SourcePanel.tsx:69
+msgid "打开对应 P{0}"
+msgstr "打开对应 P{0}"
+
+#: src/components/SourcePanel.tsx:69
+msgid "打开对应录像"
+msgstr "打开对应录像"
+
 #: src/components/ReplayPicker.tsx:66
 msgid "搜索回放"
 msgstr "搜索回放"
+
+#: src/components/ControlDock.tsx:179
+msgid "播放"
+msgstr "播放"
+
+#: src/components/Broadcast.tsx:67
+msgid "放大视频"
+msgstr "放大视频"
+
+#. placeholder {0}: video.roomId
+#: src/components/Broadcast.tsx:66
+msgid "斗鱼 · {0}"
+msgstr "斗鱼 · {0}"
+
+#: src/components/SourcePanel.tsx:256
+#: src/components/SourcePanel.tsx:257
+msgid "斗鱼房间号"
+msgstr "斗鱼房间号"
+
+#: src/components/SourcePanel.tsx:248
+msgid "斗鱼直播"
+msgstr "斗鱼直播"
+
+#: src/components/SourcePanel.tsx:313
+msgid "斗鱼需要油猴桥接"
+msgstr "斗鱼需要油猴桥接"
+
+#: src/components/SourcePanel.tsx:94
+msgid "断开 CSTV"
+msgstr "断开 CSTV"
 
 #: src/components/ReplayPicker.tsx:9
 msgid "新加坡 Major"
 msgstr "新加坡 Major"
 
+#: src/components/SourcePanel.tsx:211
+msgid "新加坡 Major A"
+msgstr "新加坡 Major A"
+
+#: src/components/SourcePanel.tsx:212
+msgid "新加坡 Major B"
+msgstr "新加坡 Major B"
+
+#: src/components/SourcePanel.tsx:280
+msgid "无法删除已保存的关联"
+msgstr "无法删除已保存的关联"
+
+#: src/components/ControlDock.tsx:210
+msgid "时移延迟与对齐"
+msgstr "时移延迟与对齐"
+
+#: src/components/FloorPicker.tsx:43
+msgid "显示所有楼层"
+msgstr "显示所有楼层"
+
+#: src/components/ControlDock.tsx:123
+msgid "智能导播"
+msgstr "智能导播"
+
+#: src/components/ControlDock.tsx:179
+msgid "暂停"
+msgstr "暂停"
+
+#: src/components/TopBar.tsx:72
+msgid "更新脚本"
+msgstr "更新脚本"
+
+#: src/components/SourcePanel.tsx:89
+msgid "未匹配到比赛"
+msgstr "未匹配到比赛"
+
 #: src/components/ReplayPicker.tsx:31
 msgid "未核实 Demo"
 msgstr "未核实 Demo"
+
+#: src/components/SourcePanel.tsx:210
+msgid "本地 Demo (.dem)"
+msgstr "本地 Demo (.dem)"
+
+#: src/components/SourcePanel.tsx:249
+msgid "本地视频"
+msgstr "本地视频"
+
+#: src/components/SourcePanel.tsx:314
+msgid "本地解析 Demo，文件不上传"
+msgstr "本地解析 Demo，文件不上传"
 
 #: src/components/ReplayPicker.tsx:10
 msgid "极限之地"
 msgstr "极限之地"
 
+#: src/components/ControlDock.tsx:42
+msgid "标签"
+msgstr "标签"
+
+#: src/components/SourcePanel.tsx:314
+msgid "正在使用原站播放器"
+msgstr "正在使用原站播放器"
+
+#: src/components/ViewportStage.tsx:37
+msgid "正在初始化 3D 沙盘…"
+msgstr "正在初始化 3D 沙盘…"
+
+#: src/components/Broadcast.tsx:44
+msgid "正在解析直播间…"
+msgstr "正在解析直播间…"
+
+#: src/components/SourcePanel.tsx:271
+msgid "此场没有已核实的 Demo，可从回放索引手动选择。"
+msgstr "此场没有已核实的 Demo，可从回放索引手动选择。"
+
+#: src/components/SourcePanel.tsx:294
+msgid "比赛地图"
+msgstr "比赛地图"
+
+#: src/components/ControlDock.tsx:116
+msgid "沙盘"
+msgstr "沙盘"
+
+#: src/components/SourcePanel.tsx:200
+msgid "沙盘数据"
+msgstr "沙盘数据"
+
+#: src/components/ControlDock.tsx:221
+#: src/components/ControlDock.tsx:221
+msgid "沙盘显示选项"
+msgstr "沙盘显示选项"
+
+#: src/components/FloorPicker.tsx:18
+msgid "沙盘楼层"
+msgstr "沙盘楼层"
+
 #: src/components/ReplayPicker.tsx:83
 msgid "没有匹配的录像，可返回信号源粘贴视频链接。"
 msgstr "没有匹配的录像，可返回信号源粘贴视频链接。"
+
+#: src/components/SourcePanel.tsx:313
+msgid "油猴桥接已连接"
+msgstr "油猴桥接已连接"
+
+#: src/components/SourcePanel.tsx:172
+msgid "浏览器无法保存，请取消记住后重试"
+msgstr "浏览器无法保存，请取消记住后重试"
+
+#: src/components/ControlDock.tsx:103
+msgid "浏览器无法保存关联"
+msgstr "浏览器无法保存关联"
+
+#: src/components/TopBar.tsx:54
+msgid "浏览器未允许全屏显示"
+msgstr "浏览器未允许全屏显示"
+
+#: src/components/ControlDock.tsx:91
+msgid "独立播放"
+msgstr "独立播放"
+
+#: src/components/ControlDock.tsx:54
+#: src/components/ControlDock.tsx:55
+msgid "画质"
+msgstr "画质"
+
+#: src/components/ControlDock.tsx:116
+msgid "直播"
+msgstr "直播"
+
+#: src/components/ControlDock.tsx:76
+msgid "直播时移"
+msgstr "直播时移"
+
+#: src/components/ControlDock.tsx:79
+msgid "直播时移延迟"
+msgstr "直播时移延迟"
+
+#: src/components/ControlDock.tsx:123
+msgid "真实导播 · {observer}"
+msgstr "真实导播 · {observer}"
+
+#: src/components/ControlDock.tsx:43
+msgid "视线"
+msgstr "视线"
+
+#: src/components/ControlDock.tsx:118
+msgid "视角"
+msgstr "视角"
+
+#: src/components/SourcePanel.tsx:239
+msgid "视频与直播"
+msgstr "视频与直播"
+
+#: src/components/SourcePanel.tsx:254
+msgid "视频或直播链接"
+msgstr "视频或直播链接"
+
+#: src/components/Broadcast.tsx:69
+msgid "视频播放器"
+msgstr "视频播放器"
+
+#: src/components/SourcePanel.tsx:245
+msgid "视频源"
+msgstr "视频源"
+
+#: src/components/SourcePanel.tsx:87
+msgid "等待原站播放"
+msgstr "等待原站播放"
+
+#: src/components/ControlDock.tsx:95
+msgid "等待播放器连接，可切到独立播放继续看 Demo。"
+msgstr "等待播放器连接，可切到独立播放继续看 Demo。"
+
+#: src/components/SourcePanel.tsx:255
+msgid "粘贴视频、直播链接或 BV 号"
+msgstr "粘贴视频、直播链接或 BV 号"
+
+#: src/components/Broadcast.tsx:78
+msgid "联动脚本"
+msgstr "联动脚本"
+
+#: src/components/ControlDock.tsx:35
+#: src/components/FloorPicker.tsx:21
+msgid "自动"
+msgstr "自动"
+
+#: src/components/SourcePanel.tsx:246
+msgid "自动匹配 Demo"
+msgstr "自动匹配 Demo"
+
+#: src/components/SourcePanel.tsx:213
+msgid "自定义 CSTV"
+msgstr "自定义 CSTV"
+
+#: src/components/ControlDock.tsx:116
+msgid "自由"
+msgstr "自由"
+
+#: src/components/TopBar.tsx:82
+msgid "观赛信号"
+msgstr "观赛信号"
+
+#: src/components/SourcePanel.tsx:191
+#: src/components/SourcePanel.tsx:195
+msgid "观赛信号源"
+msgstr "观赛信号源"
+
+#: src/components/TopBar.tsx:90
+msgid "观赛布局"
+msgstr "观赛布局"
+
+#. placeholder {0}: mapLoadProgress.mapName
+#: src/components/ViewportStage.tsx:63
+msgid "解码 {0} 贴图与几何..."
+msgstr "解码 {0} 贴图与几何..."
+
+#: src/components/SourcePanel.tsx:94
+msgid "解除 Demo"
+msgstr "解除 Demo"
+
+#: src/components/ControlDock.tsx:104
+msgid "记住关联"
+msgstr "记住关联"
+
+#: src/components/TopBar.tsx:103
+#: src/components/TopBar.tsx:103
+msgid "语言"
+msgstr "语言"
+
+#: src/components/Broadcast.tsx:44
+msgid "请使用完整房间号，或安装联动脚本解析短号。"
+msgstr "请使用完整房间号，或安装联动脚本解析短号。"
+
+#: src/components/ControlDock.tsx:200
+msgid "请使用平台播放器的控制栏"
+msgstr "请使用平台播放器的控制栏"
+
+#: src/components/ViewportStage.tsx:49
+msgid "请检查网络连接后重试。"
+msgstr "请检查网络连接后重试。"
+
+#: src/components/SourcePanel.tsx:150
+msgid "请输入 CSTV 地址"
+msgstr "请输入 CSTV 地址"
+
+#: src/components/SourcePanel.tsx:157
+msgid "请输入 Twitch、YouTube 或 B 站的完整视频或直播链接"
+msgstr "请输入 Twitch、YouTube 或 B 站的完整视频或直播链接"
+
+#: src/components/SourcePanel.tsx:160
+msgid "请输入斗鱼房间号"
+msgstr "请输入斗鱼房间号"
+
+#: src/components/SourcePanel.tsx:149
+msgid "请选择一个 .dem 文件"
+msgstr "请选择一个 .dem 文件"
+
+#: src/components/SourcePanel.tsx:163
+msgid "请选择一个视频文件"
+msgstr "请选择一个视频文件"
+
+#: src/components/SourcePanel.tsx:295
+msgid "跟随比赛"
+msgstr "跟随比赛"
+
+#: src/components/TopBar.tsx:123
+msgid "跟随浏览器"
+msgstr "跟随浏览器"
 
 #: src/components/ReplayPicker.tsx:58
 msgid "返回信号源"
 msgstr "返回信号源"
 
+#: src/components/Broadcast.tsx:67
+msgid "还原视频"
+msgstr "还原视频"
+
+#: src/components/ControlDock.tsx:178
+msgid "进入 VR"
+msgstr "进入 VR"
+
+#: src/components/SourcePanel.tsx:316
+msgid "连接"
+msgstr "连接"
+
+#: src/components/SourcePanel.tsx:272
+msgid "连接时将读取 Demo 队名与地图。没有唯一匹配时仅播放沙盘。"
+msgstr "连接时将读取 Demo 队名与地图。没有唯一匹配时仅播放沙盘。"
+
+#: src/components/ControlDock.tsx:178
+msgid "退出 VR"
+msgstr "退出 VR"
+
+#: src/components/TopBar.tsx:47
+msgid "退出全屏"
+msgstr "退出全屏"
+
+#: src/components/SourcePanel.tsx:27
+msgid "选择 .dem"
+msgstr "选择 .dem"
+
+#: src/components/TopBar.tsx:84
+msgid "选择地图"
+msgstr "选择地图"
+
+#: src/components/SourcePanel.tsx:27
+msgid "选择视频"
+msgstr "选择视频"
+
 #: src/components/ReplayPicker.tsx:77
+#: src/components/SourcePanel.tsx:264
 msgid "部分转播"
 msgstr "部分转播"
+
+#: src/components/ControlDock.tsx:223
+#: src/components/ControlDock.tsx:223
+msgid "重置视角"
+msgstr "重置视角"
+
+#: src/components/ViewportStage.tsx:52
+msgid "重试加载"
+msgstr "重试加载"
 
 #: src/components/ReplayPicker.tsx:66
 msgid "队名、地图、日期、BV 或 Demo ID"
 msgstr "队名、地图、日期、BV 或 Demo ID"
+
+#: src/components/ControlDock.tsx:190
+msgid "静音"
+msgstr "静音"
+
+#: src/components/ControlDock.tsx:194
+#: src/components/ControlDock.tsx:216
+#: src/components/ControlDock.tsx:216
+msgid "音量"
+msgstr "音量"
+
+#: src/components/SourcePanel.tsx:231
+msgid "页内连接 CSTV 需服务器允许跨域访问。"
+msgstr "页内连接 CSTV 需服务器允许跨域访问。"
+
+#: src/components/ControlDock.tsx:38
+msgid "高"
+msgstr "高"
 
 #: src/components/ReplayPicker.tsx:12
 msgid "鱼姚妹jor S3"

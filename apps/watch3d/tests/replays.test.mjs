@@ -39,6 +39,20 @@ test('metadata fallback respects actual map, aliases, explicit dates and ambiguo
   assert.equal(searchReplays('玩机器').length, 176);
 });
 
+test('the library accepts English or Chinese event and caster names in the same query', () => {
+  for (const [english, chinese] of [
+    ['Singapore Major Wanjiqi', '新加坡 玩机器'],
+    ['eXTREMESLAND', '极限之地'],
+    ['ECL Asia-Pacific Finals', 'ECL 亚太区决赛'],
+    ['YuYao Major S3 scrims', '鱼姚妹jor S3 训练赛'],
+  ]) {
+    const matches = searchReplays(english);
+    assert.ok(matches.length, english);
+    assert.deepEqual(matches, searchReplays(chinese));
+  }
+  assert.equal(searchReplays('新加坡 Wanjiqi Navi Furia 1213').length, 4);
+});
+
 test('a site player follows its actual position across series, maps and backwards seeks', () => {
   const video = parseOnlineSource('https://youtu.be/46rF9XLm4N0?t=19606');
   assert.equal(lookupVideo(video), undefined);

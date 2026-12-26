@@ -80,6 +80,15 @@ export function replayAt(source: OnlineSource, timeSec: number): ReplayAnchor | 
   return broadcast?.findLast(anchor => anchor.source.startSec <= timeSec);
 }
 
+// Accept both catalog and broadcast names regardless of the UI language.
+const eventKeywords: Record<string, string> = {
+  '新加坡 Major': 'PGL Singapore Major',
+  '极限之地': 'eXTREMESLAND',
+  'ECL 亚太区决赛': 'ECL Asia-Pacific Finals',
+  '鱼姚妹jor S3': 'YuYao Major S3',
+  '鱼姚妹jor S3 训练赛': 'YuYao Major S3 scrims',
+};
+
 export function searchReplays(query: string) {
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   return replays.filter(r => {
@@ -87,7 +96,8 @@ export function searchReplays(query: string) {
     const { series } = r;
     const text = [series.date, series.date.replaceAll('-', ''), series.event, series.demoId, series.matchId,
       series.maps[r.number - 1].mapStatsId, replayName(r), 'de_' + r.map,
-      r.videos.some(v => v.source.platform === 'bilibili') ? '玩机器' : '',
+      eventKeywords[series.event],
+      r.videos.some(v => v.source.platform === 'bilibili') ? '玩机器 Wanjiqi' : '',
       ...series.teams.map(teamKey), ...r.videos.flatMap(v => [v.source.id, v.source.platform, v.creator])].join(' ').toLowerCase();
     return terms.every(term => text.includes(term) || series.teams.some(t => teamKey(t) === teamKey(term)));
   });

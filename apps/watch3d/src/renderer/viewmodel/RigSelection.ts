@@ -5,7 +5,7 @@ import { itemKey } from '../itemKey.ts';
 import { gloveLook, weaponLook } from './lookKey.ts';
 import { LookSlot } from './appearance.ts';
 import { AppearanceMesh } from './appearanceMesh.ts';
-import { hostedLooks, hostedSources, recordedLook } from './equipment.ts';
+import { hostedSources } from './equipment.ts';
 import { Compositor } from './compositor.ts';
 import { selectVpkFiles } from './vpkSource.ts';
 import { ArmSkin } from './armSkin.ts';
@@ -28,18 +28,17 @@ export class RigSelection {
   private localFiles?: File[];
 
   private readonly readAppearance = async (body: string, signal: AbortSignal, canDecode: (size: number) => boolean) => {
-    if ((this.localFiles || hostedSources) && (!this.compositor || this.compositor.closed)) {
+    if (!this.localFiles && !hostedSources) return;
+    if (!this.compositor || this.compositor.closed) {
       this.compositor = new Compositor(this.localFiles);
     }
-    const bytes = this.compositor
-      ? await this.compositor.render(body, signal)
-      : await recordedLook(body, signal, canDecode);
+    const bytes = await this.compositor.render(body, signal);
     signal.throwIfAborted();
     if (bytes && canDecode(bytes.byteLength)) return new AppearanceMesh(bytes);
   };
   private readonly finish = new LookSlot('Weapon', this.readAppearance);
   private readonly gloves = new LookSlot('Arms', this.readAppearance);
-  private get hasFinishes() { return !!this.compositor || hostedSources || hostedLooks; }
+  private get hasFinishes() { return !!this.compositor || hostedSources; }
 
   constructor(load = fetchDefaultRig) {
     this.load = load;

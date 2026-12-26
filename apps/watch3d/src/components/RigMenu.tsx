@@ -9,7 +9,7 @@ import {
 import { useWatchStore } from '../store/useWatchStore';
 import { indexRigFolder, type RigEntry, type RigFile } from '../renderer/viewmodel/rigManifest';
 import { defaultRigIndex } from '../renderer/viewmodel/rigPack';
-import { hostedEquipment, hostedSources, hostedLooks } from '../renderer/viewmodel/equipment';
+import { hostedEquipment, hostedSources } from '../renderer/viewmodel/equipment';
 import type { RigSelection } from '../renderer/viewmodel/RigSelection';
 import {
   forgetRig, listSavedRigs, readPackFile, readSavedRig, replaceSavedPack, saveRig, type SavedRig,
@@ -312,7 +312,7 @@ export function RigMenu({ open, rigs }: { open: boolean; rigs: RigSelection }) {
       <div className="rig-pack">
         <small data-saved={local || hostedSources || undefined}>
           {local ? t`本机 VPK · 浏览器实时合成` : hostedSources ? t`在线素材 · 浏览器实时合成`
-            : hostedLooks ? t`在线缓存仅覆盖部分装备。选择本机素材可合成新组合。` : t`使用模型自带外观`}
+            : t`使用模型自带外观`}
         </small>
         <label className="watch-action">
           <FolderOpen size={16} />{connecting ? t`正在索引装备` : t`选择 CS2 目录`}

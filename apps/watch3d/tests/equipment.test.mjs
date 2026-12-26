@@ -8,14 +8,15 @@ const raw = Buffer.from('watch3d-equipment-fixture');
 const packed = Uint8Array.from(gzipSync(raw)).buffer;
 const entry = { id: createHash('sha256').update(raw).digest('hex'), size: raw.length };
 
-test('published rig and finish indexes can reference only bounded content-addressed buffers', () => {
+test('published rig and source indexes can reference only bounded content-addressed buffers', () => {
   assert.deepEqual(parseCatalog('rigs', { ak47: entry }).get('ak47'), entry);
-  assert.deepEqual(parseCatalog('looks', { [entry.id]: entry }).get(entry.id), entry);
+  const sources = { 'scripts/items/items_game.txt': entry };
+  assert.deepEqual(parseCatalog('sources', sources).get('scripts/items/items_game.txt'), entry);
   for (const index of [null, [], {}, { '../ak47': entry }, { ak47: { ...entry, size: 2 ** 30 } },
     { ak47: { ...entry, id: '../ak47.glb' } }, { ak47: { ...entry, id: [entry.id] } }]) {
     assert.throws(() => parseCatalog('rigs', index));
   }
-  assert.throws(() => parseCatalog('looks', { ak47: entry }));
+  assert.throws(() => parseCatalog('sources', { 'weapons/models/ak47.vmdl_c': entry }));
 });
 
 test('gun switches cancel decompression and a stale or truncated payload cannot become an equipped model', async () => {

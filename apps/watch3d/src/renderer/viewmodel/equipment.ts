@@ -2,21 +2,18 @@ import { evictCachedPack, fetchCachedBuffer } from '../mapBuffers.ts';
 import { EXPORTED_WEAPONS } from '../itemKey.ts';
 
 export interface PackedItem { id: string; size: number }
-type Kind = 'rigs' | 'looks' | 'sources';
+type Kind = 'rigs' | 'sources';
 export const base = import.meta.env?.VITE_MAP_ASSET_BASE_URL?.replace(/\/$/, '');
 export const hostedEquipment = !!base;
 const indices = {
   rigs: import.meta.env?.VITE_RIG_CATALOG,
-  looks: import.meta.env?.VITE_LOOK_CATALOG,
   sources: import.meta.env?.VITE_SOURCE_CATALOG,
 };
 export const hostedSources = !!(base && indices.sources);
-export const hostedLooks = !!(base && indices.looks);
 const identifier = /^[0-9a-f]{64}$/;
 
 function validKey(kind: Kind, key: string) {
   if (kind === 'rigs') return EXPORTED_WEAPONS.has(key);
-  if (kind === 'looks') return identifier.test(key);
   return validSourcePath(key);
 }
 
@@ -37,7 +34,7 @@ export function parseCatalog(kind: Kind, json: unknown) {
     if (!validKey(kind, key)
       || typeof value?.id !== 'string' || !identifier.test(value.id) || !Number.isSafeInteger(value.size)
       || value.size < (kind === 'sources' ? 1 : 4)
-      || value.size > ({ rigs: 128, looks: 192, sources: 256 }[kind]) * 1024 * 1024) {
+      || value.size > ({ rigs: 128, sources: 256 }[kind]) * 1024 * 1024) {
       throw Error('Invalid equipment entry');
     }
     entries.set(key, { id: value.id, size: value.size });
@@ -88,7 +85,7 @@ export async function unpack(data: ArrayBuffer, entry: PackedItem, signal: Abort
   return result.buffer;
 }
 
-type Compressed = 'rigs' | 'looks' | 'compositor';
+type Compressed = 'rigs' | 'compositor';
 export async function equipmentBuffer(kind: Compressed, item: PackedItem, signal: AbortSignal): Promise<ArrayBuffer>;
 export async function equipmentBuffer(kind: Compressed, item: PackedItem, signal: AbortSignal,
   canDecode: (bytes: number) => boolean): Promise<ArrayBuffer | undefined>;
@@ -121,11 +118,4 @@ export async function compositorModule() {
     throw Error('Invalid compositor revision');
   }
   return WebAssembly.compile(await equipmentBuffer('compositor', { id, size }, signal));
-}
-
-export async function recordedLook(body: string, signal: AbortSignal, canDecode: (bytes: number) => boolean) {
-  const index = await equipmentCatalog('looks');
-  const item = index.get(await fingerprint(new TextEncoder().encode(body)));
-  // Never substitute another player's paint, wear, stickers or gloves.
-  if (item) return equipmentBuffer('looks', item, signal, canDecode);
 }

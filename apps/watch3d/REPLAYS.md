@@ -66,7 +66,7 @@
 
 #### 浏览器按需合成
 
-- 「在线素材」从 R2 下载基础素材。索引按虚拟资源路径组织，文件按内容摘要去重。同一把枪换种子、换磨损或移动贴纸都不需要重新发布。若站点只配置了在线外观缓存，只有命中该缓存的装备能自动显示。
+- 「在线素材」从 R2 下载基础素材。索引按虚拟资源路径组织，文件按内容摘要去重。同一把枪换种子、换磨损或移动贴纸都不需要重新发布。
 - 选择「选择 CS2 目录」，打开本机的 `game/csgo` 文件夹即可启用本机素材，公网版也支持。浏览器只在本次页面中保留选中的 `pak01` 句柄。Worker 先读取目录，再按需读取、校验分卷中的片段。点击「断开本机素材」可恢复站点默认来源。Demo、VPK 和合成结果都不会上传。
 - 两种素材来源共用一个 WebAssembly 合成器。每个来源独立缓存道具定义，切换后丢弃旧结果。已解码的回放会提前准备下一把武器。GPU 负责生成纹理的缩小层级。单独绑定的 GLB 始终保留自带外观。
 
@@ -97,6 +97,7 @@ pnpm run build:appearance
 node scripts/pack-equipment.mjs compositor ../../artifacts/watch3d-cdn
 node scripts/pack-equipment.mjs rigs ../../artifacts/watch3d-cdn
 node scripts/pack-sources.mjs ./licensed-assets ../../artifacts/watch3d-cdn
+cargo run --release --manifest-path ../../Cargo.toml -p vibe-cs-source-assets --example watch3d_extract_sources -- "$WATCH3D_CS2_DIR" ../../artifacts/watch3d-cdn --weapon-edge 1024 --sticker-edge 512 --zstd-level 9
 cargo run --release --manifest-path ../../Cargo.toml -p vibe-cs-source-assets --example watch3d_surfaces -- "$WATCH3D_CS2_DIR" public/maps public/maps
 cargo run --release --manifest-path ../../Cargo.toml -p vibe-cs-source-assets --example watch3d_probes -- "$WATCH3D_CS2_DIR" public/maps public/maps
 ```

@@ -492,10 +492,6 @@ msgstr "Online model pack"
 msgid "在线素材 · 浏览器实时合成"
 msgstr "Online assets · Rendered in your browser"
 
-#: src/components/RigMenu.tsx:315
-msgid "在线缓存仅覆盖部分装备。选择本机素材可合成新组合。"
-msgstr "Only some loadouts are cached online. Select local assets to render new combinations."
-
 #: src/components/Callout.tsx:54
 msgid "地下通道"
 msgstr "Underpass"

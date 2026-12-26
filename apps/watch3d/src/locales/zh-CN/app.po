@@ -492,10 +492,6 @@ msgstr "在线模型包"
 msgid "在线素材 · 浏览器实时合成"
 msgstr "在线素材 · 浏览器实时合成"
 
-#: src/components/RigMenu.tsx:315
-msgid "在线缓存仅覆盖部分装备。选择本机素材可合成新组合。"
-msgstr "在线缓存仅覆盖部分装备。选择本机素材可合成新组合。"
-
 #: src/components/Callout.tsx:54
 msgid "地下通道"
 msgstr "地下通道"

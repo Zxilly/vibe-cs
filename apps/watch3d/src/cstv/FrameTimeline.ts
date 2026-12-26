@@ -68,14 +68,29 @@ export class FrameTimeline {
   atTime(seconds: number) { return this.lookup('matchTimeSec', seconds); }
   atTick(tick: number) { return this.lookup('tick', tick); }
 
+  // Uninterpolated samples, including skips between animation frames. Logical
+  // indices keep seeks and incremental reads identical across a ring wrap.
+  forEachBetween(afterSec: number, throughSec: number, visit: (frame: SandboxFrame) => void) {
+    for (let i = this.upperBound('matchTimeSec', afterSec); i < this.count; i++) {
+      const frame = this.at(i);
+      if (frame.matchTimeSec > throughSec) break;
+      visit(frame);
+    }
+  }
+
+  private upperBound(key: 'tick' | 'matchTimeSec', target: number) {
+    let low = 0, high = this.count;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (this.at(mid)[key] <= target) low = mid + 1;
+      else high = mid;
+    }
+    return low;
+  }
+
   private lookup(key: 'tick' | 'matchTimeSec', target: number): SandboxFrame | null {
     if (!this.count) return null;
-    let low = 0, high = this.count - 1;
-    while (low < high) {
-      const mid = (low + high + 1) >>> 1;
-      if (this.at(mid)[key] <= target) low = mid;
-      else high = mid - 1;
-    }
+    const low = Math.max(0, this.upperBound(key, target) - 1);
     const a = this.at(low);
     if (low === this.count - 1 || target <= a[key]) return a;
     const b = this.at(low + 1);

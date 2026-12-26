@@ -3,11 +3,12 @@
 use std::collections::HashMap;
 
 use serde_json::{Value, json};
-use vibe_cs_source_assets::{
-    Encoding, NativeActorMaterial, NativeAlphaMode, NativeSkinnedModel, NativeTexture,
-};
+use vibe_cs_source_assets::{NativeActorMaterial, NativeAlphaMode, NativeSkinnedModel};
 
 use super::{Result, geometry, pose::BakedGeometry};
+#[path = "../support/actor_texture.rs"]
+mod actor_texture;
+use actor_texture::decode_texture_rgba;
 
 fn source_to_gltf([x, y, z]: [f32; 3]) -> [f32; 3] {
     [x, z, -y]
@@ -24,53 +25,6 @@ fn pad(bytes: &mut Vec<u8>, fill: u8) {
 )]
 fn to_u8(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0).round() as u8
-}
-
-/// Decodes mip 0 of a `NativeTexture` to tightly packed RGBA8 bytes (`width * height * 4`).
-pub(super) fn decode_texture_rgba(texture: &NativeTexture) -> Result<(u32, u32, Vec<u8>)> {
-    let mip = texture.mips.first().ok_or("texture has no mips")?;
-    let width = mip.width as usize;
-    let height = mip.height as usize;
-    if width == 0 || height == 0 {
-        return Err("empty texture dimensions".into());
-    }
-    let rgba = match texture.encoding {
-        Encoding::Rgba8 => {
-            if mip.data.len() < width * height * 4 {
-                return Err("truncated Rgba8 texture".into());
-            }
-            mip.data[..width * height * 4].to_vec()
-        }
-        Encoding::R8 => {
-            if mip.data.len() < width * height {
-                return Err("truncated R8 texture".into());
-            }
-            mip.data[..width * height]
-                .iter()
-                .flat_map(|&v| [v, v, v, 255])
-                .collect()
-        }
-        Encoding::Bc1 | Encoding::Bc3 | Encoding::Bc4 | Encoding::Bc5 | Encoding::Bc7 => {
-            let mut bgra = vec![0_u32; width * height];
-            let decoder = match texture.encoding {
-                Encoding::Bc1 => texture2ddecoder::decode_bc1,
-                Encoding::Bc3 => texture2ddecoder::decode_bc3,
-                Encoding::Bc4 => texture2ddecoder::decode_bc4,
-                Encoding::Bc5 => texture2ddecoder::decode_bc5,
-                Encoding::Bc7 => texture2ddecoder::decode_bc7,
-                _ => unreachable!(),
-            };
-            decoder(&mip.data, width, height, &mut bgra)?;
-            let mut out = Vec::with_capacity(width * height * 4);
-            for pixel in bgra {
-                let [b, g, r, a] = pixel.to_le_bytes();
-                out.extend_from_slice(&[r, g, b, a]);
-            }
-            out
-        }
-        Encoding::Bc6h => return Err("unsupported HDR BC6H albedo texture".into()),
-    };
-    Ok((mip.width, mip.height, rgba))
 }
 
 /// Encodes RGBA8 pixels into PNG bytes, stripping alpha for opaque materials.
@@ -224,7 +178,7 @@ pub(super) fn encode_model(
                 } else {
                     let png_bytes = match model.textures.get(src_tex) {
                         Some(tex) => {
-                            let (tex_w, tex_h, rgba) = decode_texture_rgba(tex)?;
+                            let (tex_w, tex_h, rgba) = decode_texture_rgba(tex, u32::MAX)?;
                             encode_png(tex_w, tex_h, &rgba, opaque)?
                         }
                         None => solid_png(src_mat.tint, opaque)?,

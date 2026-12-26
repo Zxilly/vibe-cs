@@ -2,14 +2,28 @@ import { evictCachedPack, fetchCachedBuffer } from '../mapBuffers.ts';
 import { EXPORTED_WEAPONS } from '../itemKey.ts';
 
 export interface PackedItem { id: string; size: number }
-type Kind = 'rigs' | 'looks';
-const base = import.meta.env?.VITE_MAP_ASSET_BASE_URL?.replace(/\/$/, '');
+type Kind = 'rigs' | 'looks' | 'sources';
+export const base = import.meta.env?.VITE_MAP_ASSET_BASE_URL?.replace(/\/$/, '');
 export const hostedEquipment = !!base;
 const indices = {
   rigs: import.meta.env?.VITE_RIG_CATALOG,
   looks: import.meta.env?.VITE_LOOK_CATALOG,
+  sources: import.meta.env?.VITE_SOURCE_CATALOG,
 };
+export const hostedSources = !!(base && indices.sources);
+export const hostedLooks = !!(base && indices.looks);
 const identifier = /^[0-9a-f]{64}$/;
+
+function validKey(kind: Kind, key: string) {
+  if (kind === 'rigs') return EXPORTED_WEAPONS.has(key);
+  if (kind === 'looks') return identifier.test(key);
+  return validSourcePath(key);
+}
+
+export function validSourcePath(key: string) {
+  return key.length <= 1024 && key.toLowerCase() === key && !/[^ -~]|[:\\]/.test(key)
+    && key.split('/').every(part => part && part !== '.' && part !== '..');
+}
 
 async function fingerprint(data: ArrayBuffer | Uint8Array<ArrayBuffer>) {
   const hash = await crypto.subtle.digest('SHA-256', data);
@@ -20,14 +34,16 @@ export function parseCatalog(kind: Kind, json: unknown) {
   if (!json || typeof json !== 'object' || Array.isArray(json)) throw Error('Invalid equipment index');
   const entries = new Map<string, PackedItem>();
   for (const [key, value] of Object.entries(json)) {
-    if (!(kind === 'rigs' ? EXPORTED_WEAPONS.has(key) : identifier.test(key))
+    if (!validKey(kind, key)
       || typeof value?.id !== 'string' || !identifier.test(value.id) || !Number.isSafeInteger(value.size)
-      || value.size < 4 || value.size > (kind === 'rigs' ? 128 : 192) * 1024 * 1024) {
+      || value.size < (kind === 'sources' ? 1 : 4)
+      || value.size > ({ rigs: 128, looks: 192, sources: 256 }[kind]) * 1024 * 1024) {
       throw Error('Invalid equipment entry');
     }
     entries.set(key, { id: value.id, size: value.size });
   }
   if (!entries.size) throw Error('Empty equipment index');
+  if (kind === 'sources' && !entries.has('scripts/items/items_game.txt')) throw Error('Missing item definitions');
   return entries;
 }
 
@@ -72,10 +88,11 @@ export async function unpack(data: ArrayBuffer, entry: PackedItem, signal: Abort
   return result.buffer;
 }
 
-export async function equipmentBuffer(kind: Kind, item: PackedItem, signal: AbortSignal): Promise<ArrayBuffer>;
-export async function equipmentBuffer(kind: Kind, item: PackedItem, signal: AbortSignal,
+type Compressed = 'rigs' | 'looks' | 'compositor';
+export async function equipmentBuffer(kind: Compressed, item: PackedItem, signal: AbortSignal): Promise<ArrayBuffer>;
+export async function equipmentBuffer(kind: Compressed, item: PackedItem, signal: AbortSignal,
   canDecode: (bytes: number) => boolean): Promise<ArrayBuffer | undefined>;
-export async function equipmentBuffer(kind: Kind, item: PackedItem, signal: AbortSignal,
+export async function equipmentBuffer(kind: Compressed, item: PackedItem, signal: AbortSignal,
   canDecode?: (bytes: number) => boolean) {
   signal.throwIfAborted();
   const url = `${base}/${kind}/${item.id}.glbuf`;
@@ -89,6 +106,21 @@ export async function equipmentBuffer(kind: Kind, item: PackedItem, signal: Abor
     if (!signal.aborted) await evictCachedPack(url);
     throw error;
   }
+}
+
+export async function compositorModule() {
+  const id = import.meta.env?.VITE_COMPOSITOR_REVISION;
+  const size = Number(import.meta.env?.VITE_COMPOSITOR_SIZE);
+  const signal = AbortSignal.timeout(45_000);
+  if (import.meta.env?.DEV && !id) {
+    const response = await fetch('/__watch3d-rigs/compositor.wasm', { signal });
+    if (!response.ok) throw Error('Run pnpm build:appearance to build the compositor');
+    return WebAssembly.compileStreaming(response);
+  }
+  if (!base || !identifier.test(id) || !Number.isSafeInteger(size) || size < 8 || size > 32 * 1024 * 1024) {
+    throw Error('Invalid compositor revision');
+  }
+  return WebAssembly.compile(await equipmentBuffer('compositor', { id, size }, signal));
 }
 
 export async function recordedLook(body: string, signal: AbortSignal, canDecode: (bytes: number) => boolean) {

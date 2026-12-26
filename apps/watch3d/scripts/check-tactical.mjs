@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { preview } from 'vite';
 import { chromium } from 'playwright-core';
+import { skinnedGlb } from '../tests/fixtures/skinnedGlb.mjs';
 
 const demo = process.argv[2];
 assert.ok(demo, 'Usage: node scripts/check-tactical.mjs <match.dem>');
@@ -33,6 +34,29 @@ try {
   await page.keyboard.press('v');
   await page.locator('.pov-hud').waitFor();
   await page.keyboard.press('2');
+  assert.equal(await page.locator('.observer-slot[aria-keyshortcuts="2"]').getAttribute('aria-pressed'), 'true');
+  await button('计分板').click();
+  const row = page.locator('.scoreboard-player[aria-keyshortcuts="6"]');
+  await row.click();
+  assert.equal(await page.locator('.observer-slot[aria-keyshortcuts="6"]').getAttribute('aria-pressed'), 'true');
+  await button('放大雷达').click();
+  await button('缩小雷达').click();
+  await button('第一人称模型').click();
+  const attach = async file => page.locator('.rig-menu input').setInputFiles({
+    name: file.name, mimeType: 'model/gltf-binary', buffer: Buffer.from(await file.arrayBuffer()),
+  });
+  await attach(skinnedGlb());
+  await page.locator('.rig-binding').waitFor();
+  await attach(skinnedGlb(['idle'], doc => { doc.images = [{ uri: 'texture.png' }]; }));
+  await page.locator('.rig-menu [role="alert"]').waitFor();
+  await page.locator('.rig-binding button').click();
+  assert.equal(await page.locator('.rig-binding').count(), 0);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('h');
+  await page.locator('[data-clean] .pov-player').waitFor();
+  assert.ok(await bar.isHidden());
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('v');
   assert.ok(await page.locator('.pov-hud').isHidden());
   await button('0.25×').click();
   assert.equal(await button('0.25×').getAttribute('aria-pressed'), 'true');
@@ -76,7 +100,7 @@ try {
   await button('关闭按键面板').click();
   await button('沙盘显示选项').click();
   const view = page.getByRole('group', { name: '第一视角持枪' });
-  for (const name of ['左手', '隐藏', '右手']) {
+  for (const name of ['左手', '隐藏', '右手', '跟随选手']) {
     const hand = view.getByRole('button', { name, exact: true });
     await hand.click();
     assert.equal(await hand.getAttribute('aria-pressed'), 'true');

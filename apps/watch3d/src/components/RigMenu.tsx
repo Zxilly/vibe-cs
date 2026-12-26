@@ -9,6 +9,7 @@ import {
 import { useWatchStore } from '../store/useWatchStore';
 import { indexRigFolder, type RigEntry, type RigFile } from '../renderer/viewmodel/rigManifest';
 import { defaultRigIndex } from '../renderer/viewmodel/rigPack';
+import { localAppearance } from '../renderer/viewmodel/appearance';
 import type { RigSelection } from '../renderer/viewmodel/RigSelection';
 import {
   forgetRig, listSavedRigs, readPackFile, readSavedRig, replaceSavedPack, saveRig, type SavedRig,
@@ -36,6 +37,10 @@ export function RigMenu({ open, rigs }: { open: boolean; rigs: RigSelection }) {
   const [draft, setDraft] = useState<Draft | PackDraft>();
   const [pack, setPack] = useState<Pack>();
   const [defaults, setDefaults] = useState<RigEntry[]>([]);
+  const [native, setNative] = useState<boolean>();
+  useEffect(() => {
+    if (open) void localAppearance()?.then(setNative);
+  }, [open]);
   const [failedFile, setFailedFile] = useState('');
   const [storage, setStorage] = useState<'pending' | 'ready' | 'unavailable'>('pending');
   const [busy, setBusy] = useState(false);
@@ -288,9 +293,13 @@ export function RigMenu({ open, rigs }: { open: boolean; rigs: RigSelection }) {
           {summary(pack.entries)}{pack.remembered && ' · ' + t`已保存`}
         </small>}
         {!pack && defaults.length > 0 && <small>{t`本机模型包`} · {summary(defaults)}</small>}
+        {!pack && !defaults.length && !current &&
+          <small>{t`需要动画模型包才能显示手臂和武器。`}</small>}
+        {native && <small data-saved>{t`已连接本机 VPK · 按 Demo 匹配皮肤、贴纸和手套`}</small>}
+        {native === false && <small>{t`未连接本机 VPK，使用模型自带外观。`}</small>}
         {failedFile && <span role="alert">{failedFile} · {errors.read}</span>}
       </div>
-      <p>{t`选择带手臂、武器和待机动画的蒙皮 GLB。默认仅在当前页面使用。`}</p>
+      <p>{t`单独绑定 GLB 可覆盖模型包，并保留文件自带的外观与动作。`}</p>
       <div>
         <select value={weapon} disabled={busy} aria-label={t`绑定武器`} onChange={e => setWeapon(e.target.value)}>
           {weapons.map(key => <option value={key} key={key}>{weaponName(key)}</option>)}

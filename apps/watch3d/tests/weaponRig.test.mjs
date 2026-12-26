@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import test from 'node:test';
-import { Box3, BufferAttribute, BufferGeometry, Group, Mesh, Quaternion, Vector3 } from 'three';
+import { Box3, BufferAttribute, BufferGeometry, Group, Mesh, MeshStandardMaterial, Quaternion, Vector3 } from 'three';
 import { partition } from '../src/renderer/viewmodel/partition.ts';
-import { WeaponRig } from '../src/renderer/viewmodel/weaponRig.ts';
+import { weaponMicrotexture, WeaponRig } from '../src/renderer/viewmodel/weaponRig.ts';
+import { disposeTree } from '../src/renderer/resources.ts';
 
 const weapons = new URL('../public/actors/weapons/', import.meta.url);
 const idle = { hideItem: false, bolt: 0, magazine: new Vector3(), magazineTilt: 0, butterfly: 0 };
@@ -95,6 +96,38 @@ test('all 66 actor weapons fit a hand in metres and keep third-person primitives
       }
     });
   }
+});
+
+test('the close-up finish is shared by moving parts without changing actor or glass materials', t => {
+  if (!('ImageBitmap' in globalThis)) {
+    globalThis.ImageBitmap = class {};
+    t.after(() => { delete globalThis.ImageBitmap; });
+  }
+  const source = template('ak47');
+  const base = source.children[0].material = new MeshStandardMaterial({ roughness: .65 });
+  const glass = source.children[1].material = new MeshStandardMaterial({ transparent: true });
+  const finish = weaponMicrotexture();
+  assert.ok(finish.generateMipmaps && finish.anisotropy > 1);
+  assert.deepEqual(finish.image.data, weaponMicrotexture().image.data);
+  const rig = new WeaponRig('ak47', source, finish);
+  const surfaces = new Set();
+  rig.model.traverse(node => { if (node.isMesh) surfaces.add(node.material); });
+  assert.ok(surfaces.delete(glass));
+  assert.equal(surfaces.size, 1);
+  const [coating] = surfaces;
+  assert.notEqual(coating, base);
+  assert.equal(coating.roughnessMap, finish);
+  assert.equal(coating.bumpMap, finish);
+  assert.equal(base.bumpMap, null);
+  assert.equal(base.roughnessMap, null);
+  assert.equal(base.metalness, 0);
+  const other = new WeaponRig('ak47', source, finish);
+  let textures = 0, materials = 0;
+  finish.addEventListener('dispose', () => textures++);
+  coating.addEventListener('dispose', () => materials++);
+  disposeTree(rig.model, other.model, source);
+  assert.equal(textures, 1);
+  assert.equal(materials, 1);
 });
 
 test('AK support grip lines up with the carrier knob through its full stroke', () => {

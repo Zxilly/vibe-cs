@@ -96,16 +96,17 @@ export class ViewHands {
   private readonly left: Arm;
   private readonly right: Arm;
   private readonly cloth: MeshStandardMaterial;
+  private readonly leather: MeshStandardMaterial;
   private readonly hold = new Vector3();
   private readonly guardPoint = new Vector3();
   private readonly poseRotation = new Quaternion();
 
   constructor() {
     const grain = clothTexture(true), twill = clothTexture();
-    const leather = new MeshStandardMaterial({ vertexColors: true, map: grain, roughness: .64,
-      bumpMap: grain, bumpScale: .00018 });
-    this.cloth = new MeshStandardMaterial({ vertexColors: true, map: twill, roughness: .89,
-      bumpMap: twill, bumpScale: .00024 });
+    const leather = this.leather = new MeshStandardMaterial({ vertexColors: true, map: grain, roughness: .56,
+      bumpMap: grain, bumpScale: .00028 });
+    this.cloth = new MeshStandardMaterial({ vertexColors: true, map: twill, roughness: .87,
+      bumpMap: twill, bumpScale: .00034 });
     const hand = new Mesh(gloveGeometry(), leather);
     const cuff = new Mesh(cuffGeometry(), leather);
     const sleeve = new Mesh(sleeveGeometry(), this.cloth);
@@ -116,7 +117,8 @@ export class ViewHands {
   pose(grip: Object3D, options: HandPose) {
     const { kind, team, trigger = 0, gripMix = 0, release = 0, support, rightBolt = 0, boltTarget,
       leftGrip, leftFire, rightRelease = 0 } = options;
-    this.cloth.color.setHex(team === 'CT' ? 0x52657b : 0x9b8462);
+    this.cloth.color.setHex(team === 'CT' ? 0x757b8d : 0x9b8462);
+    this.leather.color.setHex(team === 'CT' ? 0xcac6ff : 0xffe69f);
     const gun = kind === 'rifle' || kind === 'pistol';
     const r = this.right.hand, l = this.left.hand;
     r.position.copy(grip.position);

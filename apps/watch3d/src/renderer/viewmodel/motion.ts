@@ -252,8 +252,11 @@ function fire(m: WeaponMotion, key: string, kind: Kind, silenced: boolean, age: 
   const cycle = heavy || shell || bolt ? 0.36 : pistol ? 0.225 : 0.143;
   const t = age / cycle;
   const kick = hold(t, 0, 0.15, 0.15, 0.87) - 0.1 * hold(t, 0.65, 0.84, 0.85, 1);
+  // On a shouldered AK the carrier and stock travel before the muzzle
+  // reaches peak climb. It is still rising as the flash dissipates.
+  const rise = kind === 'ak' ? hold(t, 0, .41, .44, .88) - .08 * hold(t, .75, .88, .9, 1) : kick;
   const yaw = Math.sin(tick * 13.79);
-  add(m.rotation, kick * pitch, 1, yaw * 0.22, -0.17 + yaw * 0.14);
+  add(m.rotation, rise * pitch, 1, yaw * 0.22, -0.17 + yaw * 0.14);
   add(m.position, kick, yaw * 0.0028, pitch * 0.036, pistol ? 0.021 : 0.029);
   m.trigger = Math.max(m.trigger, 1 - ease(t, 0.18, 0.8));
   // A hot core on ignition decays into a short, softer afterglow.

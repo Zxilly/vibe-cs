@@ -1,6 +1,6 @@
 import {
-  AdditiveBlending, Color, CylinderGeometry, DirectionalLight, Group, HemisphereLight, Mesh,
-  MeshStandardMaterial, PerspectiveCamera, PointLight, Scene, Sprite, SpriteMaterial, Vector3,
+  AdditiveBlending, Color, DirectionalLight, Group, HemisphereLight, LatheGeometry, Mesh,
+  MeshStandardMaterial, PerspectiveCamera, PointLight, Scene, Sprite, SpriteMaterial, Vector2, Vector3,
 } from 'three';
 import type { FrameTimeline } from '../../cstv/FrameTimeline';
 import type { SandboxFrame, SandboxPlayer, WeaponView } from '../../types/sandbox';
@@ -10,7 +10,7 @@ import { itemKey } from '../itemKey.ts';
 import { paintedTexture } from '../resources';
 import { ViewHands } from './hands.ts';
 import { sampleMotion, type WeaponMotion } from './motion.ts';
-import { WeaponRig } from './weaponRig.ts';
+import { weaponMicrotexture, WeaponRig } from './weaponRig.ts';
 import type { LocalRig } from './LocalRig';
 
 type Loadout = { right: WeaponRig; left?: WeaponRig };
@@ -20,9 +20,9 @@ function place(grip: Group, rig: WeaponRig, m: WeaponMotion, side: number, activ
   const long = rig.kind === 'rifle';
   // A shoulder-mounted rifle runs nearly parallel to the view axis. Leave
   // breathing room between the front sight and the centre of the screen.
-  grip.position.set(side * (long ? .182 : blade ? .174 : .14), long ? -.203 : -.151,
+  grip.position.set(side * (long ? .193 : blade ? .174 : .14), long ? -.212 : -.151,
     long ? -.314 : blade ? -.378 : -.393);
-  grip.rotation.set(blade ? -.67 : long ? .018 : .047, side * (blade ? .27 : long ? -.022 : .125), side * (blade ? .23 : -.025));
+  grip.rotation.set(blade ? -.67 : long ? .018 : .047, side * (blade ? .27 : long ? -.004 : .125), side * (blade ? .23 : -.025));
   if (active) {
     grip.position.x += side * m.position.x;
     grip.position.y += m.position.y;
@@ -39,11 +39,11 @@ function muzzleFlash() {
     ctx.globalCompositeOperation = 'lighter';
     const flame = ctx.createRadialGradient(0, 0, 0, 0, 0, 124);
     flame.addColorStop(0, '#ffffff');
-    flame.addColorStop(.24, '#ffe5aeb0');
-    flame.addColorStop(.55, '#ffb85c34');
+    flame.addColorStop(.24, '#ffeac4c8');
+    flame.addColorStop(.55, '#ffba7757');
     flame.addColorStop(1, '#ff460000');
     ctx.fillStyle = flame;
-    ctx.globalAlpha = .48;
+    ctx.globalAlpha = .57;
     ctx.fillRect(-128, -128, 256, 256);
     ctx.globalAlpha = 1;
     for (let i = 0; i < 9; i++) {
@@ -69,6 +69,7 @@ export class ViewModel {
   private readonly support = new Vector3();
   private readonly bolt = new Vector3();
   private readonly cache = new Map<string, Loadout>();
+  private finish?: ReturnType<typeof weaponMicrotexture>;
   private active?: Loadout;
   private hands?: ViewHands;
   private readonly flash = new Sprite(new SpriteMaterial({ map: muzzleFlash(),
@@ -77,16 +78,19 @@ export class ViewModel {
   private readonly cases: Mesh[] = [];
 
   constructor() {
-    const key = new DirectionalLight(0xffefe3, 2.4);
-    key.position.set(-4, 6, 1);
-    const edge = new DirectionalLight(0xadcfff, 1.8);
-    edge.position.set(4, 3, -5);
-    this.scene.add(new HemisphereLight(0xf0f5ff, 0xa28a76, 1.68), key, edge,
+    const key = new DirectionalLight(0xffedda, 2.9);
+    key.position.set(-4, 6, -1);
+    const edge = new DirectionalLight(0xc3d7ff, 2.05);
+    edge.position.set(4, 2, -5);
+    this.scene.add(new HemisphereLight(0xe4eeff, 0xc2a487, 1.43), key, edge,
       this.standard, this.fireLight);
     this.standard.add(this.right, this.left, this.flash);
     this.left.scale.x = -1;
-    const shell = new CylinderGeometry(.0044, .005, .032, 10);
-    const brass = new MeshStandardMaterial({ color: 0xe1a94f, metalness: .42, roughness: .3 });
+    // A rolled rim, extractor groove, shoulder and open case mouth.
+    const profile = [[0, -16], [4.9, -16], [5, -15], [4, -14.9], [4, -14], [5, -13.5],
+      [4.7, 8], [3.7, 11], [3.7, 16], [3.1, 16], [3.1, 11], [4.1, 8], [4.1, -13], [0, -13]];
+    const shell = new LatheGeometry(profile.map(([r, y]) => new Vector2(r / 1000, y / 1000)), 16);
+    const brass = new MeshStandardMaterial({ color: 0xdb9943, metalness: .55, roughness: .29 });
     for (let i = 0; i < 10; i++) {
       const casing = new Mesh(shell, brass);
       this.cases.push(casing);
@@ -132,8 +136,9 @@ export class ViewModel {
     if (!loadout) {
       const asset = assets.get(key);
       if (!asset) return false;
-      const right = new WeaponRig(key, asset.scene);
-      const left = key === 'elite' || key === 'knife_push' ? new WeaponRig(key, asset.scene) : undefined;
+      const finish = this.finish ??= weaponMicrotexture();
+      const right = new WeaponRig(key, asset.scene, finish);
+      const left = key === 'elite' || key === 'knife_push' ? new WeaponRig(key, asset.scene, finish) : undefined;
       this.right.add(right.model);
       if (left) this.left.add(left.model);
       loadout = { right, left };
@@ -178,14 +183,18 @@ export class ViewModel {
   private effects(rig: WeaponRig, m: WeaponMotion, frame: SandboxFrame, p: SandboxPlayer, timeline?: FrameTimeline) {
     const grip = m.leftFire ? this.left : this.right;
     this.flash.visible = m.flash > 0;
-    this.fireLight.intensity = m.flash * .23;
+    this.fireLight.intensity = m.flash * .49;
     if (this.flash.visible) {
       this.flash.position.copy(rig.muzzle);
       this.flash.position.z -= .036;
       this.flash.position.applyQuaternion(grip.quaternion).add(grip.position);
       this.fireLight.position.copy(this.flash.position);
+      // Light scatters back over the front sight from the expanding gas,
+      // above and beside the bore rather than behind the muzzle cap.
+      this.fireLight.position.x -= m.leftFire ? -.034 : .034;
+      this.fireLight.position.y += .028;
       this.flash.material.rotation = (p.weaponAction?.startTick ?? 0) * .71;
-      this.flash.scale.setScalar(.055 + .125 * m.flash);
+      this.flash.scale.setScalar(.07 + .15 * m.flash);
       this.flash.material.opacity = m.flash;
     }
     for (const [i, casing] of this.cases.entries()) {
@@ -204,10 +213,10 @@ export class ViewModel {
       casing.position.x *= side;
       casing.position.applyQuaternion(wrist.quaternion).add(wrist.position);
       casing.position.x += side * age * (1.52 + .29 * variation);
-      casing.position.y += age * (1.24 + .37 * variation - age * 4.905);
+      casing.position.y += age * ((rig.kind === 'rifle' ? 1.42 : 1.24) + .37 * variation - age * 4.905);
       casing.position.z += age * (.16 + .34 * variation);
       casing.scale.y = rig.kind === 'pistol' ? .65 : 1.28;
-      casing.rotation.set(1.3 + age * 34, age * 18, variation + age * 29);
+      casing.rotation.set(1.3 + age * 34, age * 18, variation + age * 22);
     }
   }
 }

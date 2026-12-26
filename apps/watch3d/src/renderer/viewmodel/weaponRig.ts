@@ -1,4 +1,7 @@
-import { Group, Mesh, Quaternion, Vector3 } from 'three';
+import {
+  DataTexture, Group, LinearFilter, LinearMipmapLinearFilter, Mesh, MeshStandardMaterial,
+  Quaternion, RepeatWrapping, Vector3,
+} from 'three';
 import { category } from '../itemKey.ts';
 import type { HandPose } from './hands.ts';
 import type { WeaponMotion } from './motion.ts';
@@ -6,6 +9,34 @@ import { partition } from './partition.ts';
 
 const inch = .0254;
 const hinge = new Vector3(1, 0, 0).applyAxisAngle(new Vector3(0, 1, 0), .55);
+
+// The actor meshes carry only a base colour. Use a microfinish for the
+// close camera, packed as height (R) and roughness (G) in linear space.
+export function weaponMicrotexture() {
+  const size = 128, data = new Uint8Array(size * size * 4);
+  let seed = 819;
+  for (let y = 0; y < size; y++) {
+    const brush = 14 * Math.sin(y * 21 * Math.PI / 64);
+    for (let x = 0; x < size; x++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      const i = 4 * (x + y * size);
+      const grain = seed >>> 25;
+      data[i] = 58 + grain + brush;
+      data[i + 1] = 220 + brush - (grain >> 1);
+      data[i + 3] = 255;
+    }
+  }
+  const finish = new DataTexture(data, size, size);
+  finish.wrapS = finish.wrapT = RepeatWrapping;
+  finish.repeat.set(6, 6);
+  finish.generateMipmaps = true;
+  finish.anisotropy = 4;
+  finish.minFilter = LinearMipmapLinearFilter;
+  finish.magFilter = LinearFilter;
+  finish.needsUpdate = true;
+  return finish;
+}
+
 type XYZ = [number, number, number];
 const anchors: Record<string, XYZ> = {
   ak47: [12, 56, 3.66], awp: [12, 56.8, 3.7], ssg08: [12, 56.9, 3.62],
@@ -39,7 +70,7 @@ export class WeaponRig {
   private readonly barrel: number;
   private readonly bareBarrel: number;
 
-  constructor(key: string, template: Group) {
+  constructor(key: string, template: Group, finish?: DataTexture) {
     const item = category(key);
     this.kind = item === 'pistol' || item === 'knife' ? item
       : item === 'c4' ? 'bomb' : item === 'throwable' ? 'grenade' : 'rifle';
@@ -70,9 +101,18 @@ export class WeaponRig {
     template.traverse(node => {
       if (!(node instanceof Mesh)) return;
       const parts = partition(first ? key : '', node.geometry);
+      let material = node.material;
+      if (finish && material instanceof MeshStandardMaterial && !material.transparent
+          && (pistol || knife || this.kind === 'rifle')) {
+        material = material.clone();
+        material.metalness = knife ? .38 : .23;
+        material.roughness = knife ? .54 : .69;
+        material.roughnessMap = material.bumpMap = finish;
+        material.bumpScale = .00011;
+      }
       for (const [name, geometry] of parts) {
         const parent = parents[name];
-        const mesh = new Mesh(geometry, node.material);
+        const mesh = new Mesh(geometry, material);
         mesh.scale.setScalar(inch);
         mesh.quaternion.copy(rotation);
         if (first && !knife) {

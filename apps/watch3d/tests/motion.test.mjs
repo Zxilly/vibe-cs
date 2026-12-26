@@ -188,6 +188,17 @@ test('AK charging contact follows the draw and magazine insertion anchors the ta
   assert.ok(pose(frame(112, 'ak47', reload)).magazine.y < -.1);
 });
 
+test('AK stock and carrier travel before the muzzle peaks and settles', () => {
+  const sample = ticks => pose(frame(64 + ticks, 'ak47', shot(64)));
+  const flash = sample(1.4), peak = sample(4), settled = sample(10);
+  assert.ok(flash.bolt > .045 && flash.flash > .6);
+  assert.ok(flash.position.z > peak.position.z);
+  assert.ok(flash.rotation.x > 0 && flash.rotation.x < .025);
+  assert.ok(peak.rotation.x > .055 && peak.flash < .01);
+  assert.equal(settled.rotation.x, 0);
+  assert.deepEqual(sample(1.4), flash);
+});
+
 test('a shot continues its flash and recoil through an immediate reload', () => {
   const t = new FrameTimeline();
   t.push(frame(64, 'ak47', shot(64)));
@@ -195,7 +206,9 @@ test('a shot continues its flash and recoil through an immediate reload', () => 
   t.push(reload);
   const m = pose(reload, t);
   assert.equal(m.action, 'reload');
-  assert.ok(m.flash > 0 && m.rotation.x > .035 && m.bolt > .045);
+  const uninterrupted = pose(frame(65, 'ak47', shot(64)));
+  assert.equal(m.rotation.x, uninterrupted.rotation.x);
+  assert.ok(m.flash > 0 && m.rotation.x > 0 && m.bolt > .045);
   assert.deepEqual(m.shots.map(s => s.seed), [64]);
   assert.equal(pose(frame(74, 'ak47', reload.players[0].weaponAction), t).flash, 0);
 });

@@ -9,8 +9,8 @@ type Section = [number, number, number, number, number?];
 type Surface = 'sleeve' | 'hem' | 'finger' | 'thumb' | 'band';
 const up = new Vector3(0, 1, 0);
 const right = new Vector3(1, 0, 0);
-const fabric = 0x505759, leather = 0x414648, edge = 0x2b3032;
-const rubber = 0x363b3e, thread = 0x8e907d;
+const fabric = 0x625e85, leather = 0x51506b, edge = 0x252632;
+const rubber = 0x383847, thread = 0xa8a598;
 
 class Shell {
   private readonly vertices: number[] = [];
@@ -113,9 +113,12 @@ export function clothTexture(leather = false) {
   for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
     const grain = seed >>> 26;
-    const tone = leather ? 169 + grain + Math.round(Math.sin((x + 2 * y) * Math.PI / 8) * 12)
+    // A coarser crossed weave survives the first few mip levels, where the
+    // individual fibres become subpixel on the far side of the cuff.
+    const weave = Math.sin((x + y) * Math.PI / 4) * Math.sin((x - y) * Math.PI / 8);
+    const tone = leather ? 166 + grain + Math.round(Math.sin((x + 2 * y) * Math.PI / 8) * 16)
       + ((x + y) % 4 === 0 ? -32 : 11)
-      : 176 + grain - ((x + y * 2) % 4 === 0 ? 45 : 0) + ((x - y) % 8 === 0 ? 16 : 0);
+      : 172 + grain + Math.round(weave * 36) - ((x + y * 2) % 4 === 0 ? 45 : 0);
     const i = (x + size * y) * 4;
     data[i] = data[i + 1] = data[i + 2] = tone;
     data[i + 3] = 255;
@@ -124,6 +127,7 @@ export function clothTexture(leather = false) {
   texture.wrapS = texture.wrapT = RepeatWrapping;
   texture.minFilter = LinearMipmapLinearFilter;
   texture.magFilter = LinearFilter;
+  texture.anisotropy = 4;
   texture.generateMipmaps = true;
   texture.needsUpdate = true;
   return texture;
@@ -256,13 +260,15 @@ export function sleeveGeometry() {
   const body: Section[] = [];
   // Folded cuffs, loose forearm and curved elbow panels. The elbow
   // sits 300 mm along +Z before the IK stretch is applied.
-  const widths = [35, 37, 38, 41, 47, 48, 45, 47, 48, 46, 48, 52, 53, 53, 49,
+  const widths = [30, 32, 35, 39, 43, 46, 48, 47, 48, 46, 48, 52, 53, 53, 49,
     51, 55, 57, 56, 54, 52, 56, 58, 58, 55, 58, 60, 61, 59, 58, 56, 49, 26, 1];
   widths.forEach((w, i) => body.push([0, 0, 26 + i * 9.5, w, w * .98]));
   shell.loft(0xf4f4f4, right, body, 40, 'sleeve');
-  shell.loft(0xd3d3d3, right, [
+  shell.loft(0xf0f0f0, right, [
     [0, 0, 21, 33, 35], [0, 0, 24, 38, 40], [0, 0, 27, 41, 43],
-    [0, 0, 36, 43, 44], [0, 0, 46, 44, 45], [0, 0, 50, 43, 44], [0, 0, 53, 40, 41],
+    [0, 0, 32, 43, 44], [0, 0, 34, 42, 43], [0, 0, 36, 43, 44],
+    [0, 0, 55, 47, 48], [0, 0, 57, 46, 47], [0, 0, 59, 47, 48],
+    [0, 0, 64, 49, 50], [0, 0, 68, 47, 48], [0, 0, 69, 40, 41],
   ], 40, 'hem');
   return shell.geometry();
 }

@@ -5,7 +5,7 @@ import { Crosshair, Shield, ShieldCheck, Skull, Wrench, X } from 'lucide-react';
 import { teamRoster } from '../cstv/lineup';
 import { itemKey } from '../renderer/itemKey';
 import { weaponName } from '../renderer/weaponName';
-import { timecode } from '../sync/timecode';
+import { countdown } from '../sync/timecode';
 import { useWatchStore } from '../store/useWatchStore';
 import type { SandboxFrame, TeamSide } from '../types/sandbox';
 import { ItemIcon } from './ItemIcon';
@@ -21,8 +21,8 @@ export function Scoreboard({ frame, pov, children }: { frame: SandboxFrame; pov:
   const { players, score } = frame;
   const label = t`计分板`;
   const timer = score.roundPhase === 'bomb_planted'
-    ? 'C4 ' + timecode(frame.bomb?.fuseTimeRemainingSec ?? score.roundTimeRemainingSec)
-    : timecode(score.roundTimeRemainingSec);
+    ? 'C4 ' + countdown(frame.bomb?.fuseTimeRemainingSec ?? score.roundTimeRemainingSec)
+    : countdown(score.roundTimeRemainingSec);
 
   useEffect(() => {
     const button = trigger.current!;

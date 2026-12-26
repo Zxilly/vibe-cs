@@ -295,7 +295,7 @@ export function App() {
         {!pov && <CutHeight />}
         {!cleanView && <InputHud />}
         {pov && radar && <Radar surface={radar} />}
-        {pov && <PlayerHud />}
+        {pov && timeline && <PlayerHud timeline={timeline} />}
       </ViewportStage>
       <TopBar hosted={hosted} onLayout={changeLayout} onRig={(key, rig) => {
         if (rendererRef.current) rendererRef.current.setLocalRig(key, rig);

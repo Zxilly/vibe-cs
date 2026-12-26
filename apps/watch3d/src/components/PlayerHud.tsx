@@ -1,12 +1,14 @@
 import { useLingui } from '@lingui/react/macro';
 import { Skull } from 'lucide-react';
 import { Inventory } from './Inventory';
+import { hudFeedback } from '../cstv/hud';
+import type { FrameTimeline } from '../cstv/FrameTimeline';
 import { itemKey } from '../renderer/itemKey';
 import { weaponName } from '../renderer/weaponName';
 import { useWatchStore } from '../store/useWatchStore';
 import '../playerHud.css';
 
-export function PlayerHud() {
+export function PlayerHud({ timeline }: { timeline: FrameTimeline }) {
   const { t } = useLingui();
   const povId = useWatchStore(s => s.povId);
   const frame = useWatchStore(s => s.currentFrame);
@@ -25,9 +27,11 @@ export function PlayerHud() {
     frame.tick >= action.startTick && frame.tick < action.endTick
     ? (frame.tick - action.startTick) / (action.endTick - action.startTick) : null;
   const status = player.isPlanting ? t`正在安放炸弹` : player.isDefusing ? t`正在拆弹`
-    : reload != null ? t`换弹中` : player.hasBomb ? 'C4' : player.hasDefuser ? t`拆弹器` : '';
+    : reload != null ? t`换弹中` : '';
+  const feedback = hudFeedback(timeline, frame, player);
   const weapon = weaponName(itemKey(activeWeapon, weaponDefIndex));
   return <div className="pov-hud" data-team={player.team} data-dead={!alive || undefined}>
+    {feedback.damage > 0 && <div aria-hidden="true" className="pov-damage" style={{ opacity: feedback.damage }} />}
     {alive && <div aria-hidden="true" className={player.isScoped ? 'pov-scope' : 'pov-crosshair'} />}
     <Inventory player={player} />
     <div className="pov-panel pov-player">
@@ -55,6 +59,7 @@ export function PlayerHud() {
       <div className="pov-emblem" data-color={player.colorIndex}>
         {!!roundKills && <span className="pov-kills" aria-label={t`本回合击杀 ${roundKills}`}>
           <Skull />{roundKills}<Skull />
+          {feedback.kill > 0 && <i aria-hidden="true" style={{ opacity: feedback.kill }} />}
         </span>}
         {alive ? <svg viewBox="0 0 44 44" aria-hidden="true">
           <path fill="var(--player)" d="m4 14 8-6 10 13L32 8l8 6-18 24Z" />

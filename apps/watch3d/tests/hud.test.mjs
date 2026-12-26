@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { HudLoadouts, originalOwner } from '../src/cstv/hud.ts';
+import { hudFeedback, HudLoadouts, originalOwner } from '../src/cstv/hud.ts';
+import { FrameTimeline } from '../src/cstv/FrameTimeline.ts';
+import { countdown, timecode } from '../src/sync/timecode.ts';
+
+test('round timer includes the last partial second without moving the playhead ahead', () => {
+  assert.equal(countdown(67.5625), '1:08');
+  assert.equal(timecode(67.5625), '1:07');
+  assert.equal(countdown(60), '1:00');
+  assert.equal(countdown(1 / 64), '0:01');
+  assert.equal(countdown(0), '0:00');
+});
 
 test('observer inventory assigns slots by actual weapon and preserves stacks', () => {
   const cache = new HudLoadouts();
@@ -39,4 +49,21 @@ test('original owner keeps all Steam ID bits and ignores absent owners', () => {
   assert.equal(originalOwner(17825793, -1), originalOwner(17825793, 0xffffffff));
   assert.equal(originalOwner(17825793, 0), undefined);
   assert.equal(originalOwner(undefined, 114497073), undefined);
+});
+
+test('hit and kill highlights are sampled at replay time for the current life only', () => {
+  const timeline = new FrameTimeline();
+  const frame = (tick, health, roundKills, round = 1) => ({
+    tick, tickRate: 64, matchTimeSec: tick / 64, score: { roundNumber: round },
+    players: [{ id: 'NiKo', health, alive: health > 0, roundKills }],
+  });
+  const before = frame(78821, 100, 0), hit = frame(78822, 81, 1), after = frame(78833, 81, 1);
+  const next = frame(78835, 70, 2, 2);
+  for (const f of [before, hit, after, next]) timeline.push(f);
+  const sample = f => hudFeedback(timeline, f, f.players[0]);
+  assert.deepEqual(sample(before), { damage: 0, kill: 0 });
+  assert.deepEqual(sample(hit), { damage: 1, kill: 1 });
+  assert.ok(sample(after).damage > .5 && sample(after).damage < 1);
+  assert.deepEqual(sample(next), { damage: 0, kill: 0 });
+  assert.deepEqual(sample(hit), { damage: 1, kill: 1 });
 });

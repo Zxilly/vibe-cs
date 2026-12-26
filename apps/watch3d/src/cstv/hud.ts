@@ -1,6 +1,7 @@
 import type { InventoryItem } from 'cs2parser/browser';
 import { category, itemKey } from '../renderer/itemKey.ts';
-import type { HudItem } from '../types/sandbox';
+import type { HudItem, SandboxFrame, SandboxPlayer } from '../types/sandbox';
+import type { FrameTimeline } from './FrameTimeline';
 
 function weaponSlot(key: string) {
   if (key === 'taser') return 3;
@@ -45,4 +46,24 @@ export class HudLoadouts {
 export function originalOwner(high: unknown, low: unknown) {
   if (typeof high !== 'number' || typeof low !== 'number' || !high || !low) return;
   return (BigInt(high >>> 0) << 32n | BigInt(low >>> 0)).toString();
+}
+
+// Recompute from recent demo samples so a seek, pause or player switch never
+// replays a hit from the previous camera or starts a wall-clock animation.
+export function hudFeedback(timeline: FrameTimeline, frame: SandboxFrame, player: SandboxPlayer) {
+  const now = frame.matchTimeSec;
+  let previous: SandboxPlayer | undefined;
+  let damage = 0, kill = 0;
+  timeline.forEachBetween(now - .55, now, sample => {
+    const current = sample.score.roundNumber === frame.score.roundNumber
+      ? sample.players.find(p => p.id === player.id && p.alive) : undefined;
+    if (!current) damage = kill = 0;
+    else if (previous) {
+      const age = now - sample.matchTimeSec;
+      if (current.health < previous.health) damage = Math.max(0, 1 - age / .48);
+      if ((current.roundKills ?? 0) > (previous.roundKills ?? 0)) kill = Math.max(0, 1 - age / .4);
+    }
+    previous = current;
+  });
+  return { damage, kill };
 }

@@ -4,7 +4,7 @@ import { Scoreboard } from './Scoreboard';
 import { ItemIcon } from './ItemIcon';
 import { lineup } from '../cstv/lineup';
 import { useWatchStore } from '../store/useWatchStore';
-import { timecode } from '../sync/timecode';
+import { countdown } from '../sync/timecode';
 import type { SandboxFrame, TeamSide } from '../types/sandbox';
 
 export function ObserverScore({ frame, pov, clean }: { frame: SandboxFrame; pov: string; clean: boolean }) {
@@ -57,8 +57,8 @@ export function ObserverScore({ frame, pov, clean }: { frame: SandboxFrame; pov:
     {team('CT')}
     <div className="observer-clock">
       <Scoreboard frame={frame} pov={pov}>
-        <span className="observer-timer" data-low={planted || (clock < 11 && !winner) || undefined}>
-          {planted ? <ItemIcon item="c4" /> : winner ? null : timecode(clock)}
+        <span className="observer-timer" data-low={planted || (clock <= 10 && !winner) || undefined}>
+          {planted ? <ItemIcon item="c4" /> : winner ? null : countdown(clock)}
         </span>
         <span className="observer-points">
           <b data-side="CT" title={score.ctName}>{score.ctScore}</b>

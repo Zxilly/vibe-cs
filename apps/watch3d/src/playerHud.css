@@ -22,6 +22,19 @@
   --plate: rgb(35 7 1 / 74%);
 }
 .pov-hud[data-dead] { --side-color: #ced5df; }
+.pov-damage {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse closest-side, transparent 69%, #da19192b 100%, #99140f5c 142%);
+}
+.pov-kills i {
+  position: absolute;
+  bottom: 0;
+  width: 100%;
+  height: calc(102 * var(--u));
+  background: linear-gradient(transparent, var(--side-color) 63%, white 78%);
+  box-shadow: 0 calc(28 * var(--u)) calc(24 * var(--u)) white;
+}
 .pov-panel {
   position: absolute;
   inset-inline: 0;

@@ -4,7 +4,7 @@ import { Camera, Copy, Crosshair, FileUp, MoveRight, PanelTopClose, PanelTopOpen
 import { recentMoments, searchAnalysis } from '../cstv/moments';
 import type { FrameTimeline } from '../cstv/FrameTimeline';
 import { useWatchStore } from '../store/useWatchStore';
-import { timecode } from '../sync/timecode';
+import { countdown } from '../sync/timecode';
 import { ObserverScore } from './ObserverScore';
 import type { SandboxFrame } from '../types/sandbox';
 import '../analysis.css';
@@ -165,7 +165,7 @@ function MatchScore({ frame }: { frame: SandboxFrame }) {
     {team('CT', score.ctName, score.ctScore)}
     <strong data-planted={score.roundPhase === 'bomb_planted'}>
       <small>R{score.roundNumber}</small>
-      {timecode(frame.bomb?.fuseTimeRemainingSec ?? score.roundTimeRemainingSec)}
+      {countdown(frame.bomb?.fuseTimeRemainingSec ?? score.roundTimeRemainingSec)}
     </strong>
     {team('T', score.tName, score.tScore)}
   </div>;

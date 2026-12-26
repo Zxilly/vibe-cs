@@ -87,6 +87,12 @@ fn read_at(file: &File, buffer: &mut [u8], offset: u64) -> io::Result<usize> {
     std::os::windows::fs::FileExt::seek_read(file, buffer, offset)
 }
 
+// Browser workers supply virtual resources instead of a seekable file.
+#[cfg(not(any(unix, windows)))]
+fn read_at(_file: &File, _buffer: &mut [u8], _offset: u64) -> io::Result<usize> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 /// A file of a package, opened when an entry is first read from it and held
 /// until the archive is dropped.
 pub(super) type FileSlot = Mutex<Option<Arc<BackingFile>>>;

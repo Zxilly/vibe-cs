@@ -153,9 +153,10 @@ pub(super) struct KitInput {
 
 /// Loads the complete in-memory animation kit of an installation.
 pub(super) fn build(source: &Source) -> Result<NativeAnimationKit> {
+    let archive = source.package.archive()?;
     let skeleton = nm::Skeleton::read(&source.read(SKELETON)?)?;
     let bones = skeleton.names.len();
-    let delta_clips = package_deltas(source.package);
+    let delta_clips = package_deltas(archive);
     let mut weapons = weapon_table(&*source.schema()?, &delta_clips);
     let mut actions = weapon_actions(source, &mut weapons, &delta_clips)?;
     extend_actions(source, &mut weapons, &delta_clips, &mut actions)?;
@@ -175,8 +176,7 @@ pub(super) fn build(source: &Source) -> Result<NativeAnimationKit> {
         used_rigs(clip, &mut extra_rigs);
     }
     extra_rigs.extend(
-        source
-            .package
+        archive
             .entries()
             .map(crate::VpkEntry::path)
             .filter(|path| {

@@ -57,7 +57,7 @@ use loader::{
     agent_model_path, load_agent_from_source, load_default_agent, load_weapon_from_source,
 };
 
-use crate::{Cs2AssetStore, Result, SourceAssetError, VpkArchive, read_compiled_resource};
+use crate::{ActorPackage, Cs2AssetStore, Result, SourceAssetError};
 
 const DEFAULT_CT_AGENT_ID: u16 = 5037; // ctm_sas
 const DEFAULT_T_AGENT_ID: u16 = 5036; // tm_phoenix
@@ -67,7 +67,11 @@ const FALLBACK_T_MODEL: &str = "agents/models/tm_phoenix/tm_phoenix.vmdl";
 const AGENT_EDGE: u32 = 512;
 const WEAPON_EDGE: u32 = 256;
 const VIEWMODEL_EDGE: u32 = 1024;
-const WEAPON_FINISH_EDGE: u32 = 2048;
+const WEAPON_FINISH_EDGE: u32 = if cfg!(target_arch = "wasm32") {
+    VIEWMODEL_EDGE
+} else {
+    2048
+};
 
 /// Competitive CS2 weapons and equipment preloaded for third-person player hands & C4.
 const STANDARD_WEAPONS: &[&str] = &[
@@ -128,13 +132,13 @@ pub(super) fn model_invalid(message: impl Into<String>) -> SourceAssetError {
 /// The game package and item schema backing an in-memory build.
 pub(super) struct Source<'a> {
     store: &'a Cs2AssetStore,
-    package: &'a VpkArchive,
+    package: &'a ActorPackage,
 }
 
 impl Source<'_> {
     /// A compiled resource by its source name, such as `a/b.vmdl`.
     fn read(&self, name: &str) -> Result<Vec<u8>> {
-        read_compiled_resource(&[self.package], name)
+        self.package.read(&format!("{name}_c"))
     }
 
     fn schema(&self) -> Result<std::sync::Arc<crate::cosmetics::ItemSchema>> {
@@ -146,9 +150,7 @@ pub(super) fn with_source<T>(
     store: &Cs2AssetStore,
     build: impl FnOnce(&Source) -> Result<T>,
 ) -> Result<T> {
-    let package = store
-        .package()
-        .ok_or_else(|| SourceAssetError::EntryNotFound("pak01_dir.vpk".to_owned()))?;
+    let package = store.actor_package()?;
     build(&Source {
         store,
         package: &package,

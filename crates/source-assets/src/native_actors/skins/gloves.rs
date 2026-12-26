@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use rayon::prelude::*;
 
 use super::{
-    Package, PaintBake, Source, SurfaceParams, attribute_names,
+    PaintBake, Source, SurfaceParams, attribute_names,
     composite::{Placement, Transform, lerp, pick, vector},
     material_params, procedures,
     recipe::{Composite, Params, Value},
@@ -17,33 +17,32 @@ use super::{
     texture::{Image, linear_to_srgb, srgb_to_linear},
 };
 use crate::{
-    Result, SourceAssetError, VpkArchive,
+    ActorPackage, Result, SourceAssetError,
     native_actors::stickers::{decode_normal, encode_normal, normalize},
 };
 
 pub(in crate::native_actors) fn bake_glove_paint(
-    package: &VpkArchive,
+    source: &ActorPackage,
     material: &str,
     composite_path: &str,
     seed: u32,
     wear: f32,
     edge: u32,
 ) -> Result<Option<PaintBake>> {
-    let source = Package(package);
-    let target = required(&source, material)?;
+    let target = required(source, material)?;
     let attributes = attribute_names(&target)?;
     if !attributes.contains(&"composite_target") {
         return Ok(None);
     }
     let mut found = Vec::new();
-    if !procedures(&source, composite_path, &mut found)? {
+    if !procedures(source, composite_path, &mut found)? {
         return Ok(None);
     }
     let composite = Composite::for_target(&found, material, &attributes)?;
     let Some(paint) = composite.paint_material() else {
         return Ok(None);
     };
-    let paint = required(&source, paint)?;
+    let paint = required(source, paint)?;
     let shader = paint.field("m_shaderName")?.string()?;
     // The two flags are independent. The Specialist right material has both.
     let flag = |name: &str| {
@@ -64,11 +63,11 @@ pub(in crate::native_actors) fn bake_glove_paint(
     let wear = wear.clamp(0.0, 1.0);
     let (colour, surface, normal) = match shader {
         "csgo_customglove.vfx" => {
-            let glove = Glove::read(&source, &params, wear, edge)?;
+            let glove = Glove::read(source, &params, wear, edge)?;
             render(edge, |u, v| glove.sample(u, v))
         }
         "csgo_customglove_preview.vfx" => {
-            let glove = textile::TextileGlove::read(&source, &params, wear, edge)?;
+            let glove = textile::TextileGlove::read(source, &params, wear, edge)?;
             render(edge, |u, v| glove.sample(u, v))
         }
         _ => return Ok(None),
@@ -349,14 +348,11 @@ impl Glove {
         let curvature = surface_r.powf(layer(self.curvature_power));
         let (grunge_u, grunge_v) = self.grunge_uv.apply(u, v);
         let grunge_at = |u, v| {
-            pick(
-                self.grunge.each_ref().map(|image| {
-                    image
-                        .as_ref()
-                        .map_or([1.0; 4], |image| image.sample_srgb(u, v, [false; 2]))
-                }),
-                mask,
-            )
+            sample_layers(mask, |layer| {
+                self.grunge[layer]
+                    .as_ref()
+                    .map_or([1.0; 4], |image| image.sample_srgb(u, v, [false; 2]))
+            })
         };
         let grunge = grunge_at(grunge_u, grunge_v);
         let lo = layer(self.damage_level_min);
@@ -461,10 +457,9 @@ impl Glove {
         };
         let scale = layer(self.detail_scale);
         let textile_normal = |images: &[Option<Image>; 4]| {
-            decode_normal(pick(
-                std::array::from_fn(|layer| sample_normal(&images[layer], u * scale, v * scale)),
-                mask,
-            ))
+            decode_normal(sample_layers(mask, |layer| {
+                sample_normal(&images[layer], u * scale, v * scale)
+            }))
         };
         let detail_normal = mix(
             textile_normal(&self.detail_normal),
@@ -528,19 +523,16 @@ impl Glove {
             [black + r * compensation, black + g * compensation, b, a]
         };
         let scale = blend(self.detail_scale, mask);
-        let detail = pick(
-            std::array::from_fn(|layer| {
-                levels(
-                    layer,
-                    self.detail[layer]
-                        .as_ref()
-                        .map_or([0.5, 0.5, 0.0, 0.5], |image| {
-                            image.sample(u * scale, v * scale)
-                        }),
-                )
-            }),
-            mask,
-        );
+        let detail = sample_layers(mask, |layer| {
+            levels(
+                layer,
+                self.detail[layer]
+                    .as_ref()
+                    .map_or([0.5, 0.5, 0.0, 0.5], |image| {
+                        image.sample(u * scale, v * scale)
+                    }),
+            )
+        });
         levels(0, detail)
     }
 
@@ -719,6 +711,18 @@ fn vary(colour: [f32; 3], tint_luminance: f32, sheen: f32, noise: [f32; 4]) -> [
     .map(|channel| channel.clamp(0.0, 1.0))
 }
 
+/// Blend in the same order as `pick`, without decoding textures whose
+/// weight is zero. A glove samples this stack for several neighbours.
+fn sample_layers<const N: usize>(mask: [f32; 4], sample: impl Fn(usize) -> [f32; N]) -> [f32; N] {
+    let mut result = sample(0);
+    for (index, &weight) in mask[..3].iter().enumerate() {
+        if weight != 0.0 {
+            result = super::texture::mix(result, sample(index + 1), weight);
+        }
+    }
+    result
+}
+
 fn blend(values: [f32; 4], mask: [f32; 4]) -> f32 {
     pick(values.map(|value| [value]), mask)[0]
 }
@@ -767,11 +771,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn zero_weight_textiles_need_no_samples() {
+        let mask = [0.0, 0.35, 0.0, 1.0];
+        let values = [[0.1, 0.2], [0.7, 0.8], [0.5, 0.4], [0.3, 0.6]];
+        let blended = sample_layers(mask, |index| {
+            assert!(matches!(index, 0 | 2));
+            values[index]
+        });
+        assert_eq!(blended, pick(values, mask));
+    }
+
+    #[test]
     #[ignore = "requires VIBE_CS2_INSTALL pointing at a real CS2 installation"]
     fn real_glove_composite_bakes_nested_textiles() {
         let store =
             crate::Cs2AssetStore::open(std::env::var_os("VIBE_CS2_INSTALL").unwrap()).unwrap();
-        let archive = store.package().unwrap();
+        let archive = store.actor_package().unwrap();
         let schema = store.item_schema().unwrap();
         let kit = &schema.paint_kits[&1410];
         assert_eq!(kit.name, "glove_sport_tech_gradient_bright");

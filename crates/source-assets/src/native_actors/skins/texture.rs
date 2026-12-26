@@ -175,12 +175,12 @@ impl Image {
                     decode(&data[start..start + *block_bytes], &mut decoded);
                     decoded
                 };
-                let texels = match words {
-                    Some(cache) => *cache[block].get_or_init(unpack),
-                    None => unpack(),
+                let offset = ((y % 4) * 4 + x % 4) as usize;
+                let texel = match words {
+                    Some(cache) => cache[block].get_or_init(unpack)[offset],
+                    None => unpack()[offset],
                 };
-                let [blue, green, red, opacity] =
-                    texels[((y % 4) * 4 + x % 4) as usize].to_le_bytes();
+                let [blue, green, red, opacity] = texel.to_le_bytes();
                 unorm::<SRGB>(&[red, green, blue, if *alpha { opacity } else { 255 }])
             }
         }
@@ -219,7 +219,7 @@ impl Image {
             let coordinate = if clamped {
                 coordinate.clamp(0.0, 1.0)
             } else {
-                coordinate.rem_euclid(1.0)
+                coordinate - coordinate.floor()
             };
             coordinate * size as f32 - 0.5
         };
@@ -227,11 +227,15 @@ impl Image {
         let y = place(v, clamp[1], self.height);
         let (x0, y0) = (x.floor(), y.floor());
         let (fx, fy) = (x - x0, y - y0);
+        // After placing in [0, 1], the only out-of-bounds neighbours
+        // are -1 and size. Avoid four floating remainders per sample.
         let index = |value: f32, clamped: bool, size: u32| {
-            if clamped {
-                value.clamp(0.0, (size - 1) as f32) as u32
+            if value < 0.0 {
+                if clamped { 0 } else { size - 1 }
+            } else if value >= size as f32 {
+                if clamped { size - 1 } else { 0 }
             } else {
-                value.rem_euclid(size as f32) as u32 % size
+                value as u32
             }
         };
         let (xa, xb) = (
@@ -243,6 +247,10 @@ impl Image {
             index(y0 + 1.0, clamp[1], self.height),
         );
         let sample = |x, y| self.texel::<SRGB>(x, y);
+        // Base colour, masks and normal maps often share the bake grid.
+        if fx == 0.0 && fy == 0.0 {
+            return sample(xa, ya);
+        }
         let top = mix(sample(xa, ya), sample(xb, ya), fx);
         let bottom = mix(sample(xa, yb), sample(xb, yb), fx);
         mix(top, bottom, fy)
@@ -258,8 +266,8 @@ impl Image {
         reason = "texel coordinates are wrapped into the image before conversion"
     )]
     pub(in crate::native_actors) fn nearest(&self, u: f32, v: f32) -> [f32; 4] {
-        let x = (u.rem_euclid(1.0) * self.width as f32) as u32;
-        let y = (v.rem_euclid(1.0) * self.height as f32) as u32;
+        let x = ((u - u.floor()) * self.width as f32) as u32;
+        let y = ((v - v.floor()) * self.height as f32) as u32;
         self.texel::<false>(x.min(self.width - 1), y.min(self.height - 1))
     }
 }
@@ -350,6 +358,30 @@ mod tests {
         // Halfway past the second centre the first one wraps in.
         assert_eq!(image.sample(1.0, 0.5)[0], 0.5);
         assert_eq!(image.sample(-0.25, 0.5)[0], 1.0);
+    }
+
+    #[test]
+    fn clamps_and_wraps_independent_axes_at_corners() {
+        let image = Image::rgba8(
+            2,
+            2,
+            vec![
+                0, 0, 0, 255, 255, 0, 0, 255, 0, 255, 0, 255, 255, 255, 0, 255,
+            ],
+        );
+        assert_eq!(image.sample(-2.0, 3.0), [0.5, 0.5, 0.0, 1.0]);
+        assert_eq!(
+            image.sample_clamped(-2.0, 3.0, [true, false]),
+            [0.0, 0.5, 0.0, 1.0]
+        );
+        assert_eq!(
+            image.sample_clamped(2.0, -3.0, [true, true]),
+            [1.0, 0.0, 0.0, 1.0]
+        );
+        assert_eq!(
+            image.sample_srgb(2.75, -3.25, [false; 2]),
+            [1.0, 1.0, 0.0, 1.0]
+        );
     }
 
     #[test]

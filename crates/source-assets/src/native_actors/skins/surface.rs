@@ -2,13 +2,13 @@
 
 use rayon::prelude::*;
 
-use super::{Package, PaintBake, Source, SurfaceParams, composite, texture::Image};
-use crate::{Kv3Value, Result, VpkArchive};
+use super::{PaintBake, Source, SurfaceParams, composite, texture::Image};
+use crate::{ActorPackage, Kv3Value, Result};
 
 /// R roughness, G metalness, B occlusion, A pearlescence mask.
 /// The original weapon shader reads that mask from `g_tMetalness.b`.
 pub(in crate::native_actors) fn weapon_surface(
-    package: &VpkArchive,
+    source: &ActorPackage,
     metalness: Option<&str>,
     occlusion: Option<&str>,
     paint: Option<Vec<u8>>,
@@ -17,7 +17,6 @@ pub(in crate::native_actors) fn weapon_surface(
     if metalness.is_none() && occlusion.is_none() && paint.is_none() {
         return Ok(None);
     }
-    let source = Package(package);
     if let Some(paint) = paint {
         return Ok(Some(surface_mips(edge, paint)));
     }
@@ -77,7 +76,7 @@ pub(in crate::native_actors) struct CharacterSurface {
 /// metalness A is the third-person probe rim mask (`_17118`).
 /// The VSKM packed surface uses R/G/B/A for roughness/metalness/AO/cloth.
 pub(in crate::native_actors) fn character_surface(
-    package: &VpkArchive,
+    source: &ActorPackage,
     material: &Kv3Value,
     normal: Option<&str>,
     occlusion: Option<&str>,
@@ -85,7 +84,6 @@ pub(in crate::native_actors) fn character_surface(
     baked_colour: Option<&[u8]>,
     max_edge: u32,
 ) -> Result<CharacterSurface> {
-    let source = Package(package);
     let params = SurfaceParams::read(material)?;
     let read = |name: Option<&str>| -> Result<Option<Image>> {
         name.map(|name| source.texture(name, max_edge)).transpose()

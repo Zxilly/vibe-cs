@@ -7,6 +7,25 @@ use std::{collections::HashMap, sync::Mutex};
 
 use super::{recipe::Value, *};
 
+#[test]
+fn worker_distinguishes_absent_materials_from_read_failures() {
+    let package = ActorPackage::Reader(|path| match path {
+        "materials/optional.vcompmat_c" => Err(SourceAssetError::EntryNotFound(path.into())),
+        "materials/broken.vmat_c" => Err(SourceAssetError::EntryOutOfBounds { path: path.into() }),
+        _ => panic!("unexpected material path {path}"),
+    });
+    assert!(
+        package
+            .data("Materials/Optional.vcompmat")
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        package.data("materials/broken.vmat"),
+        Err(SourceAssetError::EntryOutOfBounds { .. })
+    ));
+}
+
 fn object<const N: usize>(fields: [(&str, Kv3Value); N]) -> Kv3Value {
     Kv3Value::Object(
         fields

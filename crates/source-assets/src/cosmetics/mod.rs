@@ -3,11 +3,7 @@ mod keyvalues;
 #[cfg(test)]
 mod tests;
 
-use std::{
-    collections::{BTreeMap, HashMap},
-    path::PathBuf,
-    sync::{Arc, Mutex, OnceLock},
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 use crate::{
     Cs2AssetStore, DecodedVtexImage, Result, SourceAssetError, VtexDecodeLimits,
@@ -125,28 +121,14 @@ pub(crate) struct SchemaPaintKit {
     pub(crate) wear_remap_max: f32,
 }
 
-type ItemSchemaCache = Mutex<HashMap<(PathBuf, u32), Arc<ItemSchema>>>;
-
-static ITEM_SCHEMA_CACHE: OnceLock<ItemSchemaCache> = OnceLock::new();
-
 impl Cs2AssetStore {
     /// The item definitions, paint kits, stickers, and charms of the installed
-    /// game's item schema, parsed on first use and cached per installation.
+    /// game's item schema. A different worker source gets its own cache.
     pub(crate) fn item_schema(&self) -> Result<Arc<ItemSchema>> {
-        let package = self
-            .package()
-            .ok_or_else(|| SourceAssetError::EntryNotFound(ITEMS_GAME_PATH.to_owned()))?;
-        let entry = package
-            .entry(ITEMS_GAME_PATH)?
-            .ok_or_else(|| SourceAssetError::EntryNotFound(ITEMS_GAME_PATH.to_owned()))?;
-        let key = (self.content_root().to_path_buf(), entry.crc32());
-        let cache = ITEM_SCHEMA_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-        if let Ok(guard) = cache.lock()
-            && let Some(schema) = guard.get(&key)
-        {
+        if let Some(schema) = self.schema.get() {
             return Ok(Arc::clone(schema));
         }
-        let bytes = package.read(ITEMS_GAME_PATH)?;
+        let bytes = self.actor_package()?.read(ITEMS_GAME_PATH)?;
         enforce_catalog_size(
             "cosmetic item schema",
             bytes.len(),
@@ -155,12 +137,7 @@ impl Cs2AssetStore {
         let schema = Arc::new(item_schema(&parse_key_values(&decode_catalog_text(
             &bytes,
         )?)?)?);
-        if let Ok(mut guard) = cache.lock() {
-            return Ok(Arc::clone(
-                guard.entry(key).or_insert_with(|| Arc::clone(&schema)),
-            ));
-        }
-        Ok(schema)
+        Ok(Arc::clone(self.schema.get_or_init(|| schema)))
     }
 
     /// Builds a bounded catalog from the locally installed game's public item schema.

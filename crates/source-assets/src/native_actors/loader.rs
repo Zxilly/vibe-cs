@@ -12,7 +12,7 @@ use super::{
     types::{NativeModelRole, NativeSkinnedModel},
 };
 use crate::{
-    Resource, Result, VpkArchive,
+    ActorPackage, Resource, Result,
     cosmetics::ItemSchema,
     decode_kv3,
     map_render::model::{Mesh, Model, Skinning, material_overrides},
@@ -171,7 +171,7 @@ pub(super) fn load_weapon_from_source(
             },
             kit.use_legacy_model,
             p.seed,
-            (p.wear * 100.0).round() / 100.0,
+            p.wear,
         ))
     });
     let model_bytes = source.read(model_path)?;
@@ -386,7 +386,7 @@ impl Colour for Unpainted {
 }
 
 struct GlovePaint<'a> {
-    package: &'a VpkArchive,
+    package: &'a ActorPackage,
     paint: Option<(String, u32, f32)>,
     edge: u32,
 }

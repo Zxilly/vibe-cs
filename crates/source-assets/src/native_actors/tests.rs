@@ -15,6 +15,63 @@ use crate::map_render::{
 };
 
 #[test]
+fn worker_reads_models_by_virtual_path_and_caches_schema_per_store() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static SCHEMAS: AtomicUsize = AtomicUsize::new(0);
+    let store = Cs2AssetStore::from_reader(|path| match path {
+        crate::cosmetics::ITEMS_GAME_PATH => {
+            SCHEMAS.fetch_add(1, Ordering::Relaxed);
+            Ok(br#""items_game" {
+                "prefabs" {} "paint_kits" {}
+                "items" {
+                    "7" { "name" "rifle" "model_player" "weapons/models/Rifle.vmdl" }
+                    "8" { "name" "agent" "model_player" "agents/models/Agent.vmdl" }
+                }
+            }"#
+            .to_vec())
+        }
+        "weapons/models/rifle.vmdl_c" | "agents/models/agent.vmdl_c" => {
+            Err(SourceAssetError::EntryNotFound(path.to_owned()))
+        }
+        _ => panic!("unexpected worker request {path}"),
+    });
+    assert!(matches!(
+        store.load_native_weapon(7, None, [None; 5], false, None, None, true, None),
+        Err(SourceAssetError::EntryNotFound(path)) if path == "weapons/models/rifle.vmdl_c"
+    ));
+    assert!(matches!(
+        store.load_native_agent(8, None, None, true),
+        Err(SourceAssetError::EntryNotFound(path)) if path == "agents/models/agent.vmdl_c"
+    ));
+    assert_eq!(SCHEMAS.load(Ordering::Relaxed), 1);
+
+    let another =
+        Cs2AssetStore::from_reader(|path| Err(SourceAssetError::EntryNotFound(path.to_owned())));
+    assert!(matches!(
+        another.load_native_agent(8, None, None, true),
+        Err(SourceAssetError::EntryNotFound(path)) if path == crate::cosmetics::ITEMS_GAME_PATH
+    ));
+}
+
+#[test]
+fn worker_rejects_unsafe_model_paths_before_reading() {
+    let store = Cs2AssetStore::from_reader(|_| panic!("unsafe read"));
+    for path in [
+        "../secret",
+        "/root",
+        "materials/../file",
+        "C:/Windows",
+        r"foo\bar",
+    ] {
+        assert!(matches!(
+            with_source(&store, |source| source.read(path)),
+            Err(SourceAssetError::UnsafeVirtualPath { .. })
+        ));
+    }
+}
+
+#[test]
 fn agent_twist_uses_the_bone_tokens_and_slave_weight_from_vmdl_text() {
     use crate::Kv3Value::{Object, String as Text};
 

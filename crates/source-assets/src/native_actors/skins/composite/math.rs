@@ -244,14 +244,17 @@ pub(in crate::native_actors::skins) fn byte(value: f32) -> u8 {
     (value.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
-/// `level` and every level below it, each a box filter of the one before,
-/// down to 1×1.
+/// A native draw needs all levels down to 1×1. The worker sends only the
+/// top level to WebGL, which generates its own mip chain on upload.
 pub(in crate::native_actors::skins) fn mip_chain(
     level: Vec<u8>,
     edge: u32,
     srgb: bool,
 ) -> Vec<Vec<u8>> {
     let mut mips = vec![level];
+    if cfg!(target_arch = "wasm32") {
+        return mips;
+    }
     let mut size = edge as usize;
     while size > 1 {
         let next = (size / 2).max(1);

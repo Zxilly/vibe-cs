@@ -131,6 +131,37 @@ pub struct VpkArchive {
     archives: Box<[FileSlot]>,
 }
 
+pub(crate) type ActorReader = fn(&str) -> Result<Vec<u8>>;
+
+/// A worker resolves only the resources a selected model references. Native
+/// animation discovery also needs to enumerate the installation's directory.
+pub(crate) enum ActorPackage {
+    Archive(VpkArchive),
+    Reader(ActorReader),
+}
+
+impl ActorPackage {
+    pub(crate) fn read(&self, path: &str) -> Result<Vec<u8>> {
+        match self {
+            Self::Archive(package) => package.read(path),
+            Self::Reader(read) => {
+                let limits = VpkLimits::default();
+                let key = normalize_virtual_path(path, limits.max_path_length)?;
+                let bytes = read(&key)?;
+                enforce_limit("VPK entry", bytes.len() as u64, limits.max_entry_size)?;
+                Ok(bytes)
+            }
+        }
+    }
+
+    pub(crate) fn archive(&self) -> Result<&VpkArchive> {
+        match self {
+            Self::Archive(package) => Ok(package),
+            Self::Reader(_) => Err(SourceAssetError::EntryNotFound("pak01_dir.vpk".to_owned())),
+        }
+    }
+}
+
 /// The copy shares the parsed directory but opens files of its own, which go
 /// when it does.
 impl Clone for VpkArchive {

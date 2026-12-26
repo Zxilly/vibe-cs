@@ -32,14 +32,14 @@ pub(super) use surface::{character_surface, surface_mips, weapon_surface};
 use texture::Image;
 
 use crate::{
-    Kv3Value, Resource, Result, SourceAssetError, VpkArchive, decode_kv3,
+    ActorPackage, Kv3Value, Resource, Result, SourceAssetError, decode_kv3,
     vtex::{VtexLevel, read_vtex_level},
 };
 
 /// Reads the smallest stored level of a compiled texture in `archive` whose larger
 /// edge is at least `min_edge` (or the largest level when none is).
 pub(super) fn read_vtex_archive_level(
-    archive: &VpkArchive,
+    archive: &ActorPackage,
     path: &str,
     min_edge: u32,
 ) -> Result<VtexLevel> {
@@ -115,18 +115,16 @@ impl PaintBake {
 /// `None` when `material_path` has no `@composite_inputs` or the kit's style
 /// is not reproduced.
 ///
-/// `package` is the game package from [`crate::Cs2AssetStore::package`]. A caller
-/// baking many items holds one: each copy the store hands out opens the
-/// archive files again, which costs tens of milliseconds on a shared folder.
+/// Keep one package open across all materials in the model.
 pub(crate) fn bake_paint(
-    package: &VpkArchive,
+    package: &ActorPackage,
     material_path: &str,
     kit: &PaintKit<'_>,
     seed: u32,
     wear: f32,
     edge: u32,
 ) -> Result<Option<PaintBake>> {
-    bake(&Package(package), material_path, kit, seed, wear, edge)
+    bake(package, material_path, kit, seed, wear, edge)
 }
 
 /// Where a bake reads compiled resources from, from any thread.
@@ -140,38 +138,19 @@ trait Source: Sync {
     fn texture(&self, name: &str, min_edge: u32) -> Result<Image>;
 }
 
-struct Package<'a>(&'a VpkArchive);
-
-impl Package<'_> {
-    /// The compiled bytes of `name`. Some kits name their composite material
-    /// in a different case than the package stores it.
-    fn compiled(&self, name: &str) -> Result<Option<Vec<u8>>> {
-        let compiled = format!("{name}_c");
-        if self.0.entry(&compiled)?.is_some() {
-            return self.0.read(&compiled).map(Some);
-        }
-        let Some(path) = self
-            .0
-            .entries()
-            .map(crate::VpkEntry::path)
-            .find(|path| path.eq_ignore_ascii_case(&compiled))
-        else {
-            return Ok(None);
-        };
-        self.0.read(path).map(Some)
-    }
-}
-
-impl Source for Package<'_> {
+impl Source for ActorPackage {
     fn data(&self, name: &str) -> Result<Option<Kv3Value>> {
-        self.compiled(name)?
-            .map(|bytes| decode_kv3(Resource::parse(&bytes)?.required(*b"DATA")?.data))
-            .transpose()
+        let bytes = match self.read(&format!("{name}_c")) {
+            Ok(bytes) => bytes,
+            Err(SourceAssetError::EntryNotFound(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        decode_kv3(Resource::parse(&bytes)?.required(*b"DATA")?.data).map(Some)
     }
 
     fn texture(&self, name: &str, min_edge: u32) -> Result<Image> {
         Image::from_level(read_vtex_archive_level(
-            self.0,
+            self,
             &format!("{name}_c"),
             min_edge,
         )?)

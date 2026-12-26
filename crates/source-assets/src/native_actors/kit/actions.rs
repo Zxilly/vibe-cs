@@ -108,10 +108,11 @@ pub(super) fn weapon_actions(
     weapons: &mut [NativeWeaponEntry],
     deltas: &BTreeMap<String, DeltaClips>,
 ) -> Result<BTreeMap<String, nm::Clip>> {
+    let archive = source.package.archive()?;
     let mut pending: BTreeMap<String, (String, bool)> = BTreeMap::new();
     let mut schedule = |folder: &str, name: String, additive: bool| -> Result<Option<String>> {
         let path = format!("{folder}/{name}.vnmclip");
-        if source.package.entry(&format!("{path}_c"))?.is_none() {
+        if archive.entry(&format!("{path}_c"))?.is_none() {
             return Ok(None);
         }
         pending.entry(name.clone()).or_insert((path, additive));
@@ -176,6 +177,7 @@ pub(super) fn extend_actions(
     actions: &mut BTreeMap<String, nm::Clip>,
 ) -> Result<()> {
     bind_viewmodel_actions(source, weapons)?;
+    let archive = source.package.archive()?;
     let mut to_read = BTreeMap::<String, String>::new();
     let mut schedule = |key: String, path: String| {
         if !actions.contains_key(&key) {
@@ -188,7 +190,7 @@ pub(super) fn extend_actions(
         }
         for (action, path) in world_action_paths(weapon, deltas) {
             if weapon.world_actions.contains_key(&action)
-                || source.package.entry(&format!("{path}_c"))?.is_none()
+                || archive.entry(&format!("{path}_c"))?.is_none()
             {
                 continue;
             }
@@ -205,7 +207,7 @@ pub(super) fn extend_actions(
             weapon.world_actions.insert(action, name);
         }
     }
-    for path in source.package.entries().map(crate::VpkEntry::path) {
+    for path in archive.entries().map(crate::VpkEntry::path) {
         let Some((folder, file)) = path
             .strip_prefix(WORLD)
             .and_then(|path| path.strip_suffix(".vnmclip_c"))

@@ -6,9 +6,13 @@ mod tests;
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
 };
 
-use crate::{Result, SourceAssetError, VpkArchive, VpkLimits, map_render};
+use crate::{
+    ActorPackage, ActorReader, Result, SourceAssetError, VpkArchive, VpkLimits,
+    cosmetics::ItemSchema, map_render,
+};
 
 use loose::{find_content_root, normalize_map_name};
 use radar::{
@@ -61,10 +65,28 @@ pub struct Cs2AssetStore {
     /// held would stop the game from updating. Reads go through a copy from
     /// [`Self::package`].
     package: Option<VpkArchive>,
+    reader: Option<ActorReader>,
+    pub(crate) schema: OnceLock<Arc<ItemSchema>>,
     pub(super) limits: VpkLimits,
 }
 
 impl Cs2AssetStore {
+    /// Load individual actor models in a worker with no filesystem access.
+    /// The reader receives normalized, lower-case package paths and returns
+    /// complete resource bytes or [`SourceAssetError::EntryNotFound`]. Keep
+    /// one store per source so that item definitions can be reused safely.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn from_reader(read: fn(&str) -> Result<Vec<u8>>) -> Self {
+        Self {
+            installation_root: PathBuf::new(),
+            content_root: PathBuf::new(),
+            package: None,
+            reader: Some(read),
+            schema: OnceLock::new(),
+            limits: VpkLimits::default(),
+        }
+    }
+
     pub fn open(installation_root: impl AsRef<Path>) -> Result<Self> {
         Self::open_with_limits(installation_root, VpkLimits::default())
     }
@@ -99,6 +121,8 @@ impl Cs2AssetStore {
             installation_root,
             content_root,
             package,
+            reader: None,
+            schema: OnceLock::new(),
             limits,
         })
     }
@@ -130,6 +154,15 @@ impl Cs2AssetStore {
     /// reads until it is dropped.
     pub fn package(&self) -> Option<VpkArchive> {
         self.package.clone()
+    }
+
+    pub(crate) fn actor_package(&self) -> Result<ActorPackage> {
+        if let Some(read) = self.reader {
+            return Ok(ActorPackage::Reader(read));
+        }
+        self.package()
+            .map(ActorPackage::Archive)
+            .ok_or_else(|| SourceAssetError::EntryNotFound("pak01_dir.vpk".to_owned()))
     }
 
     /// The optional core package, inside the installation the user opened.

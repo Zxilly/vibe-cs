@@ -1,3 +1,4 @@
+import { i18n } from '@lingui/core';
 import type { MapManifestEntry, SandboxFrame, SandboxTracer, Vec3 } from '../types/sandbox';
 
 export type MapFloor = MapManifestEntry['floors'][number];
@@ -45,7 +46,7 @@ export function floorAt(floors: MapFloor[], z: number) {
 }
 
 export function floorName(floor: MapFloor) {
-  return floor.name === 'Lower' ? '下层' : floor.name === 'Upper' ? '上层' : floor.name;
+  return floor.name === 'Lower' ? i18n._('下层') : floor.name === 'Upper' ? i18n._('上层') : floor.name;
 }
 
 // Follow the subject's feet, never the high orbit camera. Measure dwell in

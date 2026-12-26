@@ -99,8 +99,7 @@ export class ArenaScene {
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = PCFShadowMap;
     renderer.domElement.style.cssText = 'display:block;width:100%;height:100%';
-    stage.style.cssText = `position:relative;width:100%;height:100%;overflow:hidden;
-      background:radial-gradient(ellipse at 50% 46%,#151619 0%,#090a0c 72%)`;
+    stage.style.cssText = 'position:relative;width:100%;height:100%;overflow:hidden';
     stage.append(renderer.domElement, this.tactical.labels);
     container.append(stage);
 
@@ -151,31 +150,24 @@ export class ArenaScene {
     // The dock wraps on phones and gains a row when a demo starts. Measure
     // persistent controls only, so opening a temporary menu never moves play.
     const surface = container.closest('main')!.parentElement!;
-    const hosted = surface.hasAttribute('data-watch-panel');
     const header = surface.querySelector(':scope > header')!;
     const dock = surface.querySelector(':scope > footer')!;
-    let onlinePanel: HTMLElement | null = null;
     const layout = () => {
       const { clientWidth: width, clientHeight: height } = stage;
       if (!width || !height) return;
       const gap = 8;
-      const signal = header.querySelector('[data-page-signal]');
-      let top = (signal ?? header.firstElementChild!).getBoundingClientRect().bottom + gap;
-      const bottom = height - dock.querySelector('.watch3d-glass')!.getBoundingClientRect().top + gap;
+      const bounds = stage.getBoundingClientRect();
+      let top = Math.max(0, header.getBoundingClientRect().bottom - bounds.top) + gap;
+      const bottom = Math.max(0, bounds.bottom - dock.getBoundingClientRect().top) + gap;
       const picker = surface.querySelector<HTMLElement>('.watch3d-floors');
       let right = 0;
-      if (onlinePanel && !onlinePanel.classList.contains('expanded')) {
-        const box = onlinePanel.getBoundingClientRect();
-        if (box.left >= width * 0.42) right = width - box.left + gap;
-        else top = Math.min(box.bottom + gap, height - bottom - 120);
-      }
       if (picker) {
-        if (hosted) picker.style.setProperty('--watch3d-floor-top', top + 'px');
+        picker.style.setProperty('--watch3d-floor-top', (bounds.top + top) + 'px');
         const box = picker.getBoundingClientRect();
         if (box.left > width / 2) {
-          right = Math.max(right, width - box.left + gap);
-          picker.style.setProperty('--watch3d-floor-center', `${(top + height - bottom) / 2}px`);
-        } else top = Math.max(top, box.bottom + gap);
+          right = Math.max(0, width - box.left + gap);
+          picker.style.setProperty('--watch3d-floor-center', (bounds.top + (top + height - bottom) / 2) + 'px');
+        } else top = Math.max(top, box.bottom - bounds.top + gap);
       }
       this.rig.resize({ width, height, top, bottom, right });
       this.tactical.resize(width, height, top, bottom, right);
@@ -196,22 +188,7 @@ export class ArenaScene {
     this.observer.observe(dock);
     // FloorPicker mounts on map and preset changes. Observe its siblings
     // only, excluding the per-frame actor label and score text updates.
-    this.controlsObserver = new MutationObserver(() => {
-      const panel = surface.querySelector<HTMLElement>('.watch-online');
-      if (panel !== onlinePanel) {
-        if (onlinePanel) {
-          this.observer.unobserve(onlinePanel);
-          this.controlsObserver.disconnect();
-          this.controlsObserver.observe(surface, { childList: true });
-        }
-        onlinePanel = panel;
-        if (panel) {
-          this.observer.observe(panel);
-          this.controlsObserver.observe(panel, { attributes: true, attributeFilter: ['class'] });
-        }
-      }
-      layout();
-    });
+    this.controlsObserver = new MutationObserver(layout);
     this.controlsObserver.observe(surface, { childList: true });
 
     this.xr = new WebXRBridge(renderer.xr, (supported, presenting) => {
@@ -249,7 +226,7 @@ export class ArenaScene {
         // cutaway and occupy much of the screen in a top-down view.
         const top = !immersive && this.rig.isOverhead;
         const studio = immersive || !this.rig.isLookingDown;
-        this.screen.root.visible = studio && !onlinePanel && !hosted;
+        this.screen.root.visible = immersive || (studio && surface.dataset.view === 'studio');
         this.plinth.visible = studio && this.range.maxZ === Infinity;
         this.sandbox.setBaseVisible(!top && this.range.maxZ === Infinity);
         const fx = this.sandbox.effects;
@@ -262,7 +239,7 @@ export class ArenaScene {
           scene.environment = fx.sky ?? this.fallbackEnv;
           scene.environmentIntensity = fx.sky ? 0.55 : 0;
         }
-        if (studio) this.screen.update(time);
+        if (this.screen.root.visible) this.screen.update(time);
         if (this.lighting !== this.sandbox.lighting) this.setLighting(this.sandbox.lighting);
         const lut = this.lighting ? this.sandbox.colorLut : undefined;
         if (this.colorLut !== lut) {

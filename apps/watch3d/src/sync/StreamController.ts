@@ -1,3 +1,4 @@
+import { i18n } from '@lingui/core';
 import { CstvSession } from '../cstv/CstvSession';
 import { DouyuPlayer } from '../player/DouyuPlayer';
 import type { EmbedClock } from '../player/EmbedClock';
@@ -43,7 +44,7 @@ export function createWatch3DStreamController(
       connect({ ...sources, video: found && { kind: 'online', source: found } });
     }
     if (!found) store().setStatusMessage(matches.length > 1
-      ? '有多场相同对阵，请在回放索引中选择' : '未匹配到录像，可在信号源中手动关联');
+      ? i18n._('有多场相同对阵，请在回放索引中选择') : i18n._('未匹配到录像，可在信号源中手动关联'));
   }
 
   function report(error: unknown) {
@@ -52,7 +53,7 @@ export function createWatch3DStreamController(
   const player = new DouyuPlayer(video, report);
   const session = new CstvSession(error => {
     if (error) report(error);
-    else store().setStatusMessage(session.live ? 'CSTV 直播已结束' : 'Demo 解码完成');
+    else store().setStatusMessage(session.live ? i18n._('CSTV 直播已结束') : i18n._('Demo 解码完成'));
   });
 
   function playVideo() {
@@ -64,7 +65,7 @@ export function createWatch3DStreamController(
       if (error.name === 'NotAllowedError' && !video.muted) {
         video.muted = true;
         if (!store().isMuted) store().toggleMuted();
-        store().setStatusMessage('已静音自动播放，点击右下角音量图标取消静音');
+        store().setStatusMessage(i18n._('已静音自动播放，点击右下角音量图标取消静音'));
         void video.play().catch(err => {
           if (id !== videoId || !started || err.name === 'AbortError') return;
           report(err);
@@ -93,7 +94,7 @@ export function createWatch3DStreamController(
     const clock = vodClock();
     const data = store().sources.data;
     if (clock && data instanceof File && sync.needsRewind(session, clock)) {
-      store().setStatusMessage('正在重新解析早于缓存的 Demo 片段…');
+      store().setStatusMessage(i18n._('正在重新解析早于缓存的 Demo 片段…'));
       void loadFrames(data);
       return;
     }
@@ -153,7 +154,7 @@ export function createWatch3DStreamController(
     try {
       if (typeof source === 'string') await session.connect(source);
       else await session.loadLocalDemo(source);
-      if (id === sessionId) store().setStatusMessage(session.live ? 'CSTV 已连接' : '');
+      if (id === sessionId) store().setStatusMessage(session.live ? i18n._('CSTV 已连接') : '');
     } catch (error) {
       if (id === sessionId) {
         session.dispose();
@@ -179,7 +180,7 @@ export function createWatch3DStreamController(
       }
       try {
         await player.connect(source.roomId);
-        if (id === videoId) store().setStatusMessage('斗鱼已连接');
+        if (id === videoId) store().setStatusMessage(i18n._('斗鱼已连接'));
       } catch (error) {
         if (id === videoId) {
           player.dispose();

@@ -1,49 +1,17 @@
-import { useEffect, useRef, useState } from 'react';
+import { useLingui } from '@lingui/react/macro';
 import {
-  Clock,
-  Eye,
-  RectangleGoggles,
-  Layers,
-  Lock,
-  Pause,
-  Play,
-  RotateCcw,
-  SlidersHorizontal,
-  Tag,
-  Unlock,
-  Volume2,
-  VolumeX,
+  Clock3, Eye, Layers, Link2, Link2Off, Pause, Play, RectangleGoggles, RotateCcw, SlidersHorizontal,
+  StepBack, StepForward, Tag, Volume2, VolumeX,
 } from 'lucide-react';
 import { useWatchStore } from '../store/useWatchStore';
 import { savePair } from '../replays/pairing';
-import type { RoofMode } from '../renderer/roofMode';
-import type { CameraPreset, RenderQuality } from '../types/sandbox';
+import type { CameraPreset } from '../types/sandbox';
+import { useMenu } from './useMenu';
 
-function formatRoundClock(seconds: number): string {
-  const clamped = Math.max(0, Math.floor(seconds));
-  const mins = Math.floor(clamped / 60);
-  const secs = clamped % 60;
-  return `${mins}:${secs.toString().padStart(2, '0')}`;
+function timecode(seconds: number) {
+  const value = Math.max(0, Math.floor(seconds));
+  return Math.floor(value / 60) + ':' + String(value % 60).padStart(2, '0');
 }
-
-const CAMERA_PRESETS: ReadonlyArray<{ id: CameraPreset; label: string; keyHint: string }> = [
-  { id: 'stream', label: '直播', keyHint: '1' },
-  { id: 'sandbox', label: '沙盘', keyHint: '2' },
-  { id: 'free', label: '自由', keyHint: '3' },
-  { id: 'overhead', label: '俯视', keyHint: '4' },
-];
-
-const QUALITY: ReadonlyArray<[RenderQuality, string]> = [
-  ['low', '低'], ['medium', '中'], ['high', '高'], ['ultra', '原画'],
-];
-
-const ROOF_MODES: ReadonlyArray<[RoofMode, string, string]> = [
-  ['auto', '自动', '全景保留屋顶，导播时让开目标上方的遮挡，手动选层时剖开屋顶'],
-  ['closed', '保留', '保留屋顶并关闭下穿视图'],
-  ['cut', '剖开', '剖开可通行区域上方的屋顶'],
-];
-
-type PopoverKind = 'delay' | 'display' | 'volume' | null;
 
 interface ControlDockProps {
   xr: { supported: boolean; presenting: boolean };
@@ -55,427 +23,210 @@ interface ControlDockProps {
   onCalibrate: () => void;
 }
 
-export function ControlDock({
-  xr,
-  xrPending,
-  onToggleXR,
-  onSelectPreset,
-  onResetCamera,
-  onSeekDemo,
-  onCalibrate,
-}: ControlDockProps) {
-  const [popover, setPopover] = useState<PopoverKind>(null);
-  const footerRef = useRef<HTMLElement>(null);
-
-  useEffect(() => {
-    if (popover === null) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      setPopover(null);
-    };
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as Node | null;
-      if (target !== null && footerRef.current && !footerRef.current.contains(target)) {
-        setPopover(null);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('pointerdown', onPointerDown);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('pointerdown', onPointerDown);
-    };
-  }, [popover]);
-
-  const isPlaying = useWatchStore((s) => s.isPlaying);
-  const videoDelaySec = useWatchStore((s) => s.videoDelaySec);
-  const syncLocked = useWatchStore((s) => s.syncLocked);
-  const matchScore = useWatchStore((s) => s.matchScore);
-  const cameraPreset = useWatchStore((s) => s.cameraPreset);
-  const directorEnabled = useWatchStore((s) => s.directorEnabled);
-  const directorStatus = useWatchStore(s => s.directorStatus);
-  const setDirectorEnabled = useWatchStore(s => s.setDirectorEnabled);
-  const vrTitle = xr.presenting ? '退出 VR' : xr.supported ? '进入 VR' : '当前浏览器/设备不支持 WebXR';
-  const showLabels = useWatchStore((s) => s.showLabels);
-  const showSightlines = useWatchStore((s) => s.showSightlines);
-  const roofMode = useWatchStore(s => s.roofMode);
-  const setRoofMode = useWatchStore(s => s.setRoofMode);
-  const revealLower = useWatchStore(s => s.revealLower);
-  const toggleRevealLower = useWatchStore(s => s.toggleRevealLower);
-  const renderQuality = useWatchStore((s) => s.renderQuality);
-  const setRenderQuality = useWatchStore((s) => s.setRenderQuality);
-  const volume = useWatchStore((s) => s.volume);
-  const isMuted = useWatchStore((s) => s.isMuted);
-  const demoTimeline = useWatchStore((s) => s.demoTimeline);
-  const { data, video } = useWatchStore(s => s.sources);
-  const clockReady = useWatchStore(s => s.clockReady);
-  const offset = useWatchStore(s => s.offsetSec);
-  const hosted = video?.kind === 'host';
-  const linked = (!hosted && video?.kind !== 'online') || clockReady;
-  const pairing = data instanceof File && (video?.kind === 'local'
-    || ((video?.kind === 'online' || hosted) && !video.source.live));
-  const delay = video?.kind === 'douyu' && !(data instanceof File);
-
-  const togglePlaying = useWatchStore((s) => s.togglePlaying);
-  const setVideoDelaySec = useWatchStore((s) => s.setVideoDelaySec);
-  const nudgeVideoDelay = useWatchStore((s) => s.nudgeVideoDelay);
-  const toggleSyncLock = useWatchStore((s) => s.toggleSyncLock);
-  const toggleLabels = useWatchStore((s) => s.toggleLabels);
-  const toggleSightlines = useWatchStore((s) => s.toggleSightlines);
-  const setVolume = useWatchStore((s) => s.setVolume);
-  const toggleMuted = useWatchStore((s) => s.toggleMuted);
-
-  const togglePopover = (kind: Exclude<PopoverKind, null>) =>
-    setPopover((current) => (current === kind ? null : kind));
-
+function DisplaySettings() {
+  const { t } = useLingui();
+  const labels = useWatchStore(s => s.showLabels);
+  const sightlines = useWatchStore(s => s.showSightlines);
+  const lower = useWatchStore(s => s.revealLower);
+  const roof = useWatchStore(s => s.roofMode);
+  const quality = useWatchStore(s => s.renderQuality);
+  const { toggleLabels, toggleSightlines, toggleRevealLower, setRoofMode, setRenderQuality } = useWatchStore.getState();
+  const modes = [
+    ['auto', t`自动`, t`全景保留屋顶，导播时让开目标上方的遮挡，手动选层时剖开屋顶`],
+    ['closed', t`全景`, t`保留屋顶和地板`], ['cut', t`剖开`, t`剖开屋顶`],
+  ] as const;
+  const qualities = [['low', t`低`], ['medium', t`中`], ['high', t`高`], ['ultra', t`原画`]] as const;
   return (
-    <footer ref={footerRef} className="pointer-events-none fixed bottom-6 inset-x-2 md:inset-x-4 z-30 flex flex-col items-center gap-2.5">
-      {/* Contextual YouTube-VR style floating popover above the transport pill */}
-      {popover === 'delay' && pairing && (
-        <div className="watch3d-popover pointer-events-auto flex max-w-full flex-col gap-2 rounded-2xl p-3 text-xs">
-          <div className="flex flex-wrap items-center justify-center gap-1.5">
-            <button type="button" className="watch-chip" aria-pressed={syncLocked} onClick={toggleSyncLock}>
-              {syncLocked ? <Lock size={12} /> : <Unlock size={12} />}{syncLocked ? '同步中' : '独立播放'}
-            </button>
-            <button type="button" className="watch-chip" disabled={!demoTimeline || !linked} onClick={onCalibrate}>对齐此刻</button>
-            <button type="button" className="watch-chip" onClick={() => useWatchStore.getState().setOffsetSec(offset - 1)}>−1s</button>
-            <span className="font-mono tabular-nums">{offset.toFixed(1)}s</span>
-            <button type="button" className="watch-chip" onClick={() => useWatchStore.getState().setOffsetSec(offset + 1)}>+1s</button>
-            {video.kind !== 'local' && <button type="button" className="watch-chip" onClick={() => {
-              if (video.source.live) return;
-              if (savePair(data, { source: video.source, offset })) {
-                useWatchStore.getState().setStatusMessage('已在此浏览器记住录像和偏移');
-              } else useWatchStore.getState().setErrorMessage('浏览器无法保存关联');
-            }}>记住关联</button>}
-          </div>
-          <p className="text-center text-[11px] text-white/60">{linked
-            ? '切到独立播放，将两边停在同一事件，点「对齐此刻」。偏移为视频时间减去 Demo 时间。'
-            : '等待播放器连接，可切到独立播放继续看 Demo。'}</p>
+    <div className="dock-dialog watch-menu">
+      <div className="dock-row">
+        <button type="button" aria-pressed={labels} onClick={toggleLabels}><Tag size={15} />{t`标签`}</button>
+        <button type="button" aria-pressed={sightlines} onClick={toggleSightlines}><Eye size={15} />{t`视线`}</button>
+        <button type="button" aria-pressed={lower} onClick={toggleRevealLower}
+          title={t`仅在上下通道重叠处切开桥面和上层地板`}><Layers size={15} />{t`下穿通道`}</button>
+      </div>
+      <div className="dock-row">{t`屋顶`}
+        <div role="group" aria-label={t`屋顶`} aria-keyshortcuts="C" className="watch-segment">
+          {modes.map(([id, label, title]) => (
+            <button type="button" key={id} title={title} aria-pressed={roof === id} onClick={() => setRoofMode(id)}>{label}</button>
+          ))}
         </div>
-      )}
-      {popover === 'delay' && delay && (
-        <div className="pointer-events-auto watch3d-popover flex max-w-full flex-wrap justify-center items-center gap-2.5 rounded-2xl px-4 py-2 text-xs text-white/85 sm:rounded-full">
-          <span className="font-mono text-[11px] text-white/70 tabular-nums">
-            延迟 -{videoDelaySec.toFixed(0)}s
-          </span>
-          <button
-            type="button"
-            onClick={() => nudgeVideoDelay(10)}
-            className="rounded-full bg-white/8 hover:bg-white/16 px-2 py-0.5 font-mono text-[11px] cursor-pointer"
-          >
-            -10s
-          </button>
-          <button
-            type="button"
-            onClick={() => nudgeVideoDelay(1)}
-            className="rounded-full bg-white/8 hover:bg-white/16 px-2 py-0.5 font-mono text-[11px] cursor-pointer"
-          >
-            -1s
-          </button>
-          <input
-            type="range"
-            min={0}
-            max={180}
-            step={1}
-            value={videoDelaySec}
-            onChange={(e) => setVideoDelaySec(Number(e.target.value))}
-            aria-label="直播时移延迟"
-            className="watch3d-range w-28"
-          />
-          <button
-            type="button"
-            onClick={() => nudgeVideoDelay(-1)}
-            className="rounded-full bg-white/8 hover:bg-white/16 px-2 py-0.5 font-mono text-[11px] cursor-pointer"
-          >
-            +1s
-          </button>
-          <button
-            type="button"
-            onClick={() => nudgeVideoDelay(-10)}
-            className="rounded-full bg-white/8 hover:bg-white/16 px-2 py-0.5 font-mono text-[11px] cursor-pointer"
-          >
-            +10s
-          </button>
-          <button
-            type="button"
-            onClick={toggleSyncLock}
-            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] transition-colors cursor-pointer ${
-              syncLocked ? 'bg-white text-black font-medium' : 'bg-white/8 text-white/70 hover:text-white'
-            }`}
-          >
-            {syncLocked ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
-            事件对齐
-          </button>
+      </div>
+      <div className="dock-row">{t`画质`}
+        <div role="group" aria-label={t`画质`} className="watch-segment">
+          {qualities.map(([id, label]) => (
+            <button type="button" key={id} aria-pressed={quality === id} onClick={() => setRenderQuality(id)}>{label}</button>
+          ))}
         </div>
-      )}
+      </div>
+    </div>
+  );
+}
 
-      {popover === 'display' && (
-        <div className="pointer-events-auto watch3d-popover flex max-w-full flex-wrap items-center justify-center gap-1.5 rounded-2xl px-2.5 py-1.5 text-xs whitespace-nowrap md:rounded-full max-md:grid max-md:grid-cols-[auto_auto_auto] max-md:w-[332px] max-md:justify-stretch">
-          <button
-            type="button"
-            onClick={toggleLabels}
-            aria-pressed={showLabels}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-full px-3 py-1 transition-colors cursor-pointer ${
-              showLabels ? 'bg-white text-black font-medium' : 'text-white/65 hover:text-white'
-            }`}
-          >
-            <Tag className="h-3.5 w-3.5" />
-            标签
-          </button>
-          <button
-            type="button"
-            onClick={toggleSightlines}
-            aria-pressed={showSightlines}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-full px-3 py-1 transition-colors cursor-pointer ${
-              showSightlines ? 'bg-white text-black font-medium' : 'text-white/65 hover:text-white'
-            }`}
-          >
-            <Eye className="h-3.5 w-3.5" />
-            视线
-          </button>
-          <button type="button" onClick={toggleRevealLower}
-            aria-pressed={revealLower}
-            title="仅在上下通道重叠处切开桥面和上层地板"
-            className="inline-flex items-center justify-center gap-1.5 cursor-pointer rounded-full px-3 py-1 text-white/75 hover:text-white aria-pressed:bg-white aria-pressed:text-black">
-            <Layers className="h-3.5 w-3.5" />
-            查看下穿通道
-          </button>
-          <div className="flex items-center gap-2 px-1 max-md:col-span-full">
-            <span className="text-white/65">屋顶</span>
-            <div role="group" aria-label="屋顶" aria-keyshortcuts="C" className="grid grid-cols-3 rounded-full bg-white/5 p-0.5 max-md:flex-1">
-              {ROOF_MODES.map(([mode, label, title]) => (
-                <button type="button" key={mode} title={title} aria-pressed={roofMode === mode}
-                  onClick={() => setRoofMode(mode)}
-                  className="h-7 md:w-11 cursor-pointer rounded-full text-white/65 transition-colors hover:text-white aria-pressed:bg-white aria-pressed:font-medium aria-pressed:text-black">
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="flex items-center gap-2 px-1 max-md:col-span-full">
-            <span className="text-white/65">画质</span>
-            <div role="group" aria-label="画质" className="grid grid-cols-4 rounded-full bg-white/5 p-0.5 max-md:flex-1">
-              {QUALITY.map(([quality, label]) => (
-                <button type="button" key={quality} aria-pressed={renderQuality === quality}
-                  onClick={() => setRenderQuality(quality)}
-                  className="h-7 md:w-10 cursor-pointer rounded-full text-white/65 transition-colors hover:text-white aria-pressed:bg-white aria-pressed:font-medium aria-pressed:text-black">
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {popover === 'volume' && linked && !hosted && (
-        <div className="pointer-events-auto watch3d-popover flex items-center gap-2.5 rounded-full px-4 py-2">
-          <button
-            type="button"
-            onClick={toggleMuted}
-            aria-label={isMuted ? '取消静音' : '静音'}
-            className="text-white/75 hover:text-white cursor-pointer"
-          >
-            {isMuted || volume === 0 ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
-          </button>
-          <input
-            type="range"
-            min={0}
-            max={1}
-            step={0.01}
-            value={isMuted ? 0 : volume}
-            onChange={(e) => setVolume(Number(e.target.value))}
-            aria-label="音量"
-            className="watch3d-range w-24"
-          />
-        </div>
-      )}
-
-      {/* Scrubbable Demo / CSTV Timeline Bar */}
-      {demoTimeline && demoTimeline.endSec > demoTimeline.startSec + 0.5 && (() => {
-        const origin = demoTimeline.isLive ? demoTimeline.startSec : demoTimeline.originSec;
-        const clamped = Math.max(demoTimeline.startSec, Math.min(demoTimeline.endSec, demoTimeline.currentSec));
-        const behindLiveSec = Math.max(0, demoTimeline.endSec - clamped);
-        const atLiveEdge = demoTimeline.isLive && behindLiveSec <= 5.5;
-        return (
-          <div className="pointer-events-auto watch3d-glass flex w-full max-w-[660px] items-center gap-3 rounded-full px-3.5 py-1.5 text-[11px] text-white/80">
-            <span className="font-mono tabular-nums text-white/75 shrink-0 min-w-[40px]">
-              {demoTimeline.isLive
-                ? (atLiveEdge ? 'LIVE' : `-${formatRoundClock(behindLiveSec)}`)
-                : formatRoundClock(clamped - origin)}
-            </span>
-            <input
-              type="range"
-              min={demoTimeline.startSec}
-              max={demoTimeline.endSec}
-              step={0.1}
-              value={clamped}
-              onChange={(e) => onSeekDemo(Number(e.target.value))}
-              aria-label="Demo 播放进度条"
-              className="watch3d-range flex-1"
-            />
-            <span className="font-mono tabular-nums text-white/50 shrink-0">
-              {formatRoundClock(demoTimeline.endSec - origin)}
-            </span>
-            {demoTimeline.isLive && (
-              <button
-                type="button"
-                onClick={() => onSeekDemo(Math.max(demoTimeline.startSec, demoTimeline.endSec - 4.5))}
-                className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] font-medium transition-colors cursor-pointer shrink-0 ${
-                  atLiveEdge
-                    ? 'bg-red-500/20 text-red-300'
-                    : 'bg-white/10 text-white/75 hover:bg-white/20 hover:text-white'
-                }`}
-                title="回到实时直播点"
-              >
-                <span className={`h-1.5 w-1.5 rounded-full ${atLiveEdge ? 'bg-red-500' : 'bg-white/45'}`} />
-                LIVE
-              </button>
-            )}
-          </div>
-        );
-      })()}
-
-      {/* Single ultra-clean YouTube VR spatial transport pill */}
-      <div className="pointer-events-auto watch3d-glass flex max-w-full flex-wrap items-center justify-center gap-1.5 rounded-2xl px-2.5 py-1.5 text-xs whitespace-nowrap text-white/85 md:rounded-full max-md:w-full max-md:max-w-[400px] max-md:gap-x-0.5 max-md:px-1.5">
-        {/* Play / Pause */}
-        <button
-          type="button"
-          onClick={togglePlaying}
-          disabled={!linked && !data}
-          aria-label={isPlaying ? '暂停' : '播放'}
-          title={!linked && !data ? '请使用平台播放器的控制栏' : isPlaying ? '暂停 (Space)' : '播放 (Space)'}
-          className="inline-flex max-md:-order-2 h-8 w-8 items-center justify-center rounded-full bg-white hover:bg-white/90 text-black transition-colors cursor-pointer shrink-0 disabled:opacity-40"
-        >
-          {isPlaying ? <Pause className="h-3.5 w-3.5 fill-current" /> : <Play className="h-3.5 w-3.5 fill-current ml-0.5" />}
+function SyncSettings({ linked, onCalibrate }: { linked: boolean; onCalibrate: () => void }) {
+  const { t } = useLingui();
+  const { data, video } = useWatchStore(s => s.sources);
+  const locked = useWatchStore(s => s.syncLocked);
+  const offset = useWatchStore(s => s.offsetSec);
+  const delay = useWatchStore(s => s.videoDelaySec);
+  const canCalibrate = useWatchStore(s => !!s.demoTimeline);
+  const { setVideoDelaySec, nudgeVideoDelay, setOffsetSec, toggleSyncLock } = useWatchStore.getState();
+  if (video?.kind === 'douyu') return (
+    <div className="dock-dialog watch-menu">
+      <div className="dock-row">
+        <strong>{t`直播时移`} · −{delay.toFixed(0)}s</strong>
+        <button type="button" aria-pressed={locked} onClick={toggleSyncLock}>{t`事件对齐`}</button>
+      </div>
+      <input type="range" aria-label={t`直播时移延迟`} min={0} max={180} step={1}
+        value={delay} onChange={e => setVideoDelaySec(Number(e.target.value))} />
+      <div className="dock-row">{[-10, -1, 1, 10].map(n => (
+        <button type="button" key={n} onClick={() => nudgeVideoDelay(n)}>{n > 0 ? '+' : ''}{n}s</button>
+      ))}</div>
+    </div>
+  );
+  const source = video?.kind === 'online' || video?.kind === 'host' ? video.source : null;
+  return (
+    <div className="dock-dialog watch-menu">
+      <div className="dock-row">
+        <button type="button" aria-pressed={locked} onClick={toggleSyncLock}>
+          {locked ? <Link2 size={15} /> : <Link2Off size={15} />}{locked ? t`同步中` : t`独立播放`}
         </button>
+        <button type="button" disabled={!canCalibrate || !linked} onClick={onCalibrate}>{t`对齐此刻`}</button>
+      </div>
+      <p>{linked ? t`切换到独立播放，将两边暂停在同一事件，再点「对齐此刻」。` : t`等待播放器连接，可切到独立播放继续看 Demo。`}</p>
+      <div className="dock-row">
+        <button type="button" onClick={() => setOffsetSec(offset - 1)}>−1s</button>
+        <strong>{offset.toFixed(1)}s</strong>
+        <button type="button" onClick={() => setOffsetSec(offset + 1)}>+1s</button>
+        {data instanceof File && source && !source.live && <button type="button" onClick={() => {
+          if (savePair(data, { source, offset })) {
+            useWatchStore.getState().setStatusMessage(t`已在此浏览器记住录像和偏移`);
+          } else useWatchStore.getState().setErrorMessage(t`浏览器无法保存关联`);
+        }}>{t`记住关联`}</button>}
+      </div>
+    </div>
+  );
+}
 
-        {/* Minimal inline match score */}
-        {(!hosted || data) && <div className="flex items-center justify-center gap-2 px-2.5 font-mono text-[12px] tabular-nums max-md:-order-2 max-md:basis-[calc(100%-112px)] max-md:min-w-0 max-md:gap-1 max-md:px-1">
-          <span className="inline-flex min-w-0 items-center gap-1.5 text-white/85">
-            <span className="h-1.5 w-1.5 rounded-full bg-sky-400" />
-            <span className="max-w-24 truncate font-sans font-medium">{matchScore.ctName}</span>
-            <span className="font-semibold text-white">{matchScore.ctScore}</span>
-          </span>
-          <span className="text-white/30">:</span>
-          <span className="inline-flex min-w-0 items-center gap-1.5 text-white/85">
-            <span className="font-semibold text-white">{matchScore.tScore}</span>
-            <span className="max-w-24 truncate font-sans font-medium">{matchScore.tName}</span>
-            <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
-          </span>
-          <span
-            className={`ml-1 text-[11px] ${
-              matchScore.roundPhase === 'bomb_planted' ? 'text-red-400 font-semibold' : 'text-white/45'
-            }`}
-          >
-            R{matchScore.roundNumber} · {formatRoundClock(matchScore.roundTimeRemainingSec)}
-          </span>
+function CameraControls({ onSelectPreset }: Pick<ControlDockProps, 'onSelectPreset'>) {
+  const { t } = useLingui();
+  const camera = useWatchStore(s => s.cameraPreset);
+  const studio = useWatchStore(s => s.layout === 'studio');
+  const director = useWatchStore(s => s.directorEnabled);
+  const observer = useWatchStore(s => s.currentFrame?.observer?.name);
+  const presets = [['stream', t`直播`], ['sandbox', t`沙盘`], ['free', t`自由`], ['overhead', t`俯视`]] as const;
+  return (
+    <div className="watch-segment camera-switch" role="group" aria-label={t`视角`}>
+      {presets.map(([id, name], i) => id === 'stream' && !studio ? null : (
+        <button key={id} type="button" title={name + ' (' + (i + 1) + ')'} aria-pressed={!director && camera === id}
+          onClick={() => onSelectPreset(id)}>{name}</button>
+      ))}
+      <button type="button" aria-pressed={director} title={observer ? t`真实导播 · ${observer}` : t`智能导播`}
+        onClick={() => useWatchStore.getState().setDirectorEnabled(!director)}>{t`导播`}</button>
+    </div>
+  );
+}
+
+function Score() {
+  const score = useWatchStore(s => s.currentFrame?.score);
+  if (!score) return null;
+  return (
+    <div className="watch-score">
+      <span>{score.ctName}</span><b>{score.ctScore}</b><i>–</i><b>{score.tScore}</b><span>{score.tName}</span>
+      <small data-planted={score.roundPhase === 'bomb_planted'}>R{score.roundNumber} · {timecode(score.roundTimeRemainingSec)}</small>
+    </div>
+  );
+}
+
+function Transport({ onSeekDemo }: Pick<ControlDockProps, 'onSeekDemo'>) {
+  const { t } = useLingui();
+  const range = useWatchStore(s => s.demoTimeline);
+  if (!range || range.endSec <= range.startSec + 0.5) return null;
+  const { startSec, currentSec, endSec, originSec, isLive } = range;
+  const pos = Math.max(startSec, Math.min(endSec, currentSec));
+  const behind = endSec - pos;
+  const edge = isLive && behind <= 5.5;
+  return (
+    <div className="watch-progress">
+      <input type="range" min={startSec} max={endSec} step={0.1} value={pos} aria-label={t`Demo 播放进度条`}
+        style={{ backgroundSize: (pos - startSec) * 100 / (endSec - startSec) + '% 100%' }}
+        onChange={e => onSeekDemo(Number(e.target.value))} />
+      <span>{isLive ? '−' + timecode(behind) : timecode(pos - originSec) + ' / ' + timecode(endSec - originSec)}</span>
+      {isLive && <button type="button" data-edge={edge} title={t`回到实时直播点`}
+        onClick={() => onSeekDemo(Math.max(startSec, endSec - 4.5))}>LIVE</button>}
+    </div>
+  );
+}
+
+export function ControlDock({ xr, xrPending, onToggleXR, onSelectPreset, onResetCamera, onSeekDemo, onCalibrate }: ControlDockProps) {
+  const { t } = useLingui();
+  const { ref, menu, toggle } = useMenu<'sync' | 'display' | 'volume'>();
+  const { data, video } = useWatchStore(s => s.sources);
+  const playing = useWatchStore(s => s.isPlaying);
+  const ready = useWatchStore(s => s.clockReady);
+  const locked = useWatchStore(s => s.syncLocked);
+  const volume = useWatchStore(s => s.volume);
+  const muted = useWatchStore(s => s.isMuted);
+  const delay = useWatchStore(s => s.videoDelaySec);
+  const seekable = useWatchStore(s => !!s.demoTimeline);
+  const focus = useWatchStore(s => s.layout === 'focus');
+  const hosted = video?.kind === 'host';
+  const linked = (!hosted && video?.kind !== 'online') || ready;
+  const pairing = data instanceof File && (video?.kind === 'local' || ((video?.kind === 'online' || hosted) && !video.source.live));
+  const shift = video?.kind === 'douyu' && !(data instanceof File);
+  const audio = video && linked && !hosted;
+  const { togglePlaying, setVolume, toggleMuted } = useWatchStore.getState();
+  const vrTitle = xr.presenting ? t`退出 VR` : xr.supported ? t`进入 VR` : t`当前浏览器或设备不支持 WebXR`;
+  const playLabel = playing ? t`暂停` : t`播放`;
+  const step = (seconds: number) => {
+    const range = useWatchStore.getState().demoTimeline;
+    if (range) onSeekDemo(Math.max(range.startSec, Math.min(range.endSec, range.currentSec + seconds)));
+  };
+  return (
+    <footer className="watch-footer" ref={ref}>
+      {menu === 'display' && <DisplaySettings />}
+      {menu === 'sync' && (pairing || shift) && <SyncSettings linked={linked} onCalibrate={onCalibrate} />}
+      {menu === 'volume' && audio && (
+        <div className="dock-dialog watch-menu volume-control">
+          <button type="button" onClick={toggleMuted} aria-label={muted ? t`取消静音` : t`静音`}>
+            {muted || volume === 0 ? <VolumeX size={17} /> : <Volume2 size={17} />}
+          </button>
+          <input type="range" min={0} max={1} step={0.01} value={muted ? 0 : volume}
+            onChange={e => setVolume(Number(e.target.value))} aria-label={t`音量`} />
+        </div>
+      )}
+      <Transport onSeekDemo={onSeekDemo} />
+      <div className="watch-transport">
+        {(data || video) && <button className="watch-play" type="button" disabled={!linked && !data}
+          onClick={togglePlaying} aria-label={playLabel} title={!linked && !data ? t`请使用平台播放器的控制栏` : playLabel + ' (Space)'}>
+          {playing ? <Pause size={17} /> : <Play size={17} />}
+        </button>}
+        {seekable && <div className="step-buttons">
+          <button type="button" className="watch-icon" aria-label={t`后退 10 秒`} title="−10s" onClick={() => step(-10)}><StepBack size={17} /></button>
+          <button type="button" className="watch-icon" aria-label={t`前进 10 秒`} title="+10s" onClick={() => step(10)}><StepForward size={17} /></button>
         </div>}
-
-        <span className="h-4 w-px bg-white/10 max-md:hidden" />
-
-        {/* View Presets */}
-        <div className="flex items-center gap-0.5 rounded-full bg-white/5 p-0.5 min-[360px]:max-md:[&>button]:px-2 max-[360px]:[&>button]:px-1">
-          {CAMERA_PRESETS.map(({ id, label, keyHint }) => {
-            if (hosted && id === 'stream') return null;
-            const active = !directorEnabled && cameraPreset === id;
-            return (
-              <button
-                key={id}
-                type="button"
-                aria-pressed={active}
-                title={`${label}视角 (${keyHint})`}
-                onClick={() => onSelectPreset(id)}
-                className={`rounded-full px-3 py-1 text-[12px] transition-colors cursor-pointer ${
-                  active ? 'bg-white/16 text-white font-medium' : 'text-white/55 hover:text-white'
-                }`}
-              >
-                {label}
-              </button>
-            );
-          })}
-          <button
-            type="button"
-            aria-pressed={directorEnabled}
-            title={directorStatus?.replace(/^OB: /, '真实导播: ') ?? '导播'}
-            onClick={() => setDirectorEnabled(!directorEnabled)}
-            className={`rounded-full px-3 py-1 text-[12px] transition-colors cursor-pointer ${
-              directorEnabled ? 'bg-white/16 text-white font-medium' : 'text-white/55 hover:text-white'
-            }`}
-          >
-            导播
-          </button>
+        <Score />
+        {!focus && <CameraControls onSelectPreset={onSelectPreset} />}
+        <div className="dock-tools">
+          {(shift || pairing) && <button type="button" className="watch-action" aria-label={t`时移延迟与对齐`}
+            aria-expanded={menu === 'sync'} onClick={() => toggle('sync')}>
+            {shift ? <Clock3 size={16} /> : locked ? <Link2 size={16} /> : <Link2Off size={16} />}
+            <span>{shift ? '−' + delay.toFixed(0) + 's' : locked ? t`同步` : t`对齐`}</span>
+          </button>}
+          {audio && <button type="button" className="watch-icon" onClick={() => toggle('volume')}
+            aria-label={t`音量`} title={t`音量`} aria-expanded={menu === 'volume'}>
+            {muted || volume === 0 ? <VolumeX size={17} /> : <Volume2 size={17} />}
+          </button>}
+          {!focus && <>
+            <button type="button" className="watch-icon" onClick={() => toggle('display')} aria-expanded={menu === 'display'}
+              aria-label={t`沙盘显示选项`} title={t`沙盘显示选项`}><SlidersHorizontal size={17} /></button>
+            <button type="button" className="watch-icon" onClick={onResetCamera}
+              aria-label={t`重置视角`} title={t`重置视角` + ' (R)'}><RotateCcw size={17} /></button>
+          </>}
+          {!hosted && (xr.supported || xr.presenting) && <button type="button" className="watch-icon"
+            aria-label={vrTitle} title={vrTitle} aria-pressed={xr.presenting} disabled={xrPending} onClick={onToggleXR}>
+            <RectangleGoggles size={18} />
+          </button>}
         </div>
-
-        {!hosted && <span title={vrTitle}>
-          <button
-            type="button"
-            aria-label={xr.presenting ? '退出 VR' : '进入 VR'}
-            title={vrTitle}
-            aria-pressed={xr.presenting}
-            disabled={xrPending || (!xr.supported && !xr.presenting)}
-            onClick={onToggleXR}
-            className={`inline-flex h-8 items-center gap-1 rounded-full px-2 max-md:px-1 text-[11px] font-medium transition-colors cursor-pointer disabled:pointer-events-none disabled:opacity-45 ${
-              xr.presenting ? 'bg-white/16 text-white' : 'text-white/65 hover:text-white hover:bg-white/8'
-            }`}
-          >
-            <RectangleGoggles className="h-4 w-4" /> VR
-          </button>
-        </span>}
-
-        <span className="h-4 w-px bg-white/10 max-md:hidden" />
-
-        {/* Delay / Sync Popover Trigger */}
-        {(delay || pairing) && <button
-          type="button"
-          onClick={() => togglePopover('delay')}
-          aria-label="时移延迟与对齐"
-          aria-expanded={popover === 'delay'}
-          className={`inline-flex max-md:-order-1 items-center gap-1.5 rounded-full px-2.5 py-1.5 font-mono text-[11px] tabular-nums transition-colors cursor-pointer ${
-            popover === 'delay' ? 'bg-white/16 text-white' : 'text-white/65 hover:text-white hover:bg-white/8'
-          }`}
-        >
-          <Clock className="h-3.5 w-3.5" />
-          {pairing ? (syncLocked ? '同步' : '对齐') : '-' + videoDelaySec.toFixed(0) + 's'}
-        </button>}
-
-        {/* Display Options Popover Trigger */}
-        <button
-          type="button"
-          onClick={() => togglePopover('display')}
-          aria-label="沙盘显示选项"
-          title="标签 (L) / 视线 / 屋顶保留或剖开 (C) / 下穿通道 / 画质"
-          aria-expanded={popover === 'display'}
-          className={`inline-flex h-8 w-8 items-center justify-center rounded-full transition-colors cursor-pointer ${
-            popover === 'display' ? 'bg-white/16 text-white' : 'text-white/65 hover:text-white hover:bg-white/8'
-          }`}
-        >
-          <SlidersHorizontal className="h-3.5 w-3.5" />
-        </button>
-
-        {/* Volume Popover Trigger */}
-        {linked && !hosted && <button
-          type="button"
-          onClick={() => togglePopover('volume')}
-          aria-label="音量"
-          aria-expanded={popover === 'volume'}
-          className={`inline-flex h-8 w-8 items-center justify-center rounded-full transition-colors cursor-pointer ${
-            popover === 'volume' ? 'bg-white/16 text-white' : 'text-white/65 hover:text-white hover:bg-white/8'
-          }`}
-        >
-          {isMuted || volume === 0 ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
-        </button>}
-
-        {/* Reset Camera */}
-        <button
-          type="button"
-          onClick={onResetCamera}
-          aria-label="重置视角"
-          title="重置视角 (R)"
-          className="inline-flex h-8 w-8 items-center justify-center rounded-full text-white/65 hover:text-white hover:bg-white/8 transition-colors cursor-pointer"
-        >
-          <RotateCcw className="h-3.5 w-3.5" />
-        </button>
       </div>
     </footer>
   );

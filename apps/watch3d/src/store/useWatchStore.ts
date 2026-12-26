@@ -21,6 +21,8 @@ interface DemoTimelineState {
   isLive: boolean;
 }
 
+export type VideoLayout = 'split' | 'pip' | 'focus' | 'studio';
+
 export type VideoSource =
   | { kind: 'online'; source: OnlineSource }
   | { kind: 'host'; source: PageSource }
@@ -35,12 +37,13 @@ export interface Sources {
 
 interface WatchStoreState {
   sources: Sources;
+  layout: VideoLayout;
+  setLayout: (layout: VideoLayout) => void;
   clockReady: boolean;
   offsetSec: number;
   selectedMapId: string;
   cameraPreset: CameraPreset | null;
   directorEnabled: boolean;
-  directorStatus: string | null;
   renderQuality: RenderQuality;
   roofMode: RoofMode;
   revealLower: boolean;
@@ -99,19 +102,15 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-function directorStatus(enabled: boolean, frame: SandboxFrame | null) {
-  if (!enabled) return null;
-  return frame?.observer ? `OB: ${frame.observer.name}` : '智能导播';
-}
-
 export const useWatchStore = create<WatchStoreState>((set, get) => ({
   sources: { data: null, video: null, auto: false },
+  layout: 'split',
+  setLayout: layout => set({ layout }),
   clockReady: false,
   offsetSec: 0,
   selectedMapId: 'de_mirage',
-  cameraPreset: null,
+  cameraPreset: 'sandbox',
   directorEnabled: false,
-  directorStatus: null,
   renderQuality: DEFAULT_QUALITY,
   roofMode: 'auto',
   revealLower: false,
@@ -129,13 +128,17 @@ export const useWatchStore = create<WatchStoreState>((set, get) => ({
   bridgeVersion: null,
   matchScore: INITIAL_MATCH_SCORE,
   currentFrame: null,
-  statusMessage: '就绪 — 选择直播间或 CSTV 源开始 3D 沙盒观赛',
+  statusMessage: '',
   errorMessage: null,
   mapLoadProgress: null,
   demoTimeline: null,
   connect: (sources, offsetSec = sources.video?.kind === 'online' || sources.video?.kind === 'host'
     ? sources.video.source.startSec : 0) =>
-    set({ sources, offsetSec, statusMessage: '', errorMessage: null }),
+    set(state => ({
+      sources, offsetSec, statusMessage: '', errorMessage: null,
+      layout: !sources.video || sources.video.kind === 'host'
+        || (state.layout === 'studio' && sources.video.kind === 'online') ? 'split' : state.layout,
+    })),
   setClockReady: clockReady => set({ clockReady }),
   setOffsetSec: offsetSec => set({ offsetSec }),
   setRenderQuality: (renderQuality) => set({ renderQuality }),
@@ -153,13 +156,11 @@ export const useWatchStore = create<WatchStoreState>((set, get) => ({
     set({
       cameraPreset,
       directorEnabled: false,
-      directorStatus: null,
     }),
 
   setDirectorEnabled: (directorEnabled) =>
     set((state) => ({
       directorEnabled,
-      directorStatus: directorStatus(directorEnabled, state.currentFrame),
       cameraPreset: directorEnabled ? null : state.cameraPreset,
       floorMode: directorEnabled ? 'auto' : state.floorMode,
     })),
@@ -172,7 +173,7 @@ export const useWatchStore = create<WatchStoreState>((set, get) => ({
   toggleRevealLower: () => set(state => ({ revealLower: !state.revealLower })),
   setFloors: floors => set({ floors }),
   setFloorMode: floorMode => set(typeof floorMode === 'number'
-    ? { floorMode, directorEnabled: false, directorStatus: null } : { floorMode }),
+    ? { floorMode, directorEnabled: false } : { floorMode }),
   setActiveFloor: activeFloor => set({ activeFloor }),
   toggleLabels: () => set((state) => ({ showLabels: !state.showLabels })),
   toggleSightlines: () => set((state) => ({ showSightlines: !state.showSightlines })),
@@ -207,11 +208,10 @@ export const useWatchStore = create<WatchStoreState>((set, get) => ({
     set({ bridgeConnected, bridgeVersion }),
 
   setCurrentFrame: (currentFrame) =>
-    set((state) => ({
+    set({
       currentFrame,
-      directorStatus: directorStatus(state.directorEnabled, currentFrame),
       matchScore: currentFrame ? currentFrame.score : INITIAL_MATCH_SCORE,
-    })),
+    }),
 
   setStatusMessage: (statusMessage) => set({ statusMessage }),
   setErrorMessage: (errorMessage) => set({ errorMessage }),

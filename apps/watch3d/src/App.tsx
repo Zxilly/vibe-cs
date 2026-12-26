@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ControlDock } from './components/ControlDock';
 import { FloorPicker } from './components/FloorPicker';
-import { OnlinePlayer } from './components/OnlinePlayer';
+import { Broadcast } from './components/Broadcast';
 import type { EmbedClock } from './player/EmbedClock';
 import { PANEL_HASH } from './player/platform';
 import { listenToWatchPage } from './player/watchPage';
@@ -26,6 +26,9 @@ export function App() {
   const [xr, setXR] = useState({ supported: false, presenting: false });
   const [xrPending, setXRPending] = useState(false);
   const videoSource = useWatchStore(s => s.sources.video);
+  const layout = useWatchStore(s => s.layout);
+  const hasVideo = videoSource && videoSource.kind !== 'host';
+  const view = hasVideo ? layout : 'map';
 
   const attachClock = useCallback((clock: EmbedClock | null) => {
     streamRef.current?.attachEmbed(clock);
@@ -38,10 +41,19 @@ export function App() {
   }, []);
 
   const resetCamera = useCallback(() => {
-    if (hosted) return selectCameraPreset('sandbox');
-    useWatchStore.getState().setCameraPreset(null);
-    rendererRef.current?.resetCamera();
+    if (useWatchStore.getState().layout === 'studio') {
+      useWatchStore.getState().setCameraPreset(null);
+      rendererRef.current?.resetCamera();
+    } else selectCameraPreset('sandbox');
   }, [selectCameraPreset]);
+
+  const changeLayout = useCallback((next: typeof layout) => {
+    const state = useWatchStore.getState();
+    const fromStudio = state.layout === 'studio';
+    state.setLayout(next);
+    if (next === 'studio') resetCamera();
+    else if (fromStudio) selectCameraPreset('sandbox');
+  }, [resetCamera, selectCameraPreset]);
 
   const seekDemo = useCallback((matchTimeSec: number) => {
     const { demoTimeline, setDemoTimeline } = useWatchStore.getState();
@@ -69,6 +81,7 @@ export function App() {
 
     const initial = useWatchStore.getState();
     scene.setQuality(initial.renderQuality);
+    if (initial.cameraPreset) scene.setCameraPreset(initial.cameraPreset);
     void scene.setMap(initial.selectedMapId);
     scene.setDirectorMode(initial.directorEnabled);
     scene.setRoofCut(initial.roofMode, initial.revealLower);
@@ -107,7 +120,7 @@ export function App() {
         }
         if (video !== prev.sources.video) {
           void controller.loadVideo(video);
-          if (video?.kind === 'online') selectCameraPreset(data ? 'sandbox' : 'stream');
+          if (state.layout !== 'studio' && prev.layout === 'studio') selectCameraPreset('sandbox');
         }
       }
       if (!hosted && state.bridgeConnected && !autoConnectedRef.current) {
@@ -121,8 +134,7 @@ export function App() {
       useWatchStore.getState().setBridgeStatus(Boolean(bridge), bridge?.version ?? null);
     };
     const stopListening = hosted ? listenToWatchPage(attachClock) : undefined;
-    if (hosted) selectCameraPreset('sandbox');
-    else syncBridge();
+    if (!hosted) syncBridge();
     const timer = hosted ? undefined : window.setInterval(syncBridge, 1500);
 
     const onKeyDown = (event: KeyboardEvent) => {
@@ -142,6 +154,9 @@ export function App() {
       }
 
       const store = useWatchStore.getState();
+      if (store.layout === 'focus' && ['Escape', 'Digit2', 'Digit3', 'Digit4', 'KeyR'].includes(event.code)) {
+        store.setLayout('split');
+      }
       switch (event.code) {
         case 'Space':
           if ((hosted || store.sources.video?.kind === 'online') && !store.clockReady && !store.sources.data) return;
@@ -149,7 +164,8 @@ export function App() {
           store.togglePlaying();
           break;
         case 'Digit1':
-          if (!hosted) selectCameraPreset('stream');
+          if (store.layout === 'studio') selectCameraPreset('stream');
+          else if (!hosted && store.sources.video) store.setLayout(store.layout === 'focus' ? 'split' : 'focus');
           break;
         case 'Digit2':
           selectCameraPreset('sandbox');
@@ -211,18 +227,14 @@ export function App() {
   }
 
   return (
-    <div data-watch-panel={hosted || undefined} className="relative h-full w-full overflow-hidden bg-[#05080f]">
+    <div data-watch-panel={hosted || undefined} data-view={view} className="watch-app">
       <ViewportStage
         canvasContainerRef={canvasContainerRef}
-        videoRef={videoRef}
         rendererMounted={rendererMounted}
         onRetryMap={() => void rendererRef.current?.setMap(useWatchStore.getState().selectedMapId)}
       />
-      <TopBar hosted={hosted} />
-      {videoSource?.kind === 'online' && (
-        <OnlinePlayer key={videoSource.source.url} source={videoSource.source} onClock={attachClock}
-          onSelectPreset={selectCameraPreset} />
-      )}
+      <TopBar hosted={hosted} onLayout={changeLayout} />
+      <Broadcast videoRef={videoRef} onClock={attachClock} onLayout={changeLayout} />
       <FloorPicker />
       <ControlDock
         xr={xr}

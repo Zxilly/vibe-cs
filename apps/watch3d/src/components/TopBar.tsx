@@ -1,174 +1,145 @@
-import { useEffect, useRef, useState } from 'react';
-import { AlertCircle, ChevronDown, Download, ExternalLink, HelpCircle, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { useLingui } from '@lingui/react/macro';
+import {
+  AlertCircle, Box, Check, ChevronDown, Columns2, Download, Expand, Globe2, Map, MonitorPlay,
+  PictureInPicture2, Plug, Projector, Shrink, X,
+} from 'lucide-react';
 import { PageSignal, SourcePanel } from './SourcePanel';
-import { useWatchStore } from '../store/useWatchStore';
+import { useMenu } from './useMenu';
+import { useWatchStore, type VideoLayout } from '../store/useWatchStore';
+import { useLanguage } from '../i18n/language';
 import { BRIDGE_LATEST_VERSION, BRIDGE_USERSCRIPT_PATH } from '../types/bridge';
 import { ACTIVE_DUTY_MAPS } from '../types/sandbox';
 
-export function TopBar({ hosted }: { hosted: boolean }) {
-  const [open, setOpen] = useState(false);
-  const [guideOpen, setGuideOpen] = useState(false);
-  const [guideDismissed, setGuideDismissed] = useState(false);
-
-  const video = useWatchStore(s => s.sources.video);
-  const selectedMapId = useWatchStore((s) => s.selectedMapId);
-  const bridgeConnected = useWatchStore((s) => s.bridgeConnected);
-  const bridgeVersion = useWatchStore((s) => s.bridgeVersion);
-  const statusMessage = useWatchStore((s) => s.statusMessage);
-  const errorMessage = useWatchStore((s) => s.errorMessage);
-
-  const headerRef = useRef<HTMLElement>(null);
-  const guideRef = useRef<HTMLElement>(null);
-
+function Notice() {
+  const { t } = useLingui();
+  const status = useWatchStore(s => s.statusMessage);
+  const error = useWatchStore(s => s.errorMessage);
+  const close = () => {
+    const state = useWatchStore.getState();
+    state.setErrorMessage(null);
+    state.setStatusMessage('');
+  };
   useEffect(() => {
-    if (!open && !guideOpen) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      if (guideOpen) setGuideOpen(false);
-      else setOpen(false);
-    };
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as Node | null;
-      if (target === null) return;
-      if (open && headerRef.current && !headerRef.current.contains(target)) {
-        setOpen(false);
-      }
-      if (guideOpen && guideRef.current && !guideRef.current.contains(target)) {
-        setGuideOpen(false);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('pointerdown', onPointerDown);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('pointerdown', onPointerDown);
-    };
-  }, [open, guideOpen]);
-
-  const currentMap = ACTIVE_DUTY_MAPS.find((m) => m.id === selectedMapId);
-  const showToast = Boolean(errorMessage) || (
-    Boolean(statusMessage) && !statusMessage.startsWith('就绪')
-  );
-
+    if (!status || error) return;
+    const id = window.setTimeout(() => useWatchStore.getState().setStatusMessage(''), 4800);
+    return () => window.clearTimeout(id);
+  }, [status, error]);
+  if (!status && !error) return null;
   return (
-    <>
-      <header ref={headerRef} className="pointer-events-none fixed top-5 left-5 z-40 max-md:top-3 max-md:left-3 flex max-w-[calc(100vw-40px)] flex-col items-start gap-2.5">
-      {/* Minimal spatial brand + source trigger pill */}
-      <button
-        type="button"
-        disabled={hosted && !video}
-        onClick={() => setOpen((v) => !v)}
-        aria-expanded={open}
-        aria-label="打开信号源与地图设置"
-        className="pointer-events-auto watch3d-glass flex items-center gap-2.5 rounded-full px-3.5 py-2 text-xs text-white/90 hover:bg-white/10 transition-colors cursor-pointer"
-      >
-        <span className="inline-flex h-2 w-2 rounded-full bg-red-500" />
-        <span className="font-semibold tracking-tight text-white">CS Watch</span>
-        <span className="text-white/25">/</span>
-        <span className="text-white/70">{currentMap?.shortName ?? selectedMapId}</span>
-        <ChevronDown
-          className={`h-3.5 w-3.5 text-white/45 transition-transform ${open ? 'rotate-180' : ''}`}
-        />
-      </button>
+    <div role={error ? 'alert' : 'status'} className="watch-notice">
+      {error ? <AlertCircle size={16} /> : <Check size={16} />}
+      <span>{error || status}</span>
+      <button type="button" aria-label={t`关闭通知`} onClick={close}><X size={15} /></button>
+    </div>
+  );
+}
 
-      {open && <SourcePanel key={video?.kind === 'host' ? video.source.url : ''} close={() => setOpen(false)} />}
-      {!open && video?.kind === 'host' && <PageSignal key={video.source.url} video={video} />}
+function Fullscreen() {
+  const { t } = useLingui();
+  const [active, setActive] = useState(!!document.fullscreenElement);
+  useEffect(() => {
+    const update = () => setActive(!!document.fullscreenElement);
+    document.addEventListener('fullscreenchange', update);
+    return () => document.removeEventListener('fullscreenchange', update);
+  }, []);
+  if (!document.fullscreenEnabled) return null;
+  const label = active ? t`退出全屏` : t`全屏`;
+  return (
+    <button type="button" aria-label={label} title={label} className="watch-icon" onClick={async () => {
+      try {
+        if (document.fullscreenElement) await document.exitFullscreen();
+        else await document.documentElement.requestFullscreen();
+      } catch {
+        useWatchStore.getState().setErrorMessage(t`浏览器未允许全屏显示`);
+      }
+    }}>
+      {active ? <Shrink size={18} /> : <Expand size={18} />}
+    </button>
+  );
+}
 
-      {/* Quiet status / error pill */}
-      {showToast && (
-        <div className="pointer-events-none max-w-sm">
-          {errorMessage ? (
-            <div className="watch3d-glass flex items-center gap-2 rounded-full px-3 py-1.5 text-[11px] text-red-300 border-red-500/30">
-              <AlertCircle className="h-3.5 w-3.5 shrink-0 text-red-400" />
-              <span>{errorMessage}</span>
-            </div>
-          ) : (
-            <div className="watch3d-glass rounded-full px-3 py-1 text-[11px] text-white/65">
-              {statusMessage}
-            </div>
-          )}
-        </div>
-      )}
-      </header>
-
-      {/* Explicit Tampermonkey bridge installation / upgrade guide (top-right) */}
-      {(!bridgeConnected || bridgeVersion !== BRIDGE_LATEST_VERSION) && !hosted && video?.kind !== 'online' && !guideDismissed && (
-        <aside ref={guideRef} className="pointer-events-none fixed top-5 right-5 z-30 max-md:top-3 max-md:right-3 flex flex-col items-end gap-2 max-w-[calc(100vw-2.5rem)]">
-          <div className="pointer-events-auto watch3d-glass flex flex-wrap items-center gap-2 rounded-full pl-3.5 pr-2 py-1.5 text-xs text-white/85">
-            <span className="inline-flex h-2 w-2 rounded-full bg-amber-400 shrink-0" />
-            <span className="text-white/80 max-[880px]:hidden">
-              {bridgeConnected
-                ? `油猴脚本有更新 (${bridgeVersion ?? '旧版'} → v${BRIDGE_LATEST_VERSION}) · 支持在线回放与 Demo 同步`
-                : '安装油猴脚本可同步回放、连接斗鱼和 CSTV'}
-            </span>
-            <a
-              href={BRIDGE_USERSCRIPT_PATH}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-full bg-white hover:bg-white/90 px-3 py-1 text-[11px] font-medium text-black transition-colors max-md:hidden"
-            >
-              <Download className="h-3 w-3" />
-              {bridgeConnected ? `更新脚本 v${BRIDGE_LATEST_VERSION}` : '安装油猴脚本'}
-            </a>
-            <button
-              type="button"
-              onClick={() => setGuideOpen((v) => !v)}
-              aria-expanded={guideOpen}
-              className="inline-flex items-center gap-1 rounded-full bg-white/8 hover:bg-white/15 px-2.5 py-1 text-[11px] text-white/75 hover:text-white transition-colors cursor-pointer"
-            >
-              <HelpCircle className="h-3 w-3" />
-              <span className="hidden md:inline">步骤</span>
-              <span className="md:hidden">{bridgeConnected ? '更新' : '安装'}脚本</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setGuideDismissed(true)}
-              aria-label="暂时隐藏安装提示"
-              className="rounded-full p-1 text-white/40 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
+export function TopBar({ hosted, onLayout }: { hosted: boolean; onLayout: (layout: VideoLayout) => void }) {
+  const { t } = useLingui();
+  const { language, setLanguage, locale } = useLanguage();
+  const { ref, menu, toggle, close } = useMenu<'source' | 'bridge' | 'language' | 'map'>();
+  const { video } = useWatchStore(s => s.sources);
+  const layout = useWatchStore(s => s.layout);
+  const selected = useWatchStore(s => s.selectedMapId);
+  const follows = useWatchStore(s => !!s.currentFrame?.score.mapName);
+  const bridge = useWatchStore(s => s.bridgeVersion);
+  const name = ACTIVE_DUTY_MAPS.find(m => m.id === selected)?.shortName ?? selected;
+  const install = bridge ? t`更新脚本` : t`安装油猴脚本`;
+  const modes = [
+    ['split', t`双屏`, Columns2], ['pip', t`小窗`, PictureInPicture2], ['studio', t`影院`, Projector],
+  ] as const;
+  return (
+    <header className="watch-header" ref={ref}>
+      <div className="watch-bar">
+        {!hosted && <div className="watch-brand"><Box size={25} strokeWidth={2.1} /><strong>Watch3D</strong></div>}
+        <button type="button" aria-label={t`打开信号源与地图设置`} className="watch-action source-switch"
+          aria-expanded={menu === 'source'} disabled={hosted && !video} onClick={() => toggle('source')}>
+          <MonitorPlay size={17} />{t`观赛信号`}<ChevronDown size={14} />
+        </button>
+        <button type="button" className="watch-action map-switch" title={follows ? t`地图跟随比赛` : t`选择地图`}
+          aria-expanded={menu === 'map'} disabled={follows} onClick={() => toggle('map')}>
+          <Map size={16} />{name}{!follows && <ChevronDown size={14} />}
+        </button>
+        <div className="watch-spacer" />
+        {!hosted && video && (
+          <div className="watch-segment layout-switch" role="group" aria-label={t`观赛布局`}>
+            {modes.map(([id, label, Icon]) => id === 'studio' && video.kind === 'online' ? null : (
+              <button key={id} type="button" title={label} aria-label={label} aria-pressed={layout === id}
+                onClick={() => onLayout(id)}><Icon size={16} /><span>{label}</span></button>
+            ))}
           </div>
-
-          {guideOpen && (
-            <div className="pointer-events-auto watch3d-popover w-[332px] max-w-full max-h-[calc(100dvh-80px)] overflow-y-auto rounded-2xl p-4 text-xs text-white/80 flex flex-col gap-2.5">
-              <div className="flex items-center justify-between">
-                <span className="text-[13px] font-medium text-white">3 步安装油猴桥接脚本</span>
-                <button
-                  type="button"
-                  onClick={() => setGuideOpen(false)}
-                  aria-label="关闭安装步骤"
-                  className="rounded-full p-1 text-white/45 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-              <ol className="flex flex-col gap-2 text-[11px] leading-relaxed text-white/70 list-decimal pl-4">
-                <li>
-                  在浏览器安装{' '}
-                  <a
-                    href="https://www.tampermonkey.net/"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-0.5 text-white underline underline-offset-2 hover:text-white/85"
-                  >
-                    Tampermonkey (篡改猴)
-                    <ExternalLink className="h-2.5 w-2.5" />
-                  </a>{' '}
-                  扩展并启用（Chrome / Edge 需在扩展管理页开启“允许用户脚本”或开发者模式）。
-                </li>
-                <li>
-                  <a href={BRIDGE_USERSCRIPT_PATH} target="_blank" rel="noopener noreferrer" className="text-white underline">安装油猴脚本</a>，在弹出的 Tampermonkey 页面点击「安装」。
-                </li>
-                <li>
-                  刷新后，在本页左上角选择信号源，或在 B 站、YouTube、Twitch、斗鱼的观看页点击 Watch3D。
-                </li>
-              </ol>
-            </div>
-          )}
-        </aside>
-      )}
-    </>
+        )}
+        {!hosted && bridge !== BRIDGE_LATEST_VERSION && (
+          <button type="button" className="watch-action bridge-trigger" onClick={() => toggle('bridge')}
+            aria-expanded={menu === 'bridge'} aria-label={install} title={install}>
+            <Plug size={16} /><span>{install}</span>
+          </button>
+        )}
+        <button type="button" className="watch-action locale-switch" title={t`语言`} aria-label={t`语言`}
+          aria-expanded={menu === 'language'} onClick={() => toggle('language')}>
+          <Globe2 size={17} /><span>{locale === 'zh-CN' ? '简体中文' : 'English'}</span><ChevronDown size={13} />
+        </button>
+        {!hosted && <Fullscreen />}
+      </div>
+      {menu === 'source' && <div className="watch-source">
+        <SourcePanel key={video?.kind === 'host' ? video.source.url : ''} close={close} />
+      </div>}
+      {menu === 'map' && <div className="watch-menu map-menu">
+        {ACTIVE_DUTY_MAPS.map(map => (
+          <button type="button" key={map.id} aria-pressed={selected === map.id} disabled={follows} onClick={() => {
+            useWatchStore.getState().setSelectedMapId(map.id);
+            close();
+          }}>
+            {locale === 'zh-CN' ? map.name : map.shortName}{map.id === selected && <Check size={15} />}
+          </button>
+        ))}
+      </div>}
+      {menu === 'language' && <div className="watch-menu language-menu">
+        {([['auto', t`跟随浏览器`], ['zh-CN', '简体中文'], ['en-US', 'English']] as const).map(([id, label]) => (
+          <button type="button" key={id} aria-pressed={language === id} onClick={() => { setLanguage(id); close(); }}>
+            {label}{language === id && <Check size={15} />}
+          </button>
+        ))}
+      </div>}
+      {menu === 'bridge' && <aside className="watch-menu bridge-menu">
+        <strong>Watch3D Bridge <small>v{BRIDGE_LATEST_VERSION}</small></strong>
+        <p>{t`在视频页直接打开沙盘，或让独立播放器与 Demo 同步。`}</p>
+        <ol>
+          <li><a href="https://www.tampermonkey.net/" target="_blank" rel="noreferrer">{t`安装 Tampermonkey`}</a></li>
+          <li>{t`在扩展程序设置里允许用户脚本，然后安装下方脚本。`}</li>
+          <li>{t`刷新观看页，点击右侧的 Watch3D。`}</li>
+        </ol>
+        <a href={BRIDGE_USERSCRIPT_PATH} className="watch-primary" target="_blank" rel="noreferrer">
+          <Download size={15} />{install}
+        </a>
+      </aside>}
+      {menu !== 'source' && video?.kind === 'host' && <PageSignal key={video.source.url} video={video} />}
+      {!menu && <Notice />}
+    </header>
   );
 }

@@ -1,3 +1,4 @@
+import { i18n } from '@lingui/core';
 import type Hls from 'hls.js';
 import mpegts from 'mpegts.js';
 import { getWatch3DBridge } from '../types/bridge';
@@ -21,12 +22,12 @@ export class DouyuPlayer {
   async connect(roomId: string) {
     this.dispose();
     const bridge = getWatch3DBridge();
-    if (!bridge) throw new Error('Watch3D Bridge is not installed');
+    if (!bridge) throw new Error(i18n._('请先安装 Watch3D 桥接脚本'));
     this.request = new AbortController();
     const { signal } = this.request;
     const stream = await bridge.resolveDouyuStream(roomId, { signal });
     signal.throwIfAborted();
-    if (!stream.isLive) throw new Error('Douyu room is offline');
+    if (!stream.isLive) throw new Error(i18n._('斗鱼直播间未开播'));
     const { flvUrl, hlsUrl, headers } = stream;
     if (flvUrl && mpegts.isSupported()) {
       const player = mpegts.createPlayer({ type: 'flv', isLive: true, url: flvUrl }, {
@@ -47,7 +48,7 @@ export class DouyuPlayer {
     } else if (hlsUrl) {
       const { default: HlsCtor } = await import('hls.js');
       signal.throwIfAborted();
-      if (!HlsCtor.isSupported()) throw new Error('No supported Douyu playback format');
+      if (!HlsCtor.isSupported()) throw new Error(i18n._('当前浏览器不支持此斗鱼直播格式'));
       const hls = new HlsCtor({ loader: hlsLoader(bridge, headers), backBufferLength: 360,
         maxBufferLength: 200, maxBufferSize: 0, maxLiveSyncPlaybackRate: 1 });
       this.player = hls;
@@ -56,14 +57,14 @@ export class DouyuPlayer {
       });
       hls.attachMedia(this.video);
       hls.loadSource(hlsUrl);
-    } else throw new Error('No supported Douyu playback format');
+    } else throw new Error(i18n._('当前浏览器不支持此斗鱼直播格式'));
   }
 
   loadLocalVideo(file: File) {
     this.dispose();
     this.request = new AbortController();
     this.video.addEventListener('error', () => this.report(new Error(
-      this.video.error?.message || 'Video playback failed')), { signal: this.request.signal });
+      this.video.error?.message || i18n._('视频播放失败'))), { signal: this.request.signal });
     this.localUrl = URL.createObjectURL(file);
     this.video.src = this.localUrl;
   }

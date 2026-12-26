@@ -1,3 +1,5 @@
+import { i18n } from '@lingui/core';
+
 export type OnlineSource = {
   platform: 'youtube' | 'twitch' | 'bilibili';
   id: string;
@@ -83,7 +85,7 @@ export async function resolveRoom(source: OnlineSource, fetchText: (url: string)
       return { ...source, id: String(room), url: 'https://live.bilibili.com/' + room };
     }
   } catch { /* report the same actionable error for network and invalid responses */ }
-  throw new Error('无法解析 B 站直播短号，请输入完整房间号');
+  throw new Error(i18n._('无法解析 B 站直播短号，请输入完整房间号'));
 }
 
 export function embedUrl(source: OnlineSource, origin: string): string {

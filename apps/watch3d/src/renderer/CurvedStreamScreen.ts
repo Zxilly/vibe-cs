@@ -49,7 +49,7 @@ function standby() {
     ctx.font = '500 24px system-ui, -apple-system, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('未连接直播流', 0, 96);
+    ctx.fillText('Watch3D', 0, 96);
   });
 }
 

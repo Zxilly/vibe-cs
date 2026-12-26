@@ -398,7 +398,7 @@ export class Operator extends Group {
     if (body) this.item.position.copy(body.hand);
     else this.poseFallback(key === 'ct', alive, eye, duck, pitch);
     this.item.visible = alive;
-    if (alive) this.item.sync(assets, player.activeWeapon, player.isShooting, time);
+    if (alive) this.item.sync(assets, player.activeWeapon, player.isShooting, time, player.weaponDefIndex);
     this.vision.scale.set(scoped ? 1500 : 520, scoped ? 14 : 40, scoped ? 32 : 245);
     this.vision.material.color.set(scoped ? 0x2cdfff : color).multiplyScalar(scoped ? 2.5 : 1.2);
     this.vision.material.opacity = scoped ? 0.36 : 0.105;

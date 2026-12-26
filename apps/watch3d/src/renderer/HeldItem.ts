@@ -6,101 +6,9 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { ActorAssets } from './Operator';
 import { radialTexture } from './resources';
 import { ACTOR_SHADOW_LAYER } from './quality';
+import { category, itemKey, type Item } from './itemKey.ts';
 
 // Small, original silhouettes for the replay overlay. Local +X is forward.
-type Item = 'sniper' | 'ak' | 'm4' | 'rifle' | 'pistol' | 'knife' | 'c4' | 'throwable';
-
-const EXPORTED_WEAPONS = new Set([
-  'ak47', 'aug', 'awp', 'bayonet', 'bizon', 'c4', 'cz75a', 'deagle', 'decoy', 'elite',
-  'famas', 'fiveseven', 'flashbang', 'g3sg1', 'galilar', 'glock', 'healthshot', 'hegrenade',
-  'hkp2000', 'incgrenade', 'knife', 'knife_butterfly', 'knife_canis', 'knife_cord', 'knife_css',
-  'knife_falchion', 'knife_flip', 'knife_gut', 'knife_gypsy_jackknife', 'knife_karambit',
-  'knife_kukri', 'knife_m9_bayonet', 'knife_outdoor', 'knife_push', 'knife_skeleton',
-  'knife_stiletto', 'knife_survival_bowie', 'knife_t', 'knife_tactical', 'knife_ursus',
-  'knife_widowmaker', 'knifegg', 'm249', 'm4a1', 'm4a1_silencer', 'mac10', 'mag7', 'molotov',
-  'mp5sd', 'mp7', 'mp9', 'negev', 'nova', 'p250', 'p90', 'revolver', 'sawedoff', 'scar20',
-  'sg556', 'smokegrenade', 'ssg08', 'taser', 'tec9', 'ump45', 'usp_silencer', 'xm1014',
-]);
-
-const WEAPON_ALIASES: Record<string, string> = {
-  m4a1silencer: 'm4a1_silencer',
-  m4a1s: 'm4a1_silencer',
-  m4a4: 'm4a1',
-  uspsilencer: 'usp_silencer',
-  usps: 'usp_silencer',
-  p2000: 'hkp2000',
-  glock18: 'glock',
-  deserteagle: 'deagle',
-  dualberettas: 'elite',
-  berettas: 'elite',
-  cz75: 'cz75a',
-  cz75auto: 'cz75a',
-  r8: 'revolver',
-  r8revolver: 'revolver',
-  zeus: 'taser',
-  zeusx27: 'taser',
-  galil: 'galilar',
-  sg553: 'sg556',
-  scout: 'ssg08',
-  mp5: 'mp5sd',
-  ump: 'ump45',
-  ppbizon: 'bizon',
-  smoke: 'smokegrenade',
-  flash: 'flashbang',
-  he: 'hegrenade',
-  incendiary: 'incgrenade',
-  incendiarygrenade: 'incgrenade',
-  decoygrenade: 'decoy',
-  c4explosive: 'c4',
-  bomb: 'c4',
-  knifet: 'knife_t',
-  karambit: 'knife_karambit',
-  m9bayonet: 'knife_m9_bayonet',
-  butterfly: 'knife_butterfly',
-  butterflyknife: 'knife_butterfly',
-  talon: 'knife_widowmaker',
-  talonknife: 'knife_widowmaker',
-  bowie: 'knife_survival_bowie',
-  bowieknife: 'knife_survival_bowie',
-  huntsman: 'knife_tactical',
-  huntsmanknife: 'knife_tactical',
-  navaja: 'knife_gypsy_jackknife',
-  navajo: 'knife_gypsy_jackknife',
-  shadowdaggers: 'knife_push',
-  daggers: 'knife_push',
-  paracord: 'knife_cord',
-  survivalknife: 'knife_canis',
-  nomadknife: 'knife_outdoor',
-  classicknife: 'knife_css',
-};
-
-function itemKey(name: string) {
-  const raw = name
-    .toLowerCase()
-    .trim()
-    .replace(/^(weapon|item)_/, '')
-    .replace(/[\s-]+/g, '_')
-    .replace(/[^a-z0-9_]/g, '');
-  if (EXPORTED_WEAPONS.has(raw)) return raw;
-  const compact = raw.replace(/_/g, '');
-  if (EXPORTED_WEAPONS.has(compact)) return compact;
-  const aliased = WEAPON_ALIASES[compact];
-  if (aliased) return aliased;
-  if (/knife|bayonet|karambit|daggers/.test(compact)) return 'knife';
-  return raw;
-}
-
-function category(id: string): Item | undefined {
-  if (/awp|ssg08|scout|scar20|g3sg1/.test(id)) return 'sniper';
-  if (id === 'knife' || id === 'knifegg' || id === 'bayonet' || id.startsWith('knife_')) return 'knife';
-  if (/grenade|flashbang|molotov|decoy|healthshot/.test(id)) return 'throwable';
-  if (/c4/.test(id)) return 'c4';
-  if (/glock|usp|p2000|hkp2000|p250|fiveseven|tec9|cz75|deagle|deserteagle|elite|berettas|revolver|taser/.test(id)) return 'pistol';
-  if (id.includes('ak47')) return 'ak';
-  if (id.includes('m4a')) return 'm4';
-  if (/aug|famas|galil|sg55|mp[579]|mac10|p90|ump|bizon|nova|mag7|xm1014|sawedoff|negev|m249/.test(id)) return 'rifle';
-}
-
 function silhouette(item: Item) {
   const parts: BufferGeometry[] = [];
   const steel = 0x38424b, dark = 0x20252d, wood = 0xb36b36;
@@ -171,6 +79,7 @@ export class HeldItem extends Group {
     color: new Color(9, 3.5, .6), blending: AdditiveBlending, depthWrite: false }));
   private active?: Display;
   private itemName = '';
+  private definition?: number;
   private key = '';
   private kind?: Item;
 
@@ -181,10 +90,11 @@ export class HeldItem extends Group {
     this.add(this.flash);
   }
 
-  sync(assets: ActorAssets, name: string, shooting: boolean, time: number) {
-    if (name !== this.itemName) {
+  sync(assets: ActorAssets, name: string, shooting: boolean, time: number, definition?: number) {
+    if (name !== this.itemName || definition !== this.definition) {
       this.itemName = name;
-      this.key = itemKey(name);
+      this.definition = definition;
+      this.key = itemKey(name, definition);
       this.kind = category(this.key);
     }
     const kind = this.kind;

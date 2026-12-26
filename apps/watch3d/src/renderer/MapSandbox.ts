@@ -19,6 +19,7 @@ import { createColorLut } from './shaders/vpost';
 import { detailTextures, type DetailSlot, type DetailSlots, type TextureView } from './detailTextures';
 import { EmptyMapResponse, fetchCachedBuffer } from './mapBuffers';
 import { SurfaceStream, type SurfaceSlots } from './surfaceStream';
+import { loadProfiles } from './surfaceProfiles';
 import { DEFAULT_QUALITY, MAP_SHADOW_LAYER, TRANSLUCENT_LAYER } from './quality';
 import { MAP_WIDTH, MapTransform } from './coords';
 import { disposeTree } from './resources';
@@ -419,6 +420,7 @@ export class MapSandbox {
       const revision = entry.sceneRevision;
       const navMaskPromise = entry.navMaskUrl ? loadNavMask(entry.navMaskUrl, signal, revision) : Promise.resolve(undefined);
       const gltfUrl = new URL(entry.glbUrl, window.location.href).href;
+      const profilesPromise = loadProfiles(gltfUrl, revision, signal);
       const lut = entry.lighting.colorLut;
       if (lut) {
         // Grade independently of geometry and detail downloads, including on Low.
@@ -509,6 +511,7 @@ export class MapSandbox {
       }));
       gltf = await loader.parseAsync(bytes, baseDir.href);
       for (const url of blobUrls.splice(0)) URL.revokeObjectURL(url);
+      const profiles = await profilesPromise;
       signal.throwIfAborted();
       const { scene } = gltf;
       textures[scene.userData.lightMap].channel = 1;
@@ -548,6 +551,7 @@ export class MapSandbox {
             detailSlot?.occlusionTexture?.texCoord ?? 0,
             detailSlot?.normalTexture?.texCoord ?? 0,
             infernoFinish(id, revision, detailSlot),
+            detailSlot ? profiles[detailSlot.material] : undefined,
           );
           if (detailSlot) {
             detail.materials.set(nodeMat, detailSlot);

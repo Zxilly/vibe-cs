@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { gzipSync } from 'node:zlib';
 import {
   BufferAttribute, CustomBlending, DirectionalLight, Group, Mesh, MeshStandardMaterial, OneFactor,
   OneMinusSrcAlphaFactor, PerspectiveCamera, PlaneGeometry, Scene, Texture, WebGPURenderer, WGSLNodeBuilder,
 } from 'three/webgpu';
 import { lights } from 'three/tsl';
 import { MapEffects } from '../src/renderer/MapEffects.ts';
+import { decodeProfiles, loadProfiles } from '../src/renderer/surfaceProfiles.ts';
 import { createDioramaCutUniforms } from '../src/renderer/shaders/dioramaCut.ts';
 import { createSource2MapMaterial, infernoFinish } from '../src/renderer/shaders/source2Map.ts';
 
@@ -126,6 +128,61 @@ test('Source 2 filters normal-map highlights with a single roughness assignment 
     assert.match(wgsl, /SpecularColorBlended = mix\(.*Metalness/);
     assert.match(wgsl, /DiffuseContribution = .*1\.0 - Metalness/);
   }
+});
+
+test('surface response packs bind only to the map revision and drop malformed rows', async () => {
+  const plain = { slope: 1.15, ao: 0, tint: [.5, 0, 0, .3] };
+  const bytes = gzipSync(JSON.stringify({ revision: 'abc', materials: [
+    plain, null, { slope: 1, ao: 0, tint: [0] }, { slope: 1, ao: 0, layers: [{}], amount: 1 },
+  ] }));
+  assert.deepEqual(await decodeProfiles(bytes, 'abc'), [plain, undefined, undefined, undefined]);
+  await assert.rejects(decodeProfiles(bytes, 'def'), /Invalid map/);
+});
+
+test('VPK material masks, AO and both height models reuse the exported texture taps', () => {
+  const band = { height: [.25, .5, .15, 0], mask: [.1, 0, .1, .8], range: [2, .5, .1, 0],
+    levels: [0, 1, 1, 1], color: [1, 0, 1, 1], overlay: [1, 1, 1, 0], correct: null };
+  const cut = createDioramaCutUniforms();
+  const effects = new MapEffects();
+  const make = (count, profile) => createSource2MapMaterial(
+    new MeshStandardMaterial({ map: new Texture() }),
+    { mode: count ? 'paint' : 'base', layer: count > 1 ? 0 : null, third: count > 2 ? 1 : null,
+      tones: [], vertexLight: true, alpha: 'Opaque', specular: [false, false] },
+    [new Texture(), new Texture()], new Group(), { sunShadow: { min_roughness: .04 } },
+    cut, effects, 0, 0, undefined, profile,
+  );
+  const taps = mat => shader(mat).fragmentShader.match(/textureSample\(/g).length;
+  for (const count of [1, 2, 3]) {
+    const profile = { ao: 0, slope: 1.25, signed: false, amount: 1, layers: Array(count).fill(band) };
+    const relief = make(count, profile);
+    const signed = make(count, { ...profile, signed: true });
+    assert.equal(relief.s2Slope, 1.25);
+    assert.deepEqual(relief.s2Height0.toArray(), band.height);
+    assert.notEqual(relief.colorNode, signed.colorNode);
+    assert.equal(relief.colorNode, make(count, { ...profile, slope: 1.75 }).colorNode);
+    assert.equal(taps(relief), taps(make(count)));
+    assert.equal(taps(signed), taps(relief));
+    if (count > 1) assert.match(shader(signed).fragmentShader, /0\.78/);
+  }
+  const masked = make(0, { tint: [.2, .3, 0, .5], ao: 0, slope: 1 });
+  assert.equal(taps(masked), taps(make(0)));
+  assert.notEqual(masked.colorNode, make(0).colorNode);
+  const blend = make(2, { ao: 0, slope: 1, blend: { threshold: [.3, .4, 0, 0], red: [.9, 0, 0, 0],
+    upper: true, softness: -1, border: { tint: [.5, .45, .4], offset: -.1, softness: .3, strength: .7 } } });
+  assert.equal(taps(blend), taps(make(2)));
+  assert.deepEqual(blend.s2Border.toArray(), [.5, .45, .4, .7]);
+  assert.deepEqual(blend.s2Blend.toArray(), [-1, 1, -.1, .3]);
+});
+
+test('a stalled surface pack cannot block map loading after timeout', async t => {
+  const stop = new AbortController();
+  t.mock.method(AbortSignal, 'timeout', () => stop.signal);
+  t.mock.method(globalThis, 'fetch', () => {
+    queueMicrotask(() => stop.abort());
+    return new Promise(() => {});
+  });
+  const rows = await loadProfiles('https://example.invalid/maps/scene.gltf', 'abc', new AbortController().signal);
+  assert.deepEqual(rows, []);
 });
 
 test('glass shares a shader across authored opacity ranges and preserves reflection on clean panes', () => {

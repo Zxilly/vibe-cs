@@ -16,6 +16,7 @@ import {
 } from 'three/tsl';
 import type { MapLighting } from '../../types/sandbox';
 import type { MapEffects, Water } from '../MapEffects';
+import type { SurfaceProfile } from '../surfaceProfiles.ts';
 import { createDioramaMaskNode, createSightlineMask, UNBOUNDED_Z, type DioramaCutUniforms } from './dioramaCut.ts';
 
 export interface Source2Surface {
@@ -38,6 +39,8 @@ export interface Source2Surface {
 }
 
 interface SharedNodes {
+  layeredPaint: boolean;
+  materialOcclusion: Node<'float'>;
   transmitSun: boolean;
   reflectionSky?: Node<'vec3'>;
   colorNode: any;
@@ -179,7 +182,16 @@ class Source2Lighting extends PhysicalLightingModel {
     const sun = incident.mul(nDotL);
     if (this.nodes.reflectionSky) this.sunlight = sun;
     const diffuse = input.reflectedLight.directDiffuse as Node<'vec3'>;
-    diffuse.addAssign(sun.mul(diffuseContribution));
+    if (this.nodes.layeredPaint) {
+      // Diffuse sunlight passes through the finish twice. Attenuate
+      // both the incident and outgoing rays with rough Schlick Fresnel
+      // instead of adding a full diffuse lobe beneath the highlights.
+      const edge = max(float(.04), roughness.oneMinus());
+      const transmit = (cosine: Node<'float'>) =>
+        mix(float(.96), edge.oneMinus(), pow(clamp(cosine.oneMinus(), 0, 1), 5));
+      const nv = dot(normalView, positionViewDirection);
+      diffuse.addAssign(sun.mul(diffuseContribution).mul(transmit(nv)).mul(transmit(nDotL)));
+    } else diffuse.addAssign(sun.mul(diffuseContribution));
     if (this.nodes.transmitSun) {
       // As in map_full.wgsl, a thin leaf transmits sunlight through its
       // geometric back face. The mapped normal still shades the front.
@@ -219,18 +231,22 @@ class Source2Lighting extends PhysicalLightingModel {
       indirect.assign(diffuseContribution.mul(bakedRgb));
       if (this.nodes.reflectionSky && this.sunlight) {
         // map_full.wgsl normalizes local reflections by the sum of direct
-        // and indirect irradiance. Our environment is sky-only. On upward
-        // faces use the lit/sky ratio to temper blue glare under cover.
+        // and indirect irradiance. Our environment is sky-only. Use the
+        // lit/sky ratio to temper blue glare on occluded walls as well.
         const incoming = bakedRgb.add(this.sunlight);
         const scale = min(float(1.75).div(max(length(incoming), 1e-4)), 1);
         const env = reflectedLight.indirectSpecular as Node<'vec3'>;
         const skyWeight = clamp(incoming.div(max(this.nodes.reflectionSky, vec3(.001))), 0, 1);
-        const exposure = mix(vec3(1), skyWeight, clamp(normalLocal.z, 0, 1));
+        // Rough, pigmented surfaces tint the local bounce. For neutral
+        // walls, retain the ambient component from both hemispheres.
+        const chroma = max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b))
+          .sub(min(diffuseColor.r, min(diffuseColor.g, diffuseColor.b)));
+        const exposure = mix(vec3(1), skyWeight, clamp(normalLocal.z.add(chroma.mul(3)), 0, 1));
         env.mulAssign(incoming.mul(scale).mul(normalize(bakedRgb.add(.001)).mul(.5).add(1)).mul(exposure));
       }
     }
     const directSpec = reflectedLight.directSpecular as Node<'vec3'>;
-    if (!this.surface.generic || this.surface.specular[0]) directSpec.mulAssign(materialAO);
+    if (!this.surface.generic || this.surface.specular[0]) directSpec.mulAssign(this.nodes.materialOcclusion);
     else directSpec.assign(vec3(0));
   }
 }
@@ -324,7 +340,8 @@ function matTexRef(property: string, fallback: Texture, getUV?: () => any): any 
   return getUV ? ref.context({ getUV }) : ref;
 }
 
-function applyToneRef(rgb: any, prefix: 's2Tone0' | 's2Tone1' | 's2Tone2') {
+type Tone = `s2${'Tone' | 'Correct'}${0 | 1 | 2}`;
+function applyToneRef(rgb: any, prefix: Tone) {
   const c = vec4(rgb.rgb, 1);
   const r0 = matVec4Ref(`${prefix}0`, IDENTITY_ROW0);
   const r1 = matVec4Ref(`${prefix}1`, IDENTITY_ROW1);
@@ -334,7 +351,7 @@ function applyToneRef(rgb: any, prefix: 's2Tone0' | 's2Tone1' | 's2Tone2') {
 
 function assignToneRows(
   target: Record<string, unknown>,
-  prefix: 's2Tone0' | 's2Tone1' | 's2Tone2',
+  prefix: Tone,
   rows: number[] | undefined,
 ) {
   if (rows && rows.length >= 12) {
@@ -367,6 +384,10 @@ export function infernoFinish(map: string, revision: string,
 }
 
 interface SharedTemplateOpts {
+  blend: boolean;
+  response: boolean;
+  signed: boolean;
+  hasTintMask: boolean;
   finish: SurfaceFinish;
   kind: 'base' | 'paint' | 'decal' | 'decalMul' | 'glassLayered';
   hasLayer: boolean;
@@ -380,6 +401,98 @@ interface SharedTemplateOpts {
   hasAlphaTest: boolean;
   hasGlass: boolean;
   filterNormals: boolean;
+}
+
+// The compact map already has albedo, cavity and roughness. The companion
+// table fits height and tint against those channels in the original VPK,
+// so recovering either response requires no extra samplers.
+const LUMA = vec3(.2126, .7152, .0722);
+function predictors(raw: Node<'vec4'>, r: Node<'float'>) {
+  return vec4(dot(raw.rgb, LUMA), raw.a, r, 1);
+}
+
+function layerColor(index: 0 | 1 | 2, raw: Node<'vec4'>, r: Node<'float'>, instance: Node<'vec3'>) {
+  const inputs = predictors(raw, r);
+  const ref = (field: string) => matVec4Ref(`s2${field}${index}`, IDENTITY_ROW0) as Node<'vec4'>;
+  const mask = clamp(dot(inputs, ref('Mask')), 0, 1);
+  const height = clamp(dot(inputs, ref('Height')), 0, 1);
+  const params = ref('Color');
+  const albedo = mix(applyToneRef(raw, `s2Correct${index}`), applyToneRef(raw, `s2Tone${index}`), mask);
+  // map_full.wgsl::hb_layer_albedo preserves brightness when tinting a
+  // wall. The exported vertex color already folds in model_tint_amount.
+  const amount = mask.mul(params.x).mul(min(instance.r, min(instance.g, instance.b)).oneMinus());
+  const hue = normalize(max(instance, vec3(.001)));
+  const luma = dot(albedo, LUMA);
+  const level = min(luma.div(dot(hue, LUMA)), luma.mul(3).mul(max(instance.r, max(instance.g, instance.b))));
+  const multiplier = ref('Overlay');
+  const strength = mix(float(1), select(multiplier.w.greaterThan(0), mask, mask.oneMinus()), multiplier.w.abs());
+  const color = clamp(mix(albedo, hue.mul(level), amount), 0, 1).mul(mix(vec3(1), multiplier.rgb, strength));
+  const levels = ref('Levels');
+  const occlusion = mix(levels.x, levels.z, pow(max(raw.a, .0001), levels.y));
+  return { color, height, params, range: ref('Range'), occlusion, hasAO: levels.w };
+}
+
+type Band = ReturnType<typeof layerColor>;
+
+// Source 2 has two paint systems. A signed band adds the painted height
+// to the preceding layer. The earlier relief model uses overlapping
+// ranges, and the direction of the upper slope depends on softness.
+function layerWeight(signed: boolean, base: Band, top: Band, under: Node<'float'>,
+  paint: Node<'float'>, softness: Node<'float'>) {
+  const p = clamp(paint.mul(1.1).sub(.05), 0, 1);
+  const band = top.range;
+  const soft = clamp(softness.add(band.z), .0001, 1);
+  const upper = top.height.sub(band.y);
+  const mask = mix(.5, top.height, band.w).mul(2);
+  if (signed) {
+    const height = upper.mul(band.x).add(p.mul(2).sub(1));
+    const diff = height.sub(under.mul(top.params.w));
+    const quarter = soft.mul(.25), edge = quarter.add(.02);
+    const high = clamp(p.add(diff.mul(.1)).add(quarter).sub(.78).div(edge), 0, 1);
+    const low = clamp(p.add(diff.mul(.05)).sub(.05).div(edge), 0, 1);
+    const cross = clamp(diff.div(soft.mul(2)).add(.5), 0, 1);
+    const weight = clamp(mix(cross, 1, high).mul(low).mul(mask), 0, 1);
+    return { weight, carry: mix(under, max(under, height), weight) };
+  }
+  const scale = base.range.x.add(soft);
+  const full = band.x.add(soft);
+  const low = base.range.y.mul(scale).negate().sub(band.y.oneMinus().mul(full)).sub(soft);
+  const high = base.range.y.oneMinus().mul(scale).add(band.y.mul(full));
+  const height = mix(low, high, p).add(upper.mul(band.x.sub(soft)));
+  const peak = max(under, height);
+  const a = max(under.sub(peak).add(soft), 0);
+  const b = max(height.sub(peak).add(soft), 0);
+  const weight = clamp(b.div(a.add(b).add(.0001)).mul(mask), 0, 1);
+  return { weight, carry: peak };
+}
+
+function paintLayers(opts: SharedTemplateOpts, base: Node<'vec4'>, detail: Node<'vec4'>, tint: Node<'vec3'>) {
+  const ground = layerColor(0, base, detail.a, tint);
+  let color = ground.color;
+  let occlusion = mix(materialAO, ground.occlusion, ground.hasAO);
+  let alpha = base.a;
+  if (opts.hasLayer) {
+    const paint = attribute('_paint', 'vec4');
+    const coords = attribute('_layers', 'vec4');
+    const delta = ground.height.sub(ground.range.y);
+    let carry = delta.mul(ground.range.x);
+    const compose = (index: 1 | 2, sample: Node<'vec4'>, fraction: Node<'float'>) => {
+      const top = layerColor(index, sample, float(0), tint);
+      if (index === 1 && !opts.signed) {
+        carry = delta.mul(ground.range.x.add(clamp(paint.a.add(top.range.z), .0001, 1)));
+      }
+      const result = layerWeight(opts.signed, ground, top, carry, fraction, paint.a);
+      carry = result.carry;
+      const weight = select(result.weight.greaterThan(.05), result.weight, float(0));
+      const overlay = pow(max(top.color, vec3(.0001)), vec3(1 / 2.2)).mul(2);
+      color = mix(color.mul(mix(vec3(1), overlay, weight.mul(top.params.y))), top.color, weight.mul(top.params.z));
+      occlusion = mix(occlusion, top.occlusion, weight.mul(top.hasAO));
+      alpha = mix(alpha, sample.a, weight);
+    };
+    compose(1, matTexRef('s2LayerMap', NEUTRAL_WHITE_TEX, () => coords.xy), paint.x);
+    if (opts.hasThird) compose(2, matTexRef('s2ThirdMap', NEUTRAL_WHITE_TEX, () => coords.zw), paint.y);
+  }
+  return { color, alpha, occlusion };
 }
 
 function getSharedMapNodes(
@@ -396,15 +509,19 @@ function getSharedMapNodes(
   const existing = cache.get(key);
   if (existing) return existing;
 
-  // The compact stone normal maps have half the colour tile resolution.
-  // Restore slope contrast before evaluating both the directional lightmap
-  // and the sun. Leave the packed roughness and geometric normals alone.
+  // Recover measured normal variance before evaluating the directional
+  // lightmap and sun, leaving the packed roughness unchanged.
   const detail: Node<'vec4'> = matTexRef('normalMap', NEUTRAL_NORMAL[opts.normalTexCoord]);
   const transmitSun = opts.finish === 'flowers';
   const stone = opts.finish === 'masonry' || opts.finish === 'stucco' || opts.finish === 'plaster';
-  const boost = opts.finish === 'plaster' ? 1.5 : 2;
-  const normalSample = stone || opts.finish === 'trim' ? vec4(detail.xy.sub(.5).mul(boost).add(.5), detail.zw) : detail;
+  const boost = matFloatRef('s2Slope', 1) as Node<'float'>;
+  const normalSample = vec4(detail.xy.sub(.5).mul(boost).add(.5), detail.zw);
   const tint = attribute('color', 'vec4');
+  let materialOcclusion: Node<'float'> = materialAO;
+  if (opts.generic) {
+    const scale = matFloatRef('s2AOScale');
+    materialOcclusion = select(scale.greaterThan(0), clamp(mix(float(1), materialAO.mul(2), scale), 0, 1), materialAO);
+  }
 
   let composedRgb: any;
   let composedAlpha: any;
@@ -421,15 +538,34 @@ function getSharedMapNodes(
     composedRgb = baseSample.rgb.mul(materialColor.rgb);
     composedAlpha = baseSample.a;
 
-    if (opts.kind === 'paint') {
+    if (opts.response) {
+      const layers = paintLayers(opts, vec4(baseSample), detail, tint.rgb);
+      composedRgb = layers.color.mul(materialColor.rgb);
+      composedAlpha = layers.alpha;
+      materialOcclusion = layers.occlusion;
+    } else if (opts.kind === 'paint') {
       composedRgb = applyToneRef(composedRgb, 's2Tone0');
       if (opts.hasLayer) {
         const layerAttr = attribute('_layers', 'vec4');
-        const paintAttr = attribute('_paint', 'vec2');
+        const paintAttr = attribute('_paint', 'vec4');
         const upper = matTexRef('s2LayerMap', NEUTRAL_WHITE_TEX, () => layerAttr.xy);
         const upperRgb = applyToneRef(upper.rgb, 's2Tone1');
-        composedRgb = mix(composedRgb, upperRgb, paintAttr.x);
-        composedAlpha = mix(composedAlpha, upper.a, paintAttr.x);
+        if (opts.blend) {
+          const params = matVec4Ref('s2Blend', IDENTITY_ROW0) as Node<'vec4'>;
+          const edge = matVec4Ref('s2Border', IDENTITY_ROW0) as Node<'vec4'>;
+          const inputs = predictors(mix(vec4(baseSample), vec4(upper), params.y), float(0));
+          const threshold = clamp(dot(inputs, matVec4Ref('s2Threshold', IDENTITY_ROW0)), 0, 1);
+          const red = clamp(dot(inputs, matVec4Ref('s2Red', IDENTITY_ROW0)), 0, 1);
+          const width = select(params.x.lessThan(0), max(paintAttr.a, .1),
+            select(params.x.equal(0), max(red, .02), params.x));
+          const w = smoothstep(threshold.sub(width), threshold.add(width), paintAttr.x);
+          const rim = smoothstep(0, params.w, w.sub(.5).add(params.z).abs()).oneMinus();
+          composedRgb = mix(composedRgb, upperRgb, w).mul(mix(vec3(1), edge.rgb, edge.a.mul(rim)));
+          composedAlpha = mix(composedAlpha, upper.a, w);
+        } else {
+          composedRgb = mix(composedRgb, upperRgb, paintAttr.x);
+          composedAlpha = mix(composedAlpha, upper.a, paintAttr.x);
+        }
         if (opts.hasThird) {
           const topLayer = matTexRef('s2ThirdMap', NEUTRAL_WHITE_TEX, () => layerAttr.zw);
           const topRgb = applyToneRef(topLayer.rgb, 's2Tone2');
@@ -479,14 +615,19 @@ function getSharedMapNodes(
   if (bakedRgb) {
     const sky = effects.uSkyColor.mul(clamp(normalLocal.z.mul(-0.5).add(0.5), 0, 1));
     // The two sides of a leaf share the same baked sample and sun mask.
-    bakedRgb = transmitSun ? bakedRgb.mul(materialAO) :
-      select(frontFacing, bakedRgb.mul(materialAO), select(outside, sky, vec3(0.16)));
+    bakedRgb = transmitSun ? bakedRgb.mul(materialOcclusion) :
+      select(frontFacing, bakedRgb.mul(materialOcclusion), select(outside, sky, vec3(0.16)));
   }
   const smokeVis = getSmokeVisibility(effects);
   const visibility = transmitSun ? bakedAlpha : select(frontFacing, bakedAlpha, select(outside, float(1), float(0)));
   const sunVisibility = clamp(visibility.mul(smokeVis), 0, 1);
   let pigment = tint.rgb;
-  if (opts.finish === 'flowers') {
+  if (opts.response) {
+    pigment = vec3(1);
+  } else if (opts.hasTintMask) {
+    const mask = dot(predictors(vec4(composedRgb, composedAlpha), float(0)), matVec4Ref('s2Tint', IDENTITY_ROW0));
+    pigment = mix(vec3(1), tint.rgb, clamp(mask, 0, 1));
+  } else if (opts.finish === 'flowers') {
     // The authored red tint is for the petals. Green texels are leaves.
     const green = smoothstep(-.006, .036, composedRgb.g.sub(composedRgb.r));
     pigment = mix(tint.rgb.mul(1.55), vec3(1.33, 1.39, .68), green);
@@ -517,7 +658,7 @@ function getSharedMapNodes(
     }
   }
   let colorNode = composedRgb.mul(pigment);
-  if (stone) {
+  if (stone && !opts.response) {
     // These opaque tiles also carry cavity detail in their colour alpha.
     // Limit darkening to the deep seams, preserving the broad AO gradient.
     colorNode = colorNode.mul(clamp(composedAlpha.mul(1.07), .5, 1));
@@ -552,8 +693,8 @@ function getSharedMapNodes(
   const maskNode = maskShadowNode.and(createSightlineMask(diorama));
   const built: SharedNodes = {
     colorNode, normalNode, roughnessNode, metalnessNode, bakedRgb, sunVisibility, opacityNode, maskNode, maskShadowNode,
-    transmitSun,
-    reflectionSky: stone || opts.finish === 'trim' ? effects.uSkyColor : undefined,
+    transmitSun, materialOcclusion, layeredPaint: opts.response || opts.blend,
+    reflectionSky: stone || opts.finish === 'trim' || opts.response || opts.blend ? effects.uSkyColor : undefined,
   };
   cache.set(key, built);
   return built;
@@ -571,6 +712,7 @@ export function createSource2MapMaterial(
   aoTexCoord = 0,
   normalTexCoord = 0,
   finish?: SurfaceFinish,
+  profile?: SurfaceProfile,
 ): MeshStandardNodeMaterial {
   const mat = new MeshStandardNodeMaterial();
   const bag = mat as unknown as Record<string, unknown>;
@@ -657,6 +799,29 @@ export function createSource2MapMaterial(
 
   const hasLayerTex = layer !== null && Boolean(textures[layer]);
   const hasThirdTex = third !== null && Boolean(textures[third]);
+  const response = surface.mode === 'paint' && profile?.layers?.length === 1 + Number(hasLayerTex) + Number(hasThirdTex);
+  const signed = response && !!profile?.signed;
+  const blend = !!profile?.blend;
+  const hasTintMask = !!profile?.tint;
+  bag.s2Slope = profile?.slope ?? (finish === 'plaster' ? 1.5 : finish && !['render', 'flowers'].includes(finish) ? 2 : 1);
+  bag.s2AOScale = profile?.ao ?? 0;
+  if (profile?.tint) bag.s2Tint = new Vector4(...profile.tint);
+  if (profile?.blend) {
+    const { threshold, red, upper, softness, border } = profile.blend;
+    bag.s2Threshold = new Vector4(...threshold);
+    bag.s2Red = new Vector4(...red);
+    bag.s2Blend = new Vector4(softness, Number(upper), border?.offset ?? 0, Math.max(border?.softness ?? 0, .02));
+    bag.s2Border = border ? new Vector4(...border.tint, border.strength) : new Vector4(1, 1, 1, 0);
+  }
+  if (response) profile.layers?.forEach((band, i) => {
+    assignToneRows(bag, `s2Correct${i as 0 | 1 | 2}`, band.correct ?? undefined);
+    bag[`s2Height${i}`] = new Vector4(...band.height);
+    bag[`s2Mask${i}`] = new Vector4(...band.mask);
+    bag[`s2Range${i}`] = new Vector4(...band.range);
+    bag[`s2Color${i}`] = new Vector4(...band.color);
+    bag[`s2Levels${i}`] = new Vector4(...band.levels);
+    bag[`s2Overlay${i}`] = new Vector4(...band.overlay);
+  });
   let kind: SharedTemplateOpts['kind'] = 'base';
   if (surface.mode === 'paint') {
     kind = 'paint';
@@ -685,6 +850,7 @@ export function createSource2MapMaterial(
   const filterNormals = mat.lights && !surface.generic && !glass && source.name !== 'csgo_foliage' &&
     source.roughness === 1;
   const key = [
+    Number(response), Number(signed), Number(hasTintMask), Number(blend),
     kind,
     finish,
     kind === 'base' ? Number(Boolean(source.map)) : Number(hasLayerTex),
@@ -705,6 +871,7 @@ export function createSource2MapMaterial(
   ].join(':');
 
   const shared = getSharedMapNodes(key, {
+    response, signed, hasTintMask, blend,
     kind,
     finish,
     hasLayer: hasLayerTex,

@@ -1,10 +1,20 @@
-import { Flame, Skull, Syringe } from 'lucide-react';
+import { Skull, Syringe } from 'lucide-react';
 import { category } from '../renderer/itemKey';
 
 // Silhouettes shared by the spectator HUD and event feed.
 export function ItemIcon({ item }: { item: string }) {
   const kind = category(item);
-  if (/molotov|inferno|incgrenade/.test(item)) return <Flame size={15} />;
+  if (item === 'incgrenade') return (
+    <svg viewBox="0 0 15 24" width="11" height="17" fill="currentColor">
+      <path fillRule="evenodd" d="M4 1h6l4 6v8h-1V8l-4-5v2l3 1v16l-1 1H3l-1-1V6l3-1V3H4ZM7 8c-1 3-4 5-3 8a3 3 0 0 0 6 0q1-2-1-5l-1 2q0-4-1-5Zm-4 12h8v1H3Z" />
+      <path d="M6 17q0-1 1-2l1 2a1 1 0 0 1-2 0Z" />
+    </svg>
+  );
+  if (item === 'molotov' || item === 'inferno') return (
+    <svg viewBox="0 0 18 24" width="12" height="17" fill="currentColor">
+      <path d="M7 2h4v5c0 4 4 4 4 8v8H3v-8c0-4 4-4 4-8ZM8 2q1-4 7 0l2 4-5-3Z" />
+    </svg>
+  );
   if (kind === 'c4') return (
     <svg viewBox="0 0 32 20" width="23" height="15" fill="currentColor" aria-hidden="true">
       <path fillRule="evenodd" d="M1 4h30v14H1Zm4 3v7h8V7Zm13-1v2h10V6Zm0 4v2h2v-2Zm4 0v2h2v-2Zm4 0v2h2v-2Zm-8 4v2h2v-2Zm4 0v2h2v-2Zm4 0v2h2v-2Z" />
@@ -12,9 +22,15 @@ export function ItemIcon({ item }: { item: string }) {
     </svg>
   );
   if (item === 'healthshot') return <Syringe size={16} />;
-  if (/flash|decoy/.test(item)) return (
+  if (item === 'decoy') return (
     <svg viewBox="0 0 16 20" width="14" height="18" fill="currentColor">
       <path fillRule="evenodd" d="M4 1h7l3 5v2l-4-5v2h1v2h1v12H3V7h1V5h1V3H4ZM5 9v3h1V9Zm4 0v3h1V9Zm-4 5v3h1v-3Zm4 0v3h1v-3Z" />
+    </svg>
+  );
+  if (item === 'flashbang') return (
+    <svg viewBox="0 0 19 24" width="13" height="18" fill="currentColor">
+      <path fillRule="evenodd" d="M6 1h6l5 5v7h-1V7l-5-4v3h2v16H5V6h2V3H6ZM7 9v4h1V9Zm3 0v4h1V9Zm-3 6v4h1v-4Zm3 0v4h1v-4Z" />
+      <path d="M5 7 2 5l1 5-3 1 4 3-2 5 4-2 2 7 3-5 5 3-1-5 4-3-5-2 5-6-6 2v13H5Z" />
     </svg>
   );
   if (/smoke/.test(item)) return (
@@ -64,8 +80,9 @@ export function ItemIcon({ item }: { item: string }) {
   );
   if (!kind) return <Skull size={14} />;
   if (kind === 'ak') return (
-    <svg viewBox="0 0 40 16" width="38" height="15" fill="currentColor">
-      <path fillRule="evenodd" d="M1 6h7l2-2h4V3h6v1h3V3h5v1h3v2h4V3h1v3h3v2h-9v1h-6l2 3 3 2-2 2-4-2-3-5h-2l-4 2-1 4h-3l1-6H8l-7 4Zm13 2v2l3-1V8Z" />
+    <svg viewBox="0 0 94 30" width="38" height="14" fill="currentColor">
+      <path fillRule="evenodd" d="M1 8 20 6l6-1h4l2-2h11V2h4v1h4l4 2h12V4h7l1 3h10l2-6h2v6h4v3h-8V9H75l-3 2h-5l-1 1-14-1-1 4 3 6 4 4-4 4q-9-6-10-16h-4l-2 3h-8l-5 8-5-2 4-9h-3L1 20Zm31 4-1 3h6l2-3h-5l1 2-2-1v-1Z" />
+      <path d="M70 5h10l2 2H71ZM17 5l4-1 2 2Z"/>
     </svg>
   );
   if (kind === 'm4') return (

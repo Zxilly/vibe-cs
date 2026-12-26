@@ -84,7 +84,8 @@ export function ReplayEvents({ timeline, seek, preset, history, killsOnly, close
           const alternate = kill ? t`阵亡视角` : t`落点`;
           const involved = viewer && (viewer === event.playerId || (event.kind === 'kill' && viewer === event.victimId));
           return (
-            <li key={event.id} data-involved={involved || undefined}>
+            <li key={event.id} data-involved={involved || undefined}
+              style={killsOnly && !history ? { opacity: Math.min(1, (6 - (now - event.time)) * 2) } : undefined}>
               {history && <small>R{event.round} · {timecode(event.time - origin)}</small>}
               <span className="replay-name" data-team={event.team} title={event.name}>{event.name}</span>
               <span className="replay-item" title={label} role="img" aria-label={label}>

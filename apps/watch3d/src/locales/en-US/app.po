@@ -98,12 +98,12 @@ msgstr "Could not load {0}"
 msgid "{0} 张地图"
 msgstr "{0} maps"
 
-#: src/components/Inventory.tsx:25
-#: src/components/PlayerHud.tsx:72
+#: src/components/Inventory.tsx:30
+#: src/components/PlayerHud.tsx:119
 msgid "{owner} 的"
 msgstr "{owner}'s"
 
-#: src/components/ObserverScore.tsx:70
+#: src/components/ObserverScore.tsx:72
 msgid "{teamName} 赢得回合胜利"
 msgstr "{teamName} win the round"
 
@@ -438,9 +438,9 @@ msgstr "Replay index"
 msgid "回放索引 · 玩机器 / 官方"
 msgstr "Replays · Wanjiqi / Official"
 
-#: src/components/ReplayEvents.tsx:96
-#: src/components/ReplayEvents.tsx:96
 #: src/components/ReplayEvents.tsx:97
+#: src/components/ReplayEvents.tsx:97
+#: src/components/ReplayEvents.tsx:98
 msgid "回看"
 msgstr "Replay"
 
@@ -485,7 +485,7 @@ msgstr "Following the match map"
 msgid "地图选择"
 msgstr "Select map"
 
-#: src/components/PlayerHud.tsx:83
+#: src/components/PlayerHud.tsx:133
 msgid "备用弹匣 {reserveAmmo}"
 msgstr "Spare magazines {reserveAmmo}"
 
@@ -506,7 +506,7 @@ msgstr "Lobby"
 msgid "大坑"
 msgstr "Pit"
 
-#: src/components/PlayerHud.tsx:40
+#: src/components/PlayerHud.tsx:91
 #: src/components/Scoreboard.tsx:100
 msgid "头盔和护甲 {armor}"
 msgstr "Helmet and armor {armor}"
@@ -603,7 +603,7 @@ msgstr "Saved"
 #: src/components/AnalysisTools.tsx:103
 #: src/components/ControlDock.tsx:171
 #: src/components/ObserverScore.tsx:29
-#: src/components/PlayerHud.tsx:73
+#: src/components/PlayerHud.tsx:120
 #: src/components/Scoreboard.tsx:106
 msgid "已阵亡"
 msgstr "Dead"
@@ -632,7 +632,7 @@ msgstr "Follow the target’s floor in Director mode, or show all floors when it
 msgid "开火"
 msgstr "Fire"
 
-#: src/components/PlayerHud.tsx:78
+#: src/components/PlayerHud.tsx:127
 msgid "弹药 {ammo}"
 msgstr "Ammo {ammo}"
 
@@ -709,12 +709,12 @@ msgstr "Utility"
 msgid "投掷物轨迹"
 msgstr "Grenade trajectories"
 
-#: src/components/PlayerHud.tsx:40
+#: src/components/PlayerHud.tsx:91
 #: src/components/Scoreboard.tsx:100
 msgid "护甲 {armor}"
 msgstr "Armor {armor}"
 
-#: src/components/Inventory.tsx:29
+#: src/components/Inventory.tsx:34
 #: src/components/Scoreboard.tsx:95
 msgid "拆弹器"
 msgstr "Defuse kit"
@@ -735,7 +735,7 @@ msgstr "Inputs"
 msgid "换弹"
 msgstr "Reload"
 
-#: src/components/PlayerHud.tsx:30
+#: src/components/PlayerHud.tsx:77
 msgid "换弹中"
 msgstr "Reloading"
 
@@ -760,7 +760,7 @@ msgstr "Playback speed"
 msgid "放大视频"
 msgstr "Enlarge video"
 
-#: src/components/Radar.tsx:143
+#: src/components/Radar.tsx:151
 msgid "放大雷达"
 msgstr "Expand radar"
 
@@ -860,7 +860,7 @@ msgstr "Unverified demo"
 msgid "未记录按键"
 msgstr "No inputs recorded"
 
-#: src/components/PlayerHud.tsx:60
+#: src/components/PlayerHud.tsx:111
 msgid "本回合击杀 {roundKills}"
 msgstr "{roundKills} kills this round"
 
@@ -920,7 +920,7 @@ msgstr "Using the original player"
 msgid "正在初始化 3D 沙盘…"
 msgstr "Setting up the 3D map…"
 
-#: src/components/PlayerHud.tsx:29
+#: src/components/PlayerHud.tsx:76
 msgid "正在安放炸弹"
 msgstr "Planting"
 
@@ -928,7 +928,7 @@ msgstr "Planting"
 msgid "正在定位"
 msgstr "Seeking"
 
-#: src/components/PlayerHud.tsx:29
+#: src/components/PlayerHud.tsx:76
 msgid "正在拆弹"
 msgstr "Defusing"
 
@@ -1032,8 +1032,8 @@ msgstr "Incendiary grenade"
 msgid "燃烧瓶"
 msgstr "Molotov"
 
-#: src/components/ReplayEvents.tsx:93
-#: src/components/ReplayEvents.tsx:93
+#: src/components/ReplayEvents.tsx:94
+#: src/components/ReplayEvents.tsx:94
 msgid "爆头"
 msgstr "Headshot"
 
@@ -1045,7 +1045,7 @@ msgstr "Snipers Nest"
 msgid "独立播放"
 msgstr "Independent"
 
-#: src/components/PlayerHud.tsx:48
+#: src/components/PlayerHud.tsx:99
 #: src/components/Scoreboard.tsx:99
 msgid "生命值 {health}"
 msgstr "Health {health}"
@@ -1141,7 +1141,7 @@ msgstr "Waiting for playback"
 msgid "等待播放器连接，可切到独立播放继续看 Demo。"
 msgstr "Waiting for the player. Turn off sync to keep watching the demo."
 
-#: src/components/PlayerHud.tsx:19
+#: src/components/PlayerHud.tsx:66
 msgid "等待选手数据"
 msgstr "Waiting for player data"
 
@@ -1153,7 +1153,7 @@ msgstr "Paste a video or stream URL, or BV ID"
 msgid "绑定武器"
 msgstr "Weapon binding"
 
-#: src/components/Radar.tsx:143
+#: src/components/Radar.tsx:151
 msgid "缩小雷达"
 msgstr "Collapse radar"
 
@@ -1190,7 +1190,7 @@ msgstr "Landing"
 msgid "街道"
 msgstr "Street"
 
-#: src/components/Inventory.tsx:15
+#: src/components/Inventory.tsx:19
 #: src/components/Scoreboard.tsx:77
 #: src/components/Scoreboard.tsx:78
 #: src/components/Scoreboard.tsx:78

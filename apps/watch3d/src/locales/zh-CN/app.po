@@ -98,12 +98,12 @@ msgstr "{0} 加载失败"
 msgid "{0} 张地图"
 msgstr "{0} 张地图"
 
-#: src/components/Inventory.tsx:25
-#: src/components/PlayerHud.tsx:72
+#: src/components/Inventory.tsx:30
+#: src/components/PlayerHud.tsx:119
 msgid "{owner} 的"
 msgstr "{owner} 的"
 
-#: src/components/ObserverScore.tsx:70
+#: src/components/ObserverScore.tsx:72
 msgid "{teamName} 赢得回合胜利"
 msgstr "{teamName} 赢得回合胜利"
 
@@ -438,9 +438,9 @@ msgstr "回放索引"
 msgid "回放索引 · 玩机器 / 官方"
 msgstr "回放索引 · 玩机器 / 官方"
 
-#: src/components/ReplayEvents.tsx:96
-#: src/components/ReplayEvents.tsx:96
 #: src/components/ReplayEvents.tsx:97
+#: src/components/ReplayEvents.tsx:97
+#: src/components/ReplayEvents.tsx:98
 msgid "回看"
 msgstr "回看"
 
@@ -485,7 +485,7 @@ msgstr "地图跟随比赛"
 msgid "地图选择"
 msgstr "地图选择"
 
-#: src/components/PlayerHud.tsx:83
+#: src/components/PlayerHud.tsx:133
 msgid "备用弹匣 {reserveAmmo}"
 msgstr "备用弹匣 {reserveAmmo}"
 
@@ -506,7 +506,7 @@ msgstr "大厅"
 msgid "大坑"
 msgstr "大坑"
 
-#: src/components/PlayerHud.tsx:40
+#: src/components/PlayerHud.tsx:91
 #: src/components/Scoreboard.tsx:100
 msgid "头盔和护甲 {armor}"
 msgstr "头盔和护甲 {armor}"
@@ -603,7 +603,7 @@ msgstr "已记住"
 #: src/components/AnalysisTools.tsx:103
 #: src/components/ControlDock.tsx:171
 #: src/components/ObserverScore.tsx:29
-#: src/components/PlayerHud.tsx:73
+#: src/components/PlayerHud.tsx:120
 #: src/components/Scoreboard.tsx:106
 msgid "已阵亡"
 msgstr "已阵亡"
@@ -632,7 +632,7 @@ msgstr "开启导播时跟随目标所在楼层，关闭导播时显示全图"
 msgid "开火"
 msgstr "开火"
 
-#: src/components/PlayerHud.tsx:78
+#: src/components/PlayerHud.tsx:127
 msgid "弹药 {ammo}"
 msgstr "弹药 {ammo}"
 
@@ -709,12 +709,12 @@ msgstr "投掷物"
 msgid "投掷物轨迹"
 msgstr "投掷物轨迹"
 
-#: src/components/PlayerHud.tsx:40
+#: src/components/PlayerHud.tsx:91
 #: src/components/Scoreboard.tsx:100
 msgid "护甲 {armor}"
 msgstr "护甲 {armor}"
 
-#: src/components/Inventory.tsx:29
+#: src/components/Inventory.tsx:34
 #: src/components/Scoreboard.tsx:95
 msgid "拆弹器"
 msgstr "拆弹器"
@@ -735,7 +735,7 @@ msgstr "按键"
 msgid "换弹"
 msgstr "换弹"
 
-#: src/components/PlayerHud.tsx:30
+#: src/components/PlayerHud.tsx:77
 msgid "换弹中"
 msgstr "换弹中"
 
@@ -760,7 +760,7 @@ msgstr "播放速度"
 msgid "放大视频"
 msgstr "放大视频"
 
-#: src/components/Radar.tsx:143
+#: src/components/Radar.tsx:151
 msgid "放大雷达"
 msgstr "放大雷达"
 
@@ -860,7 +860,7 @@ msgstr "未核实 Demo"
 msgid "未记录按键"
 msgstr "未记录按键"
 
-#: src/components/PlayerHud.tsx:60
+#: src/components/PlayerHud.tsx:111
 msgid "本回合击杀 {roundKills}"
 msgstr "本回合击杀 {roundKills}"
 
@@ -920,7 +920,7 @@ msgstr "正在使用原站播放器"
 msgid "正在初始化 3D 沙盘…"
 msgstr "正在初始化 3D 沙盘…"
 
-#: src/components/PlayerHud.tsx:29
+#: src/components/PlayerHud.tsx:76
 msgid "正在安放炸弹"
 msgstr "正在安放炸弹"
 
@@ -928,7 +928,7 @@ msgstr "正在安放炸弹"
 msgid "正在定位"
 msgstr "正在定位"
 
-#: src/components/PlayerHud.tsx:29
+#: src/components/PlayerHud.tsx:76
 msgid "正在拆弹"
 msgstr "正在拆弹"
 
@@ -1032,8 +1032,8 @@ msgstr "燃烧弹"
 msgid "燃烧瓶"
 msgstr "燃烧瓶"
 
-#: src/components/ReplayEvents.tsx:93
-#: src/components/ReplayEvents.tsx:93
+#: src/components/ReplayEvents.tsx:94
+#: src/components/ReplayEvents.tsx:94
 msgid "爆头"
 msgstr "爆头"
 
@@ -1045,7 +1045,7 @@ msgstr "狙击点"
 msgid "独立播放"
 msgstr "独立播放"
 
-#: src/components/PlayerHud.tsx:48
+#: src/components/PlayerHud.tsx:99
 #: src/components/Scoreboard.tsx:99
 msgid "生命值 {health}"
 msgstr "生命值 {health}"
@@ -1141,7 +1141,7 @@ msgstr "等待原站播放"
 msgid "等待播放器连接，可切到独立播放继续看 Demo。"
 msgstr "等待播放器连接，可切到独立播放继续看 Demo。"
 
-#: src/components/PlayerHud.tsx:19
+#: src/components/PlayerHud.tsx:66
 msgid "等待选手数据"
 msgstr "等待选手数据"
 
@@ -1153,7 +1153,7 @@ msgstr "粘贴视频、直播链接或 BV 号"
 msgid "绑定武器"
 msgstr "绑定武器"
 
-#: src/components/Radar.tsx:143
+#: src/components/Radar.tsx:151
 msgid "缩小雷达"
 msgstr "缩小雷达"
 
@@ -1190,7 +1190,7 @@ msgstr "落点"
 msgid "街道"
 msgstr "街道"
 
-#: src/components/Inventory.tsx:15
+#: src/components/Inventory.tsx:19
 #: src/components/Scoreboard.tsx:77
 #: src/components/Scoreboard.tsx:78
 #: src/components/Scoreboard.tsx:78

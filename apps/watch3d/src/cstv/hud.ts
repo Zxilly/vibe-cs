@@ -63,16 +63,20 @@ export function hudFeedback(timeline: FrameTimeline, frame: SandboxFrame, player
   const now = frame.matchTimeSec;
   let previous: SandboxPlayer | undefined;
   let damage = 0, kill = 0;
+  let cash: { from: number; progress: number } | undefined;
   timeline.forEachBetween(now - .55, now, sample => {
     const current = sample.score.roundNumber === frame.score.roundNumber
       ? sample.players.find(p => p.id === player.id && p.alive) : undefined;
-    if (!current) damage = kill = 0;
-    else if (previous) {
+    if (!current) {
+      damage = kill = 0;
+      cash = undefined;
+    } else if (previous) {
       const age = now - sample.matchTimeSec;
       if (current.health < previous.health) damage = Math.max(0, 1 - age / .48);
-      if ((current.roundKills ?? 0) > (previous.roundKills ?? 0)) kill = Math.max(0, 1 - age / .4);
+      if ((current.roundKills ?? 0) > (previous.roundKills ?? 0)) kill = Math.min(1, Math.max(0, (.52 - age) / .16));
+      if (current.money !== previous.money && age < .5) cash = { from: previous.money, progress: age / .5 };
     }
     previous = current;
   });
-  return { damage, kill };
+  return { damage, kill, cash };
 }

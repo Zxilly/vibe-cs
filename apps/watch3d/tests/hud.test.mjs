@@ -61,9 +61,29 @@ test('hit and kill highlights are sampled at replay time for the current life on
   const next = frame(78835, 70, 2, 2);
   for (const f of [before, hit, after, next]) timeline.push(f);
   const sample = f => hudFeedback(timeline, f, f.players[0]);
-  assert.deepEqual(sample(before), { damage: 0, kill: 0 });
-  assert.deepEqual(sample(hit), { damage: 1, kill: 1 });
+  assert.deepEqual(sample(before), { damage: 0, kill: 0, cash: undefined });
+  assert.deepEqual(sample(hit), { damage: 1, kill: 1, cash: undefined });
   assert.ok(sample(after).damage > .5 && sample(after).damage < 1);
-  assert.deepEqual(sample(next), { damage: 0, kill: 0 });
-  assert.deepEqual(sample(hit), { damage: 1, kill: 1 });
+  assert.deepEqual(sample(next), { damage: 0, kill: 0, cash: undefined });
+  assert.deepEqual(sample(hit), { damage: 1, kill: 1, cash: undefined });
+});
+
+test('the cash readout and kill glow follow the selected player through seeks and round changes', () => {
+  const timeline = new FrameTimeline();
+  const frame = (tick, money, round = 1) => ({
+    tick, tickRate: 64, matchTimeSec: tick / 64, score: { roundNumber: round },
+    players: [{ id: 'a', alive: true, money, roundKills: Number(tick >= 2) }, { id: 'b', alive: true, money: 4500 }],
+  });
+  const frames = [frame(1, 3250), frame(2, 6800), frame(18, 6800), frame(34, 6800), frame(35, 5900), frame(36, 5300, 2)];
+  for (const f of frames) timeline.push(f);
+  const sample = (i, slot = 0) => hudFeedback(timeline, frames[i], frames[i].players[slot]);
+  assert.equal(sample(0).cash, undefined);
+  assert.deepEqual(sample(2).cash, { from: 3250, progress: .5 });
+  assert.equal(sample(2).kill, 1);
+  assert.equal(sample(2, 1).cash, undefined);
+  assert.equal(sample(3).cash, undefined);
+  assert.ok(sample(3).kill < .2);
+  assert.deepEqual(sample(4).cash, { from: 6800, progress: 0 });
+  assert.equal(sample(5).cash, undefined);
+  assert.deepEqual(sample(1).cash, { from: 3250, progress: 0 });
 });

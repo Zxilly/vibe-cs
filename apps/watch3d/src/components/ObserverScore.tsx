@@ -1,5 +1,5 @@
 import { useLingui } from '@lingui/react/macro';
-import { Skull, ShieldCheck, Shield, Wrench } from 'lucide-react';
+import { Skull, ShieldCheck, Shield, UserRound, Wrench } from 'lucide-react';
 import { Scoreboard } from './Scoreboard';
 import { ItemIcon } from './ItemIcon';
 import { lineup } from '../cstv/lineup';
@@ -16,11 +16,11 @@ export function ObserverScore({ frame, pov, clean }: { frame: SandboxFrame; pov:
   const winner = score.roundPhase === 'over' && score.winner;
   const detailed = score.roundPhase === 'freezetime' || score.roundPhase === 'over' || score.roundPhase === 'halftime';
   const teamName = winner === 'CT' ? score.ctName : score.tName;
+  const alive = (side: TeamSide) => players.filter(p => p.team === side && p.alive).length;
   function team(side: TeamSide) {
     if (clean && !detailed) {
-      const count = players.filter(p => p.team === side && p.alive).length;
       return <div className="observer-alive" data-side={side}>
-        <b>{count}</b><span>{t`存活`}</span>
+        <b>{alive(side)}</b><span>{t`存活`}</span>
       </div>;
     }
     return <div className="observer-slots" data-side={side}>
@@ -40,10 +40,10 @@ export function ObserverScore({ frame, pov, clean }: { frame: SandboxFrame; pov:
           </span>
           <span className="observer-health" data-low={hp < 60 || undefined}>{hp || ''}<i style={{ width: hp + '%' }} /></span>
           {detailed && <span className="observer-kit">
-            <span>{Array.from({ length: Math.min(5, player.roundKills ?? 0) }, (_, i) => <Skull key={i} />)}</span>
+            <span className="observer-kills">{Array.from({ length: Math.min(5, player.roundKills ?? 0) }, (_, i) => <Skull key={i} />)}</span>
             <b>${player.money}</b>
             {hp > 0 && <>
-              <span>{primary && <ItemIcon item={primary.key} />}</span>
+              <span className="observer-weapon">{primary && <ItemIcon item={primary.key} />}</span>
               <span>{player.loadout?.filter(item => item.slot === 4).flatMap(item =>
                 Array.from({ length: Math.min(2, item.quantity) }, (_, i) => <ItemIcon key={item.key + i} item={item.key} />))}</span>
               <span>{player.armor > 0 && <Armor />}{player.hasBomb && <ItemIcon item="c4" />}{player.hasDefuser && <Wrench />}</span>
@@ -58,11 +58,13 @@ export function ObserverScore({ frame, pov, clean }: { frame: SandboxFrame; pov:
     <div className="observer-clock">
       <Scoreboard frame={frame} pov={pov}>
         <span className="observer-timer" data-low={planted || (clock <= 10 && !winner) || undefined}>
-          {planted ? <ItemIcon item="c4" /> : winner ? null : countdown(clock)}
+          {planted ? <span className="observer-bomb"><ItemIcon item="c4" /></span> : winner ? null : countdown(clock)}
         </span>
         <span className="observer-points">
-          <b data-side="CT" title={score.ctName}>{score.ctScore}</b>
-          <b data-side="T" title={score.tName}>{score.tScore}</b>
+          {(['CT', 'T'] as const).map(side => <b key={side} data-side={side} title={side === 'CT' ? score.ctName : score.tName}>
+            {side === 'CT' ? score.ctScore : score.tScore}
+            {detailed && <small><UserRound strokeWidth={0} fill="currentColor" />{alive(side)}</small>}
+          </b>)}
         </span>
       </Scoreboard>
     </div>

@@ -5,6 +5,7 @@ import { recentMoments, searchAnalysis } from '../cstv/moments';
 import type { FrameTimeline } from '../cstv/FrameTimeline';
 import { useWatchStore } from '../store/useWatchStore';
 import { timecode } from '../sync/timecode';
+import { ObserverScore } from './ObserverScore';
 import type { SandboxFrame } from '../types/sandbox';
 import '../analysis.css';
 
@@ -191,13 +192,13 @@ export function AnalysisTools({ timeline, seek, snapshot, clean, toggleClean }: 
   const empty = useWatchStore(s => !s.sources.data && !s.sources.video);
   const stream = useWatchStore(s => s.cameraPreset === 'stream');
   const studio = useWatchStore(s => s.layout === 'studio');
-  const pov = useWatchStore(s => !!s.povId);
+  const pov = useWatchStore(s => s.povId);
   if (stream) return null;
   const label = clean ? t`退出专注模式` : t`专注模式`;
   return <div className="analysis-tools">
     {frame ? <>
       <PlayerSearch frame={frame} timeline={timeline} seek={seek} />
-      <MatchScore frame={frame} />
+      {pov ? <ObserverScore frame={frame} pov={pov} /> : <MatchScore frame={frame} />}
       {!pov && <Legend />}
     </> : empty && <label className="open-demo">
       <FileUp size={15} />{t`打开本地 Demo`}

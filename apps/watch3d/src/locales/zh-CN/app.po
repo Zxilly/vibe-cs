@@ -118,7 +118,7 @@ msgstr "Demo 地图 {map} 与录像不符"
 msgid "Demo 对应 {match}，与当前录像不符。"
 msgstr "Demo 对应 {match}，与当前录像不符。"
 
-#: src/components/ControlDock.tsx:206
+#: src/components/ControlDock.tsx:230
 msgid "Demo 播放进度条"
 msgstr "Demo 播放进度条"
 
@@ -130,7 +130,7 @@ msgstr "ECL 亚太区决赛"
 msgid "Twitch / YouTube / 哔哩哔哩"
 msgstr "Twitch / YouTube / 哔哩哔哩"
 
-#: src/components/ControlDock.tsx:51
+#: src/components/ControlDock.tsx:53
 msgid "下穿通道"
 msgstr "下穿通道"
 
@@ -143,19 +143,19 @@ msgstr "下载 {0}"
 msgid "不连接 CSTV"
 msgstr "不连接 CSTV"
 
-#: src/components/AnalysisTools.tsx:196
+#: src/components/AnalysisTools.tsx:197
 msgid "专注模式"
 msgstr "专注模式"
 
-#: src/components/ControlDock.tsx:43
+#: src/components/ControlDock.tsx:45
 msgid "中"
 msgstr "中"
 
-#: src/components/ControlDock.tsx:90
+#: src/components/ControlDock.tsx:92
 msgid "事件对齐"
 msgstr "事件对齐"
 
-#: src/components/ControlDock.tsx:51
+#: src/components/ControlDock.tsx:53
 msgid "仅在上下通道重叠处切开桥面和上层地板"
 msgstr "仅在上下通道重叠处切开桥面和上层地板"
 
@@ -168,21 +168,21 @@ msgstr "仅看沙盘"
 msgid "仍然关联"
 msgstr "仍然关联"
 
-#: src/components/ControlDock.tsx:43
+#: src/components/ControlDock.tsx:45
 msgid "低"
 msgstr "低"
 
-#: src/components/AnalysisTools.tsx:137
-#: src/components/AnalysisTools.tsx:137
+#: src/components/AnalysisTools.tsx:138
+#: src/components/AnalysisTools.tsx:138
 msgid "保存战术图"
 msgstr "保存战术图"
 
-#: src/components/ControlDock.tsx:41
+#: src/components/ControlDock.tsx:43
 msgid "保留屋顶和地板"
 msgstr "保留屋顶和地板"
 
-#: src/components/ControlDock.tsx:131
-#: src/components/ControlDock.tsx:157
+#: src/components/ControlDock.tsx:133
+#: src/components/ControlDock.tsx:159
 msgid "俯视"
 msgstr "俯视"
 
@@ -191,19 +191,20 @@ msgstr "俯视"
 msgid "全图"
 msgstr "全图"
 
-#: src/components/TopBar.tsx:47
+#: src/components/TopBar.tsx:48
 msgid "全屏"
 msgstr "全屏"
 
-#: src/components/ControlDock.tsx:41
+#: src/components/ControlDock.tsx:43
 msgid "全景"
 msgstr "全景"
 
-#: src/components/ControlDock.tsx:40
+#: src/components/ControlDock.tsx:42
 msgid "全景保留屋顶，导播时让开目标上方的遮挡，手动选层时剖开屋顶"
 msgstr "全景保留屋顶，导播时让开目标上方的遮挡，手动选层时剖开屋顶"
 
-#: src/components/ReplayEvents.tsx:107
+#: src/components/ReplayEvents.tsx:69
+#: src/components/Scoreboard.tsx:122
 msgid "关闭"
 msgstr "关闭"
 
@@ -220,7 +221,7 @@ msgstr "关闭按键面板"
 msgid "关闭播放器"
 msgstr "关闭播放器"
 
-#: src/components/TopBar.tsx:33
+#: src/components/TopBar.tsx:34
 msgid "关闭通知"
 msgstr "关闭通知"
 
@@ -234,15 +235,24 @@ msgstr "关闭面板"
 msgid "准备加载 {0}..."
 msgstr "准备加载 {0}..."
 
-#: src/components/ControlDock.tsx:108
+#: src/components/PlayerHud.tsx:52
+#: src/components/Scoreboard.tsx:86
+msgid "击杀 {kills}，助攻 {assists}，阵亡 {deaths}"
+msgstr "击杀 {kills}，助攻 {assists}，阵亡 {deaths}"
+
+#: src/components/ControlDock.tsx:110
 msgid "切换到独立播放，将两边暂停在同一事件，再点「对齐此刻」。"
 msgstr "切换到独立播放，将两边暂停在同一事件，再点「对齐此刻」。"
 
-#: src/components/TopBar.tsx:135
+#: src/components/RigMenu.tsx:39
+msgid "切枪"
+msgstr "切枪"
+
+#: src/components/TopBar.tsx:144
 msgid "刷新观看页，点击右侧的 Watch3D。"
 msgstr "刷新观看页，点击右侧的 Watch3D。"
 
-#: src/components/ControlDock.tsx:271
+#: src/components/ControlDock.tsx:295
 msgid "前进 {n} 秒"
 msgstr "前进 {n} 秒"
 
@@ -254,11 +264,11 @@ msgstr "剖切"
 msgid "剖切高度"
 msgstr "剖切高度"
 
-#: src/components/ControlDock.tsx:41
+#: src/components/ControlDock.tsx:43
 msgid "剖开"
 msgstr "剖开"
 
-#: src/components/ControlDock.tsx:41
+#: src/components/ControlDock.tsx:43
 msgid "剖开屋顶"
 msgstr "剖开屋顶"
 
@@ -266,11 +276,11 @@ msgstr "剖开屋顶"
 msgid "升高剖切面"
 msgstr "升高剖切面"
 
-#: src/components/ControlDock.tsx:43
+#: src/components/ControlDock.tsx:45
 msgid "原画"
 msgstr "原画"
 
-#: src/components/TopBar.tsx:74
+#: src/components/TopBar.tsx:78
 msgid "双屏"
 msgstr "双屏"
 
@@ -278,23 +288,23 @@ msgstr "双屏"
 msgid "取消"
 msgstr "取消"
 
-#: src/components/AnalysisTools.tsx:87
+#: src/components/AnalysisTools.tsx:88
 msgid "取消选中"
 msgstr "取消选中"
 
-#: src/components/ControlDock.tsx:235
+#: src/components/ControlDock.tsx:259
 msgid "取消静音"
 msgstr "取消静音"
 
-#: src/components/ControlDock.tsx:34
+#: src/components/ControlDock.tsx:36
 msgid "右手"
 msgstr "右手"
 
-#: src/components/ControlDock.tsx:104
+#: src/components/ControlDock.tsx:106
 msgid "同步中"
 msgstr "同步中"
 
-#: src/components/ControlDock.tsx:271
+#: src/components/ControlDock.tsx:295
 msgid "后退 {n} 秒"
 msgstr "后退 {n} 秒"
 
@@ -302,11 +312,11 @@ msgstr "后退 {n} 秒"
 msgid "哔哩哔哩"
 msgstr "哔哩哔哩"
 
-#: src/components/ControlDock.tsx:212
+#: src/components/ControlDock.tsx:236
 msgid "回到实时直播点"
 msgstr "回到实时直播点"
 
-#: src/components/AnalysisTools.tsx:102
+#: src/components/AnalysisTools.tsx:103
 msgid "回合开始"
 msgstr "回合开始"
 
@@ -319,7 +329,9 @@ msgstr "回放索引"
 msgid "回放索引 · 玩机器 / 官方"
 msgstr "回放索引 · 玩机器 / 官方"
 
-#: src/components/ReplayEvents.tsx:125
+#: src/components/ReplayEvents.tsx:89
+#: src/components/ReplayEvents.tsx:89
+#: src/components/ReplayEvents.tsx:90
 msgid "回看"
 msgstr "回看"
 
@@ -331,7 +343,7 @@ msgstr "在原站打开"
 msgid "在左上角选择 CSTV"
 msgstr "在左上角选择 CSTV"
 
-#: src/components/TopBar.tsx:134
+#: src/components/TopBar.tsx:143
 msgid "在扩展程序设置里允许用户脚本，然后安装下方脚本。"
 msgstr "在扩展程序设置里允许用户脚本，然后安装下方脚本。"
 
@@ -339,7 +351,7 @@ msgstr "在扩展程序设置里允许用户脚本，然后安装下方脚本。
 msgid "在此浏览器记住这个 Demo 和视频"
 msgstr "在此浏览器记住这个 Demo 和视频"
 
-#: src/components/TopBar.tsx:131
+#: src/components/TopBar.tsx:140
 msgid "在视频页直接打开沙盘，或让独立播放器与 Demo 同步。"
 msgstr "在视频页直接打开沙盘，或让独立播放器与 Demo 同步。"
 
@@ -348,7 +360,7 @@ msgstr "在视频页直接打开沙盘，或让独立播放器与 Demo 同步。
 msgid "地图文件返回空响应。如果 IDM 接管了下载，请将 {0} 加入自动下载例外列表。"
 msgstr "地图文件返回空响应。如果 IDM 接管了下载，请将 {0} 加入自动下载例外列表。"
 
-#: src/components/TopBar.tsx:84
+#: src/components/TopBar.tsx:88
 msgid "地图跟随比赛"
 msgstr "地图跟随比赛"
 
@@ -356,20 +368,21 @@ msgstr "地图跟随比赛"
 msgid "地图选择"
 msgstr "地图选择"
 
-#: src/components/PlayerHud.tsx:47
+#: src/components/PlayerHud.tsx:73
 msgid "备用弹匣 {reserveAmmo}"
 msgstr "备用弹匣 {reserveAmmo}"
 
-#: src/components/AnalysisTools.tsx:140
-#: src/components/AnalysisTools.tsx:140
+#: src/components/AnalysisTools.tsx:141
+#: src/components/AnalysisTools.tsx:141
 msgid "复制战术图"
 msgstr "复制战术图"
 
-#: src/components/PlayerHud.tsx:32
+#: src/components/PlayerHud.tsx:39
+#: src/components/Scoreboard.tsx:96
 msgid "头盔和护甲 {armor}"
 msgstr "头盔和护甲 {armor}"
 
-#: src/components/AnalysisTools.tsx:178
+#: src/components/AnalysisTools.tsx:179
 msgid "姓名"
 msgstr "姓名"
 
@@ -377,16 +390,17 @@ msgstr "姓名"
 msgid "存在多场对阵，请从回放索引中选择。"
 msgstr "存在多场对阵，请从回放索引中选择。"
 
-#: src/components/AnalysisTools.tsx:150
-#: src/components/AnalysisTools.tsx:150
+#: src/components/AnalysisTools.tsx:151
+#: src/components/AnalysisTools.tsx:151
+#: src/components/ObserverScore.tsx:37
 msgid "存活人数"
 msgstr "存活人数"
 
-#: src/components/TopBar.tsx:133
+#: src/components/TopBar.tsx:142
 msgid "安装 Tampermonkey"
 msgstr "安装 Tampermonkey"
 
-#: src/components/TopBar.tsx:72
+#: src/components/TopBar.tsx:76
 msgid "安装油猴脚本"
 msgstr "安装油猴脚本"
 
@@ -394,29 +408,29 @@ msgstr "安装油猴脚本"
 msgid "安装脚本后可联动播放器"
 msgstr "安装脚本后可联动播放器"
 
-#: src/components/ControlDock.tsx:106
+#: src/components/ControlDock.tsx:108
 msgid "对齐此刻"
 msgstr "对齐此刻"
 
-#: src/components/ControlDock.tsx:131
-#: src/components/ControlDock.tsx:159
+#: src/components/ControlDock.tsx:133
+#: src/components/ControlDock.tsx:161
 msgid "导播"
 msgstr "导播"
 
-#: src/components/TopBar.tsx:74
+#: src/components/TopBar.tsx:78
 msgid "小窗"
 msgstr "小窗"
 
-#: src/components/ControlDock.tsx:53
-#: src/components/ControlDock.tsx:54
+#: src/components/ControlDock.tsx:55
+#: src/components/ControlDock.tsx:56
 msgid "屋顶"
 msgstr "屋顶"
 
-#: src/components/ControlDock.tsx:34
+#: src/components/ControlDock.tsx:36
 msgid "左手"
 msgstr "左手"
 
-#: src/components/ControlDock.tsx:115
+#: src/components/ControlDock.tsx:117
 msgid "已在此浏览器记住录像和偏移"
 msgstr "已在此浏览器记住录像和偏移"
 
@@ -425,7 +439,7 @@ msgstr "已在此浏览器记住录像和偏移"
 msgid "已联动"
 msgstr "已联动"
 
-#: src/components/ControlDock.tsx:214
+#: src/components/ControlDock.tsx:238
 msgid "已解码至"
 msgstr "已解码至"
 
@@ -433,10 +447,12 @@ msgstr "已解码至"
 msgid "已记住"
 msgstr "已记住"
 
-#: src/components/AnalysisTools.tsx:85
-#: src/components/AnalysisTools.tsx:96
-#: src/components/ControlDock.tsx:166
-#: src/components/PlayerHud.tsx:35
+#: src/components/AnalysisTools.tsx:86
+#: src/components/AnalysisTools.tsx:97
+#: src/components/ControlDock.tsx:170
+#: src/components/ObserverScore.tsx:23
+#: src/components/PlayerHud.tsx:61
+#: src/components/Scoreboard.tsx:102
 msgid "已阵亡"
 msgstr "已阵亡"
 
@@ -448,25 +464,33 @@ msgstr "开启剖切"
 msgid "开启导播时跟随目标所在楼层，关闭导播时显示全图"
 msgstr "开启导播时跟随目标所在楼层，关闭导播时显示全图"
 
-#: src/components/PlayerHud.tsx:46
+#: src/components/RigMenu.tsx:39
+msgid "开火"
+msgstr "开火"
+
+#: src/components/PlayerHud.tsx:70
 msgid "弹药 {ammo}"
 msgstr "弹药 {ammo}"
 
-#: src/components/ControlDock.tsx:260
+#: src/components/ControlDock.tsx:284
 msgid "当前浏览器或设备不支持 WebXR"
 msgstr "当前浏览器或设备不支持 WebXR"
 
-#: src/components/AnalysisTools.tsx:90
+#: src/components/AnalysisTools.tsx:91
 msgid "当前缓存中没有匹配项"
 msgstr "当前缓存中没有匹配项"
 
-#: src/components/ReplayEvents.tsx:109
+#: src/components/ReplayEvents.tsx:71
 msgid "当前进度之前暂无事件"
 msgstr "当前进度之前暂无事件"
 
-#: src/components/TopBar.tsx:74
+#: src/components/TopBar.tsx:78
 msgid "影院"
 msgstr "影院"
+
+#: src/components/RigMenu.tsx:39
+msgid "待机"
+msgstr "待机"
 
 #: src/components/SourcePanel.tsx:281
 msgid "忘记"
@@ -476,19 +500,19 @@ msgstr "忘记"
 msgid "恢复默认剖切高度"
 msgstr "恢复默认剖切高度"
 
-#: src/components/AnalysisTools.tsx:132
+#: src/components/AnalysisTools.tsx:133
 msgid "战术图保存失败"
 msgstr "战术图保存失败"
 
-#: src/components/AnalysisTools.tsx:180
+#: src/components/AnalysisTools.tsx:181
 msgid "战术图层"
 msgstr "战术图层"
 
-#: src/components/AnalysisTools.tsx:122
+#: src/components/AnalysisTools.tsx:123
 msgid "战术图已复制"
 msgstr "战术图已复制"
 
-#: src/components/TopBar.tsx:80
+#: src/components/TopBar.tsx:84
 msgid "打开信号源与地图设置"
 msgstr "打开信号源与地图设置"
 
@@ -501,23 +525,25 @@ msgstr "打开对应 P{0}"
 msgid "打开对应录像"
 msgstr "打开对应录像"
 
-#: src/components/AnalysisTools.tsx:203
+#: src/components/AnalysisTools.tsx:204
 msgid "打开本地 Demo"
 msgstr "打开本地 Demo"
 
-#: src/components/AnalysisTools.tsx:176
+#: src/components/AnalysisTools.tsx:177
 msgid "投掷物"
 msgstr "投掷物"
 
-#: src/components/AnalysisTools.tsx:176
+#: src/components/AnalysisTools.tsx:177
 msgid "投掷物轨迹"
 msgstr "投掷物轨迹"
 
-#: src/components/PlayerHud.tsx:32
+#: src/components/PlayerHud.tsx:39
+#: src/components/Scoreboard.tsx:96
 msgid "护甲 {armor}"
 msgstr "护甲 {armor}"
 
-#: src/components/PlayerHud.tsx:19
+#: src/components/PlayerHud.tsx:28
+#: src/components/Scoreboard.tsx:91
 msgid "拆弹器"
 msgstr "拆弹器"
 
@@ -525,30 +551,46 @@ msgstr "拆弹器"
 msgid "拖动面板，双击复位"
 msgstr "拖动面板，双击复位"
 
-#: src/components/ControlDock.tsx:49
+#: src/components/ControlDock.tsx:51
 msgid "按键"
 msgstr "按键"
+
+#: src/components/RigMenu.tsx:39
+msgid "换弹"
+msgstr "换弹"
+
+#: src/components/PlayerHud.tsx:28
+msgid "换弹中"
+msgstr "换弹中"
 
 #: src/components/ReplayPicker.tsx:66
 msgid "搜索回放"
 msgstr "搜索回放"
 
-#: src/components/AnalysisTools.tsx:60
-#: src/components/AnalysisTools.tsx:62
+#: src/components/AnalysisTools.tsx:61
+#: src/components/AnalysisTools.tsx:63
 msgid "搜索选手、回合或击杀"
 msgstr "搜索选手、回合或击杀"
 
-#: src/components/ControlDock.tsx:261
+#: src/components/ControlDock.tsx:285
 msgid "播放"
 msgstr "播放"
 
-#: src/components/ControlDock.tsx:223
+#: src/components/ControlDock.tsx:247
 msgid "播放速度"
 msgstr "播放速度"
 
 #: src/components/Broadcast.tsx:67
 msgid "放大视频"
 msgstr "放大视频"
+
+#: src/components/Radar.tsx:119
+msgid "放大雷达"
+msgstr "放大雷达"
+
+#: src/components/RigMenu.tsx:33
+msgid "文件超过 128 MiB。"
+msgstr "文件超过 128 MiB。"
 
 #. placeholder {0}: video.roomId
 #: src/components/Broadcast.tsx:66
@@ -588,12 +630,16 @@ msgstr "新加坡 Major B"
 msgid "无法删除已保存的关联"
 msgstr "无法删除已保存的关联"
 
-#: src/components/AnalysisTools.tsx:132
+#: src/components/AnalysisTools.tsx:133
 msgid "无法复制，请改用保存战术图"
 msgstr "无法复制，请改用保存战术图"
 
-#: src/components/ControlDock.tsx:303
-#: src/components/ControlDock.tsx:303
+#: src/components/RigMenu.tsx:35
+msgid "无法读取此文件，请选择 GLB 2.0 模型。"
+msgstr "无法读取此文件，请选择 GLB 2.0 模型。"
+
+#: src/components/ControlDock.tsx:327
+#: src/components/ControlDock.tsx:327
 msgid "时移延迟与对齐"
 msgstr "时移延迟与对齐"
 
@@ -601,20 +647,20 @@ msgstr "时移延迟与对齐"
 msgid "显示所有楼层"
 msgstr "显示所有楼层"
 
-#: src/components/ControlDock.tsx:158
+#: src/components/ControlDock.tsx:160
 msgid "智能导播"
 msgstr "智能导播"
 
-#: src/components/ControlDock.tsx:261
+#: src/components/ControlDock.tsx:285
 msgid "暂停"
 msgstr "暂停"
 
-#: src/components/ControlDock.tsx:131
-#: src/components/ControlDock.tsx:140
+#: src/components/ControlDock.tsx:133
+#: src/components/ControlDock.tsx:142
 msgid "更多视角"
 msgstr "更多视角"
 
-#: src/components/TopBar.tsx:72
+#: src/components/TopBar.tsx:76
 msgid "更新脚本"
 msgstr "更新脚本"
 
@@ -630,7 +676,7 @@ msgstr "未核实 Demo"
 msgid "未记录按键"
 msgstr "未记录按键"
 
-#: src/components/AnalysisTools.tsx:175
+#: src/components/AnalysisTools.tsx:176
 msgid "本回合走位"
 msgstr "本回合走位"
 
@@ -650,9 +696,17 @@ msgstr "本地解析 Demo，文件不上传"
 msgid "极限之地"
 msgstr "极限之地"
 
-#: src/components/ControlDock.tsx:47
+#: src/components/ControlDock.tsx:49
 msgid "标签"
 msgstr "标签"
+
+#: src/components/RigMenu.tsx:39
+msgid "检视"
+msgstr "检视"
+
+#: src/components/RigMenu.tsx:36
+msgid "模型中没有可用的蒙皮或骨骼。"
+msgstr "模型中没有可用的蒙皮或骨骼。"
 
 #: src/components/SourcePanel.tsx:314
 msgid "正在使用原站播放器"
@@ -662,15 +716,15 @@ msgstr "正在使用原站播放器"
 msgid "正在初始化 3D 沙盘…"
 msgstr "正在初始化 3D 沙盘…"
 
-#: src/components/PlayerHud.tsx:18
+#: src/components/PlayerHud.tsx:27
 msgid "正在安放炸弹"
 msgstr "正在安放炸弹"
 
-#: src/components/ControlDock.tsx:215
+#: src/components/ControlDock.tsx:239
 msgid "正在定位"
 msgstr "正在定位"
 
-#: src/components/PlayerHud.tsx:18
+#: src/components/PlayerHud.tsx:27
 msgid "正在拆弹"
 msgstr "正在拆弹"
 
@@ -682,10 +736,10 @@ msgstr "正在解析直播间…"
 msgid "此场没有已核实的 Demo，可从回放索引手动选择。"
 msgstr "此场没有已核实的 Demo，可从回放索引手动选择。"
 
-#: src/components/ControlDock.tsx:290
-#: src/components/ControlDock.tsx:290
-#: src/components/ReplayEvents.tsx:104
-#: src/components/ReplayEvents.tsx:106
+#: src/components/ControlDock.tsx:314
+#: src/components/ControlDock.tsx:314
+#: src/components/ReplayEvents.tsx:66
+#: src/components/ReplayEvents.tsx:68
 msgid "比赛事件"
 msgstr "比赛事件"
 
@@ -693,15 +747,15 @@ msgstr "比赛事件"
 msgid "比赛地图"
 msgstr "比赛地图"
 
-#: src/components/ControlDock.tsx:214
+#: src/components/ControlDock.tsx:238
 msgid "比赛时长"
 msgstr "比赛时长"
 
-#: src/components/ControlDock.tsx:136
+#: src/components/ControlDock.tsx:138
 msgid "沙盘"
 msgstr "沙盘"
 
-#: src/components/AnalysisTools.tsx:117
+#: src/components/AnalysisTools.tsx:118
 msgid "沙盘尚未就绪"
 msgstr "沙盘尚未就绪"
 
@@ -709,8 +763,8 @@ msgstr "沙盘尚未就绪"
 msgid "沙盘数据"
 msgstr "沙盘数据"
 
-#: src/components/ControlDock.tsx:308
-#: src/components/ControlDock.tsx:308
+#: src/components/ControlDock.tsx:332
+#: src/components/ControlDock.tsx:332
 msgid "沙盘显示选项"
 msgstr "沙盘显示选项"
 
@@ -730,71 +784,72 @@ msgstr "油猴桥接已连接"
 msgid "浏览器无法保存，请取消记住后重试"
 msgstr "浏览器无法保存，请取消记住后重试"
 
-#: src/components/ControlDock.tsx:116
+#: src/components/ControlDock.tsx:118
 msgid "浏览器无法保存关联"
 msgstr "浏览器无法保存关联"
 
-#: src/components/TopBar.tsx:54
+#: src/components/TopBar.tsx:55
 msgid "浏览器未允许全屏显示"
 msgstr "浏览器未允许全屏显示"
 
-#: src/components/ReplayEvents.tsx:76
+#: src/components/ReplayEvents.tsx:38
 msgid "烟雾弹"
 msgstr "烟雾弹"
 
-#: src/components/ReplayEvents.tsx:77
+#: src/components/ReplayEvents.tsx:39
 msgid "燃烧弹"
 msgstr "燃烧弹"
 
-#: src/components/ReplayEvents.tsx:77
+#: src/components/ReplayEvents.tsx:39
 msgid "燃烧瓶"
 msgstr "燃烧瓶"
 
-#: src/components/ReplayEvents.tsx:122
-#: src/components/ReplayEvents.tsx:122
+#: src/components/ReplayEvents.tsx:86
+#: src/components/ReplayEvents.tsx:86
 msgid "爆头"
 msgstr "爆头"
 
-#: src/components/ControlDock.tsx:104
+#: src/components/ControlDock.tsx:106
 msgid "独立播放"
 msgstr "独立播放"
 
-#: src/components/PlayerHud.tsx:26
+#: src/components/PlayerHud.tsx:43
+#: src/components/Scoreboard.tsx:95
 msgid "生命值 {health}"
 msgstr "生命值 {health}"
 
-#: src/components/ControlDock.tsx:67
-#: src/components/ControlDock.tsx:68
+#: src/components/ControlDock.tsx:69
+#: src/components/ControlDock.tsx:70
 msgid "画质"
 msgstr "画质"
 
-#: src/components/ControlDock.tsx:131
-#: src/components/ControlDock.tsx:156
+#: src/components/ControlDock.tsx:133
+#: src/components/ControlDock.tsx:158
 msgid "直播"
 msgstr "直播"
 
-#: src/components/ControlDock.tsx:89
+#: src/components/ControlDock.tsx:91
 msgid "直播时移"
 msgstr "直播时移"
 
-#: src/components/ControlDock.tsx:92
+#: src/components/ControlDock.tsx:94
 msgid "直播时移延迟"
 msgstr "直播时移延迟"
 
-#: src/components/ControlDock.tsx:158
+#: src/components/ControlDock.tsx:160
 msgid "真实导播 · {observer}"
 msgstr "真实导播 · {observer}"
 
-#: src/components/AnalysisTools.tsx:177
-#: src/components/AnalysisTools.tsx:177
+#: src/components/AnalysisTools.tsx:178
+#: src/components/AnalysisTools.tsx:178
 msgid "瞄准线"
 msgstr "瞄准线"
 
-#: src/components/ControlDock.tsx:48
+#: src/components/ControlDock.tsx:50
 msgid "视线"
 msgstr "视线"
 
-#: src/components/ControlDock.tsx:132
+#: src/components/ControlDock.tsx:134
 msgid "视角"
 msgstr "视角"
 
@@ -814,13 +869,23 @@ msgstr "视频播放器"
 msgid "视频源"
 msgstr "视频源"
 
-#: src/components/ControlDock.tsx:134
-#: src/components/ControlDock.tsx:162
+#: src/components/RigMenu.tsx:79
+msgid "移除模型"
+msgstr "移除模型"
+
+#: src/components/RigMenu.tsx:58
+#: src/components/TopBar.tsx:101
+#: src/components/TopBar.tsx:102
+msgid "第一人称模型"
+msgstr "第一人称模型"
+
+#: src/components/ControlDock.tsx:136
+#: src/components/ControlDock.tsx:164
 msgid "第一视角"
 msgstr "第一视角"
 
-#: src/components/ControlDock.tsx:60
-#: src/components/ControlDock.tsx:61
+#: src/components/ControlDock.tsx:62
+#: src/components/ControlDock.tsx:63
 msgid "第一视角持枪"
 msgstr "第一视角持枪"
 
@@ -828,11 +893,11 @@ msgstr "第一视角持枪"
 msgid "等待原站播放"
 msgstr "等待原站播放"
 
-#: src/components/ControlDock.tsx:108
+#: src/components/ControlDock.tsx:110
 msgid "等待播放器连接，可切到独立播放继续看 Demo。"
 msgstr "等待播放器连接，可切到独立播放继续看 Demo。"
 
-#: src/components/PlayerHud.tsx:14
+#: src/components/PlayerHud.tsx:17
 msgid "等待选手数据"
 msgstr "等待选手数据"
 
@@ -840,11 +905,19 @@ msgstr "等待选手数据"
 msgid "粘贴视频、直播链接或 BV 号"
 msgstr "粘贴视频、直播链接或 BV 号"
 
+#: src/components/RigMenu.tsx:61
+msgid "绑定武器"
+msgstr "绑定武器"
+
+#: src/components/Radar.tsx:119
+msgid "缩小雷达"
+msgstr "缩小雷达"
+
 #: src/components/Broadcast.tsx:78
 msgid "联动脚本"
 msgstr "联动脚本"
 
-#: src/components/ControlDock.tsx:40
+#: src/components/ControlDock.tsx:42
 #: src/components/FloorPicker.tsx:21
 msgid "自动"
 msgstr "自动"
@@ -857,15 +930,21 @@ msgstr "自动匹配 Demo"
 msgid "自定义 CSTV"
 msgstr "自定义 CSTV"
 
-#: src/components/ControlDock.tsx:136
+#: src/components/ControlDock.tsx:138
 msgid "自由"
 msgstr "自由"
 
-#: src/components/ReplayEvents.tsx:127
+#: src/components/ReplayEvents.tsx:77
 msgid "落点"
 msgstr "落点"
 
-#: src/components/TopBar.tsx:82
+#: src/components/Scoreboard.tsx:73
+#: src/components/Scoreboard.tsx:74
+#: src/components/Scoreboard.tsx:74
+msgid "装备"
+msgstr "装备"
+
+#: src/components/TopBar.tsx:86
 msgid "观赛信号"
 msgstr "观赛信号"
 
@@ -874,7 +953,7 @@ msgstr "观赛信号"
 msgid "观赛信号源"
 msgstr "观赛信号源"
 
-#: src/components/TopBar.tsx:90
+#: src/components/TopBar.tsx:94
 msgid "观赛布局"
 msgstr "观赛布局"
 
@@ -887,16 +966,20 @@ msgstr "解码 {0} 贴图与几何..."
 msgid "解除 Demo"
 msgstr "解除 Demo"
 
-#: src/components/ControlDock.tsx:117
+#: src/components/Scoreboard.tsx:21
+msgid "计分板"
+msgstr "计分板"
+
+#: src/components/ControlDock.tsx:119
 msgid "记住关联"
 msgstr "记住关联"
 
-#: src/components/TopBar.tsx:103
-#: src/components/TopBar.tsx:103
+#: src/components/TopBar.tsx:111
+#: src/components/TopBar.tsx:111
 msgid "语言"
 msgstr "语言"
 
-#: src/components/ReplayEvents.tsx:77
+#: src/components/ReplayEvents.tsx:39
 msgid "诱饵弹"
 msgstr "诱饵弹"
 
@@ -904,9 +987,17 @@ msgstr "诱饵弹"
 msgid "请使用完整房间号，或安装联动脚本解析短号。"
 msgstr "请使用完整房间号，或安装联动脚本解析短号。"
 
-#: src/components/ControlDock.tsx:296
+#: src/components/ControlDock.tsx:320
 msgid "请使用平台播放器的控制栏"
 msgstr "请使用平台播放器的控制栏"
+
+#: src/components/RigMenu.tsx:34
+msgid "请把贴图和缓冲区嵌入 GLB 文件。"
+msgstr "请把贴图和缓冲区嵌入 GLB 文件。"
+
+#: src/components/RigMenu.tsx:37
+msgid "请检查动画轨道，至少需要一个 idle 动作。"
+msgstr "请检查动画轨道，至少需要一个 idle 动作。"
 
 #: src/components/ViewportStage.tsx:53
 msgid "请检查网络连接后重试。"
@@ -932,7 +1023,7 @@ msgstr "请选择一个 .dem 文件"
 msgid "请选择一个视频文件"
 msgstr "请选择一个视频文件"
 
-#: src/components/AnalysisTools.tsx:175
+#: src/components/AnalysisTools.tsx:176
 msgid "走位"
 msgstr "走位"
 
@@ -940,9 +1031,22 @@ msgstr "走位"
 msgid "跟随比赛"
 msgstr "跟随比赛"
 
-#: src/components/TopBar.tsx:123
+#: src/components/TopBar.tsx:132
 msgid "跟随浏览器"
 msgstr "跟随浏览器"
+
+#: src/components/ControlDock.tsx:36
+msgid "跟随选手"
+msgstr "跟随选手"
+
+#: src/components/RigMenu.tsx:65
+#: src/components/RigMenu.tsx:66
+msgid "载入 GLB"
+msgstr "载入 GLB"
+
+#: src/components/RigMenu.tsx:65
+msgid "载入中"
+msgstr "载入中"
 
 #: src/components/ReplayPicker.tsx:58
 msgid "返回信号源"
@@ -952,7 +1056,7 @@ msgstr "返回信号源"
 msgid "还原视频"
 msgstr "还原视频"
 
-#: src/components/ControlDock.tsx:260
+#: src/components/ControlDock.tsx:284
 msgid "进入 VR"
 msgstr "进入 VR"
 
@@ -964,23 +1068,23 @@ msgstr "连接"
 msgid "连接时将读取 Demo 队名与地图。没有唯一匹配时仅播放沙盘。"
 msgstr "连接时将读取 Demo 队名与地图。没有唯一匹配时仅播放沙盘。"
 
-#: src/components/ControlDock.tsx:260
+#: src/components/ControlDock.tsx:284
 msgid "退出 VR"
 msgstr "退出 VR"
 
-#: src/components/AnalysisTools.tsx:196
+#: src/components/AnalysisTools.tsx:197
 msgid "退出专注模式"
 msgstr "退出专注模式"
 
-#: src/components/TopBar.tsx:47
+#: src/components/TopBar.tsx:48
 msgid "退出全屏"
 msgstr "退出全屏"
 
-#: src/components/AnalysisTools.tsx:89
+#: src/components/AnalysisTools.tsx:90
 msgid "选手和已播放片段"
 msgstr "选手和已播放片段"
 
-#: src/components/AnalysisTools.tsx:178
+#: src/components/AnalysisTools.tsx:179
 msgid "选手姓名"
 msgstr "选手姓名"
 
@@ -988,7 +1092,7 @@ msgstr "选手姓名"
 msgid "选手操作（默认键位）"
 msgstr "选手操作（默认键位）"
 
-#: src/components/AnalysisTools.tsx:84
+#: src/components/AnalysisTools.tsx:85
 msgid "选手暂离"
 msgstr "选手暂离"
 
@@ -996,9 +1100,13 @@ msgstr "选手暂离"
 msgid "选择 .dem"
 msgstr "选择 .dem"
 
-#: src/components/TopBar.tsx:84
+#: src/components/TopBar.tsx:88
 msgid "选择地图"
 msgstr "选择地图"
+
+#: src/components/RigMenu.tsx:59
+msgid "选择带手臂、武器和待机动画的蒙皮 GLB。文件仅在当前页面使用。"
+msgstr "选择带手臂、武器和待机动画的蒙皮 GLB。文件仅在当前页面使用。"
 
 #: src/components/SourcePanel.tsx:27
 msgid "选择视频"
@@ -1009,7 +1117,7 @@ msgstr "选择视频"
 msgid "部分转播"
 msgstr "部分转播"
 
-#: src/components/ControlDock.tsx:160
+#: src/components/ControlDock.tsx:162
 msgid "重置视角"
 msgstr "重置视角"
 
@@ -1017,7 +1125,11 @@ msgstr "重置视角"
 msgid "重试加载"
 msgstr "重试加载"
 
-#: src/components/ReplayEvents.tsx:76
+#: src/components/Scoreboard.tsx:72
+msgid "金钱"
+msgstr "金钱"
+
+#: src/components/ReplayEvents.tsx:38
 msgid "闪光弹"
 msgstr "闪光弹"
 
@@ -1025,7 +1137,7 @@ msgstr "闪光弹"
 msgid "队名、地图、日期、BV 或 Demo ID"
 msgstr "队名、地图、日期、BV 或 Demo ID"
 
-#: src/components/ReplayEvents.tsx:127
+#: src/components/ReplayEvents.tsx:77
 msgid "阵亡视角"
 msgstr "阵亡视角"
 
@@ -1033,15 +1145,15 @@ msgstr "阵亡视角"
 msgid "降低剖切面"
 msgstr "降低剖切面"
 
-#: src/components/ControlDock.tsx:34
+#: src/components/ControlDock.tsx:36
 msgid "隐藏"
 msgstr "隐藏"
 
-#: src/components/ControlDock.tsx:235
+#: src/components/ControlDock.tsx:259
 msgid "静音"
 msgstr "静音"
 
-#: src/components/ControlDock.tsx:240
+#: src/components/ControlDock.tsx:264
 msgid "音量"
 msgstr "音量"
 
@@ -1049,11 +1161,11 @@ msgstr "音量"
 msgid "页内连接 CSTV 需服务器允许跨域访问。"
 msgstr "页内连接 CSTV 需服务器允许跨域访问。"
 
-#: src/components/ControlDock.tsx:43
+#: src/components/ControlDock.tsx:45
 msgid "高"
 msgstr "高"
 
-#: src/components/ReplayEvents.tsx:76
+#: src/components/ReplayEvents.tsx:38
 msgid "高爆手雷"
 msgstr "高爆手雷"
 

@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ControlDock } from './components/ControlDock';
+import { playerForNumber } from './cstv/lineup';
+import { Radar } from './components/Radar';
+import type { RadarSurface } from './cstv/radar';
 import { PlayerHud } from './components/PlayerHud';
 import { InputHud } from './components/InputHud';
 import { AnalysisTools } from './components/AnalysisTools';
@@ -30,6 +33,7 @@ export function App() {
   const [xr, setXR] = useState({ supported: false, presenting: false });
   const [xrPending, setXRPending] = useState(false);
   const [clean, setClean] = useState(false);
+  const [radar, setRadar] = useState<RadarSurface>();
   const toggleClean = useCallback(() => setClean(value => !value), []);
   const videoSource = useWatchStore(s => s.sources.video);
   const layout = useWatchStore(s => s.layout);
@@ -81,6 +85,7 @@ export function App() {
       onXRChange: (supported, presenting) => setXR({ supported, presenting }),
       onMapLoadProgress: (progress) => useWatchStore.getState().setMapLoadProgress(progress),
       onFloors: floors => useWatchStore.getState().setFloors(floors),
+      onRadar: setRadar,
       onActiveFloor: index => useWatchStore.getState().setActiveFloor(index),
     });
     const controller = createWatch3DStreamController(video, (frame) => scene.pushFrame(frame));
@@ -179,6 +184,13 @@ export function App() {
       }
 
       const store = useWatchStore.getState();
+      const digit = /^Digit\d$/.test(event.code);
+      if (digit && event.shiftKey) return;
+      if (digit && store.povId && store.currentFrame && store.layout !== 'focus' && store.layout !== 'studio') {
+        const player = playerForNumber(store.currentFrame.players, Number(event.code.slice(-1)));
+        if (player) store.setPov(player.id);
+        return;
+      }
       if (store.layout === 'focus' && ['Escape', 'Digit2', 'Digit3', 'Digit4', 'KeyV', 'KeyR'].includes(event.code)) {
         store.setLayout('split');
       }
@@ -276,6 +288,7 @@ export function App() {
           snapshot={() => rendererRef.current?.snapshot() ?? null} />}
         {!pov && <CutHeight />}
         {!clean && <InputHud />}
+        {pov && radar && <Radar surface={radar} />}
         {pov && <PlayerHud />}
       </ViewportStage>
       <TopBar hosted={hosted} onLayout={changeLayout} onRig={(key, rig) => {

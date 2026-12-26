@@ -1,6 +1,25 @@
 .watch-app[data-clean][data-view] { --bar: 0px; --bottom: 0px; }
 .watch-app[data-clean] .watch-header { padding: 0; }
-.watch-app[data-clean] :is(.watch-header > :not(.watch-notice), .watch-footer) { display: none; }
+.watch-app[data-clean] .watch-header > :not(.watch-notice),
+.watch-app[data-clean]:not([data-pov]) .watch-footer,
+.watch-app[data-clean][data-pov] .watch-footer > :not(.replay-events:not(.is-history)),
+.watch-app[data-clean][data-pov] .replay-events li > div,
+.watch-app[data-clean][data-pov] .analysis-tools > :is(.tactical-export,.tactical-search) { display: none; }
+.watch-app[data-clean][data-pov] .analysis-tools .clean-toggle {
+  margin-left: auto;
+  opacity: .38;
+}
+.watch-app[data-clean][data-pov] .analysis-tools .clean-toggle:is(:hover,:focus-visible) { opacity: 1; }
+.watch-app[data-clean][data-pov] .analysis-tools .observer-score { top: 0; }
+.watch-app[data-clean][data-pov] .observer-radar { top: max(10px, var(--tools-top)); }
+.watch-app[data-clean][data-pov] .replay-events:not(.is-history) li { padding-inline-end: 10px; }
+@container arena (width < 820px) {
+  .watch-app[data-clean][data-pov] .observer-radar { top: 68px; }
+  .watch-app[data-clean][data-pov] .analysis-tools .clean-toggle { margin-top: 44px; }
+}
+@container feed (width >= 820px) {
+  .watch-app[data-clean][data-pov] .replay-events:not(.is-history) ol { top: 50px; width: min(25cqw, 360px); }
+}
 .watch-app[data-clean] .watch-notice { top: 52px; }
 .analysis-tools {
   position: absolute;
@@ -174,4 +193,158 @@
 }
 @container arena (width < 365px) {
   .tactical-legend + .tactical-export { display: none; }
+}
+
+/* A two-row observer strip, anchored to the actual arena in split views. */
+.watch-stage[data-pov] .analysis-tools > :not(.watch-score) {
+  border: none;
+  border-radius: 2px;
+  min-height: 30px;
+  height: 30px;
+  background: rgb(15 20 26 / 68%);
+  backdrop-filter: blur(6px);
+}
+.watch-stage[data-pov] .analysis-tools .observer-score {
+  --slot: clamp(31px, 3.15cqw, 48px);
+  display: grid;
+  width: max-content;
+  border: 0;
+  background: none;
+  border-radius: 0;
+  text-shadow: 0 1px 3px #070a10a8;
+  overflow: visible;
+  backdrop-filter: none;
+  align-items: start;
+  pointer-events: none;
+  gap: 2px;
+}
+.observer-team {
+  --team: var(--ct);
+  display: grid;
+  grid-template-columns: auto var(--slot);
+  gap: 2px;
+  color: var(--team);
+  justify-content: end;
+}
+.observer-team[data-side=T] {
+  --team: var(--t);
+  grid-template-columns: var(--slot) auto;
+  justify-content: start;
+}
+.observer-team[data-side=T] > b { grid-column: 1; grid-row: 1; }
+.observer-team > b, .observer-clock, .observer-slots button.observer-slot {
+  background: linear-gradient(#10141df5, #0e151fd6);
+  height: var(--slot);
+  display: grid;
+  place-items: center;
+  border-radius: 0;
+  font: 700 calc(var(--slot) * .79)/1 var(--digits);
+  padding: 0;
+}
+.observer-slots { display: flex; gap: 2px; }
+.observer-slots button.observer-slot {
+  pointer-events: auto;
+  position: relative;
+  width: var(--slot);
+  min-width: 0;
+  min-height: 0;
+  font-size: calc(var(--slot) * .47);
+  color: white;
+  background:
+    linear-gradient(130deg, color-mix(in srgb, var(--team) 25%, transparent), transparent 60%),
+    linear-gradient(45deg, #1f2730e8 50%, #151f2aeb 50%);
+  box-shadow: inset 0 0 0 1px #ffffff1c;
+}
+.observer-slots button.observer-slot:hover,
+.observer-slots button.observer-slot[aria-pressed=true] {
+  box-shadow: inset 0 0 0 2px #fff;
+  background: color-mix(in srgb, var(--team) 46%, #1a2530);
+}
+.observer-slot[data-dead] { opacity: .55; }
+.observer-slot small, .observer-slot > svg {
+  position: absolute;
+  top: 2px;
+  left: 3px;
+  font: 700 10px/1 var(--digits);
+  color: var(--team);
+}
+.observer-slot > svg { left: auto; right: 3px; color: #ff8f68; }
+.observer-slot > i { position: absolute; inset: auto 2px 2px; height: 3px; background: #0a1018; }
+.observer-slot > i > i { display: block; height: 100%; background: var(--team); }
+.observer-team-name {
+  grid-column: span 2;
+  background: linear-gradient(to left,#0c1016cc, #0c101684 65%,transparent);
+  display: flex;
+  justify-content: end;
+  gap: 7px;
+  height: 20px;
+  align-items: center;
+  padding-inline: 7px;
+  text-transform: uppercase;
+  font-weight: 750;
+  font-size: 11px;
+  letter-spacing: .05em;
+}
+.observer-team-name span { max-width: calc(5 * var(--slot)); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.observer-team[data-side=T] .observer-team-name {
+  flex-direction: row-reverse;
+  background: linear-gradient(to right,#0c1016cc, #0c101684 65%,transparent);
+}
+.observer-team-name strong { font: 700 16px/1 var(--digits); min-width: auto; }
+.observer-clock { position: relative; width: calc(2 * var(--slot)); }
+.observer-clock strong { display: flex; align-items: center; justify-content: center; gap: 3px; min-width: auto; font-size: calc(var(--slot) * .64); }
+.observer-clock[data-planted], .observer-clock[data-low] { color: #ff6a58; }
+@container arena (width < 900px) {
+  .watch-stage[data-pov] .analysis-tools .observer-score { --slot: clamp(20px, 5.4cqw, 31px); top: 36px; }
+  .watch-stage[data-pov] .analysis-tools:has(.watch-score) { padding-bottom: 54px; }
+}
+@container arena (width < 550px) or (height < 480px) {
+  .observer-slot small, .observer-slot > svg, .observer-team-name, .observer-clock strong svg { display: none; }
+  .observer-slot > i { bottom: 0; height: 2px; }
+  .watch-stage[data-pov] .tactical-search:focus-within ~ .observer-score { visibility: hidden; }
+}
+@container arena (height < 440px) and (width >= 530px) {
+  .watch-stage[data-pov] .analysis-tools .observer-score { --slot: 20px; top: 1px; }
+  .watch-stage[data-pov] .tactical-search:not(:focus-within) { flex: none; width: min(196px, 25%); }
+  .watch-stage[data-pov] .tactical-selection small { display: none; }
+  .watch-stage[data-pov] .tactical-selection { inset-inline: 30px; }
+}
+@container arena (height < 440px) and (530px <= width < 680px) {
+  .watch-stage[data-pov] .analysis-tools .observer-score { --slot: 17px; }
+  .watch-stage[data-pov] .tactical-export { display: none; }
+  .watch-stage[data-pov] .clean-toggle { margin-left: auto; }
+  .watch-stage[data-pov] .tactical-search:not(:focus-within) { width: 22%; }
+}
+@container arena (width < 330px) {
+  .watch-stage[data-pov] .analysis-tools .observer-score { --slot: 16px; }
+}
+
+.observer-radar {
+  position: absolute;
+  z-index: 15;
+  top: calc(var(--tools-top) + 40px);
+  left: var(--gap);
+  width: clamp(124px, min(16cqw, 25cqh), 255px);
+  border: 1px solid #d6e8f042;
+  background: radial-gradient(circle, #080f17b8, #0a0e15db);
+  border-radius: 4px;
+  padding: 1px;
+  box-shadow: 0 2px 8px #0002;
+  cursor: zoom-in;
+}
+.observer-radar[aria-expanded="true"] {
+  width: min(78cqw, 450px, 100cqh - var(--tools-top) - var(--tools-bottom) - 100px);
+  background: #0e131af5;
+  z-index: 25;
+  cursor: zoom-out;
+}
+.observer-radar canvas { display: block; width: 100%; height: auto; }
+@container arena (width < 900px) {
+  .observer-radar { top: calc(var(--tools-top) + 96px); }
+}
+@container arena (width < 550px) or (height < 620px) {
+  .observer-radar { width: min(22cqw, 18cqh); }
+}
+@container arena (height < 440px) {
+  .observer-radar { display: none; }
 }

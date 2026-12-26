@@ -8,6 +8,7 @@ import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
 import { createPlinth } from './tabletop';
 import { MAP_WIDTH, sourceDirection } from './coords';
 import type { FrameTimeline } from '../cstv/FrameTimeline';
+import type { RadarSurface } from '../cstv/radar';
 import type { CameraPreset, MapLighting, MapLoadProgress, RenderQuality, SandboxFrame, WeaponView } from '../types/sandbox';
 import { DEFAULT_QUALITY, TRANSLUCENT_LAYER, configureShadow, renderResolution, sceneSamples } from './quality';
 import { roofView, type RoofMode } from './roofMode';
@@ -33,6 +34,7 @@ interface ArenaSceneEvents {
   onXRChange(supported: boolean, presenting: boolean): void;
   onMapLoadProgress(progress: MapLoadProgress | null): void;
   onFloors(floors: MapFloor[]): void;
+  onRadar(surface?: RadarSurface): void;
   onActiveFloor(index: number | null): void;
 }
 
@@ -97,7 +99,7 @@ export class ArenaScene {
       this.director.reset();
       if (this.directing && this.frame) this.shot = this.director.track(this.frame, floors);
       this.applyFrame();
-    });
+    }, events.onRadar);
     const { renderer, scene, key, stage } = this;
     // Low quality skips the environment texture. Keep its horizon lit by
     // the map's own sky color while retaining a clear backdrop in the studio.

@@ -8,6 +8,7 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 import { GLTFLoader, type GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { color } from 'three/tsl';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+import type { RadarSurface } from '../cstv/radar';
 import type { MapLighting, MapLoadProgress, MapManifest, MapManifestEntry, RenderQuality, Vec3, Vec3Tuple } from '../types/sandbox';
 import { ALL_HEIGHTS, lowerFootprint, type FloorRange, type MapFloor } from './floors';
 import { cutSourceUnits, expandCutArea } from './cutHeight';
@@ -354,6 +355,7 @@ export class MapSandbox {
     private readonly onProgress?: (progress: MapLoadProgress | null) => void,
     private readonly onMapReady?: () => void,
     private readonly onFloors?: (floors: MapFloor[]) => void,
+    private readonly onRadar?: (surface?: RadarSurface) => void,
   ) {
     this.model.matrixAutoUpdate = false;
     this.root.add(this.model);
@@ -367,6 +369,7 @@ export class MapSandbox {
 
   setMap(id: string) {
     if (id === this.selected) return this.pending;
+    this.onRadar?.();
     this.clearMap();
     this.selected = id;
     this.mapTransform = previewTransform();
@@ -382,6 +385,7 @@ export class MapSandbox {
     emit({ mapId: id, mapName: id, phase: 'manifest', loadedBytes: 0, totalBytes: 0, percent: 0 });
     const fail = (mapName: string, error: unknown) => {
       if (signal.aborted) return;
+      this.onRadar?.();
       this.selected = undefined;
       this.model.visible = false;
       emit({ mapId: id, mapName, phase: 'error', emptyHost: error instanceof EmptyMapResponse ? error.host : undefined });
@@ -581,6 +585,7 @@ export class MapSandbox {
           this.cutBounds = playable.applyMatrix4(transform.mapMatrix);
         }
         expandCutArea(navMask, entry.navMaskBounds);
+        this.onRadar?.({ mask: navMask, bounds: entry.navMaskBounds, split: floors[1]?.minZ });
         const tex = new DataTexture(new Uint8Array(navMask.data.buffer), navMask.width, navMask.height);
         tex.minFilter = tex.magFilter = LinearFilter;
         tex.needsUpdate = true;

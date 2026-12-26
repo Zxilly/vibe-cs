@@ -20,7 +20,16 @@ function interpolate(a: SandboxFrame, b: SandboxFrame, f: number): SandboxFrame 
       const dz = next.position.z - p.position.z;
       if (dx * dx + dy * dy + dz * dz > maxStepSq) return f >= 0.5 ? next : p;
       const turn = ((next.yaw - p.yaw + 540) % 360) - 180;
+      const kick = p.cameraKick, end = next.cameraKick;
+      // Interpolate decay, but never anticipate the next shot or hit.
+      const decay = kick && end && p.health === next.health &&
+        p.weaponAction?.startTick === next.weaponAction?.startTick;
       return { ...p, position: blend(p.position, next.position, f), yaw: p.yaw + turn * f,
+        cameraKick: decay ? [
+          kick[0] + (end[0] - kick[0]) * f,
+          kick[1] + (end[1] - kick[1]) * f,
+          kick[2] + (end[2] - kick[2]) * f,
+        ] : kick,
         pitch: p.pitch + (next.pitch - p.pitch) * f };
     }),
     grenades: a.grenades.map(g => {

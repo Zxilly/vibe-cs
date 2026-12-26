@@ -68,6 +68,8 @@ export interface SandboxPlayer {
   pitch: number;
   /** Camera offset above the pawn origin in Source units. */
   eyeHeight?: number;
+  /** Additive spectator pitch, yaw and roll. Does not change tactical aim. */
+  cameraKick?: Vec3Tuple;
   /** Horizontal FOV override in degrees (4:3). */
   fov?: number;
   /** Low 36 bits of buttonstate1. Zero means idle, undefined means no command. */

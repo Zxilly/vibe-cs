@@ -1,5 +1,6 @@
 import { DemoReader, EntityMode, TeamNumber, entityIdFromHandle, type Player } from 'cs2parser/browser';
 import { SmokeInteractions } from './smokeInteractions.ts';
+import { cameraKick } from './cameraKick.ts';
 import { WeaponActions } from './weaponActions.ts';
 import { HudLoadouts, originalOwner, readPaintKit } from './hud.ts';
 import { GRENADE_TRAIL_SAMPLES } from '../types/sandbox.ts';
@@ -302,6 +303,7 @@ export function createFrameReader(emit: (frame: SandboxFrame) => void): Reader {
         id, slot, steamId, name: p.name, team,
         position: pawn.position, ...pawn.eyeAngles, health: pawn.health, armor: pawn.armor,
         eyeHeight: props?.['CCSPlayerPawn.m_vecViewOffset.m_vecZ'],
+        cameraKick: alive ? cameraKick(props, p.entity?.properties['CCSPlayerController.m_nTickBase'], rate) : undefined,
         fov: props?.['CCSPlayerPawn.CCSPlayer_CameraServices.m_iFOV'] || undefined,
         buttons: buttons.get(slot),
         hasHelmet: pawn.hasHelmet, hasDefuser: pawn.hasDefuser, hasBomb: Boolean(c4), alive,

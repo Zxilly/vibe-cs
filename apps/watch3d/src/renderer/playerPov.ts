@@ -56,7 +56,11 @@ export function aimThroughEyes(camera: PerspectiveCamera, transform: MapTransfor
   transform.source2ToSandbox(player.position, camera.position);
   camera.position.y += (player.eyeHeight ?? (player.isDucking ? 46 : 64)) * transform.scale;
   // Source looks down at positive pitch, yaw zero looks along +X.
-  camera.rotation.set(-MathUtils.degToRad(player.pitch), MathUtils.degToRad(player.yaw - 90), 0, 'YXZ');
+  const kick = player.cameraKick;
+  const pitch = MathUtils.clamp(player.pitch + (kick?.[0] ?? 0), -89.9, 89.9);
+  const yaw = player.yaw + (kick?.[1] ?? 0);
+  camera.rotation.set(-MathUtils.degToRad(pitch), MathUtils.degToRad(yaw - 90),
+    -MathUtils.degToRad(kick?.[2] ?? 0), 'YXZ');
   // Source records horizontal FOV at 4:3, Three uses vertical FOV.
   const fov = MathUtils.radToDeg(2 * Math.atan(Math.tan(MathUtils.degToRad((player.fov ?? 90) / 2)) * 0.75));
   const near = 3 * transform.scale;

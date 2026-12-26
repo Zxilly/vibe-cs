@@ -77,6 +77,14 @@ try {
     await host.locator('#pip').click();
     await page.waitForFunction(width => document.querySelector('[data-watch3d-player]').clientWidth < width,
       split.width - 30);
+    if (domain === 'www.bilibili.com') {
+      await button('语言').click();
+      await button('English').click();
+      await host.locator('#split[aria-label="Side by side"]').waitFor();
+      await frame.locator('.locale-switch').click();
+      await button('简体中文').click();
+      await host.locator('#split[aria-label="双屏"]').waitFor();
+    }
     await host.locator('#fullscreen').click();
     await page.waitForFunction(() => !!document.fullscreenElement);
     assert.ok(await raised.isVisible());

@@ -126,10 +126,16 @@ aside {
   background: #080b0c;
   border-radius: 7px;
 }
+[data-layout=pip] main {
+  --mini-width: min(29%, 520px, (100dvh - 175px) * 16 / 9);
+}
+/* The native player is in the top layer. Reserve its column so it cannot
+   intercept clicks on the language menu, floor picker or sync settings. */
+[data-layout=pip] iframe { width: calc(100% - var(--mini-width) - 24px) }
 [data-layout=pip] aside {
   top: min(15%, 118px);
   transform: none;
-  width: min(29%, 520px, (100dvh - 175px) * 16 / 9);
+  width: var(--mini-width);
 }
 [data-layout=float] {
   inset: var(--y, min(12vh, max(12px, 100% - 422px))) 12px auto var(--x, auto);
@@ -155,16 +161,16 @@ aside {
   strong span { display: none }
 }
 @media (max-width: 800px) and (orientation: portrait) {
-  [data-layout=split] main { display: flex; flex-direction: column-reverse }
-  [data-layout=split] iframe { width: 100%; min-height: 0; flex: 1 }
-  [data-layout=split] aside {
+  :is([data-layout=split], [data-layout=pip]) main { display: flex; flex-direction: column-reverse }
+  :is([data-layout=split], [data-layout=pip]) iframe { width: 100%; min-height: 0; flex: 1 }
+  :is([data-layout=split], [data-layout=pip]) aside {
     position: static;
     flex: none;
     transform: none;
     width: min(100% - 16px, 67dvh);
     margin: 8px auto;
   }
-  [data-layout=pip] aside { width: 50%; top: 21%; right: 8px }
+  [data-layout=pip] aside { width: 50%; margin: 8px 8px 0 auto }
   .caption { min-height: 32px; padding-inline: 5px 0; gap: 4px }
   .caption button { height: 30px; min-width: 26px; padding-inline: 4px }
   .station { font-size: 12px; gap: 6px }

@@ -56,7 +56,7 @@ declare global {
   }
 }
 
-export const BRIDGE_LATEST_VERSION = '0.4.0';
+export const BRIDGE_LATEST_VERSION = '0.4.1';
 
 // EdgeOne ships the built userscript with the app. Only maps are deployed separately.
 export const BRIDGE_USERSCRIPT_PATH = `/watch3d-bridge.user.js?v=${BRIDGE_LATEST_VERSION}`;

@@ -209,3 +209,17 @@
   .watch-progress, .scrub-track { height: 18px; }
   .watch-transport button { height: 28px; }
 }
+/* The page player already owns volume and playback speed. Keep the
+   linked controls on a single row when there is room beside it. */
+@media (min-width: 555px) and (max-width: 785px) {
+  [data-watch-panel] .watch-progress + .transport-row:not(:has(.rate-control)) {
+    display: flex;
+    flex-wrap: nowrap;
+    justify-content: space-between;
+  }
+  [data-watch-panel] .watch-progress + .transport-row:not(:has(.rate-control)) .play-cluster {
+    order: 0;
+    width: auto;
+    gap: 5px;
+  }
+}

@@ -165,6 +165,10 @@ html:has([data-watch-panel]), body:has([data-watch-panel]),
 #root:has([data-watch-panel]), .watch-app[data-watch-panel] { background: transparent; }
 .watch-app[data-watch-panel] { --bar: 46px; color-scheme: normal; }
 [data-watch-panel] .watch-bar { border: 0; background: none; }
+[data-watch-panel][data-pov]:not([data-clean]) .watch-header {
+  background: rgb(12 17 24 / 82%);
+  backdrop-filter: blur(18px);
+}
 [data-watch-panel] .page-signal { margin-top: 0; }
 [data-watch-panel] .watch-menu { color-scheme: dark; }
 @media (min-width: 730px) {

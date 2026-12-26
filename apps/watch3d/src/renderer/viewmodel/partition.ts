@@ -40,7 +40,7 @@ type Joints = Partial<Record<Exclude<Part, 'body'>, Joint>>;
 const joints: Record<string, Joints> = {
   ak47: { magazine: [1410], bolt: [3232] },
   aug: { magazine: [532] },
-  awp: { magazine: [3787], bolt: [2465] },
+  awp: { magazine: [3787], bolt: [2465, 2250, 2652] },
   bizon: { magazine: [793] },
   cz75a: { magazine: [355] },
   deagle: { magazine: [344, 3671] },
@@ -66,7 +66,7 @@ const joints: Record<string, Joints> = {
   sawedoff: { bolt: [176] },
   scar20: { magazine: [2913] },
   sg556: { magazine: [2629] },
-  ssg08: { magazine: [7809], bolt: [4372] },
+  ssg08: { magazine: [7809, 8582], bolt: [4372, 3047] },
   tec9: { magazine: [0] },
   ump45: { magazine: [254] },
   usp_silencer: { magazine: [838, 3481, 3084], bolt: [497, 1619], suppressor: [0] },

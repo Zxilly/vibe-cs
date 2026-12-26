@@ -25,6 +25,8 @@ export class WeaponRig {
   readonly magazineGrip = new Vector3();
   private readonly magContact = new Vector3();
   readonly boltTarget = new Vector3();
+  private readonly boltAxis = new Vector3();
+  private readonly handleOffset = new Vector3();
   readonly muzzle = new Vector3();
   readonly port = new Vector3();
   private readonly magazine = new Group();
@@ -108,7 +110,12 @@ export class WeaponRig {
     this.barrel = this.muzzle.z;
     this.bareBarrel = (x - barrel) * inch;
     this.port.set(.024, this.muzzle.y, pistol ? -.029 : -.108);
-    this.boltTarget.set(item === 'sniper' ? .065 : .028, this.muzzle.y, item === 'sniper' ? -.065 : -.11);
+    if (key === 'awp' || key === 'ssg08') {
+      this.boltAxis.copy(point(0, key === 'awp' ? 60.3 : 60.45, z));
+      this.boltAxis.z = 0;
+      this.handleOffset.set(.065, -.028, -.071);
+    } else this.handleOffset.set(.028, this.muzzle.y, -.11);
+    this.boltTarget.addVectors(this.boltAxis, this.handleOffset);
     if (this.kind === 'rifle') {
       const pump = key === 'nova' || key === 'sawedoff';
       this.support.set(0, pump ? .046 : key === 'ak47' ? .071 : .06,
@@ -124,7 +131,13 @@ export class WeaponRig {
     this.model.visible = !m.hideItem;
     this.suppressor.visible = silenced;
     this.muzzle.z = silenced ? this.barrel : this.bareBarrel;
-    this.bolt.position.z = firingSide ? m.bolt : 0;
+    const travel = firingSide ? m.bolt : 0;
+    // Lift and unlock a manual action about the bore before drawing it
+    // back. The wrist follows the same arc as the knob.
+    this.bolt.rotation.z = this.boltAxis.y ? .86 * Math.min(1, travel / .016) : 0;
+    this.bolt.position.copy(this.boltAxis).applyQuaternion(this.bolt.quaternion).negate().add(this.boltAxis);
+    this.bolt.position.z = travel;
+    this.boltTarget.copy(this.handleOffset).applyQuaternion(this.bolt.quaternion).add(this.boltAxis);
     this.magazine.position.copy(this.magPivot).add(m.magazine);
     this.magazine.rotation.x = m.magazineTilt;
     // The sampled support-hand path already contains the slide translation.

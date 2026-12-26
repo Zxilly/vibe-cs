@@ -114,11 +114,14 @@ test('box magazines include enclosed parts and move with the grip, independently
     rig.pose({ ...idle, magazine, bolt: bolt.z }, true);
     const deltas = initial.map(([m, b]) => bounds(m).min.sub(b.min));
     const moved = delta => initial.filter((_, i) => deltas[i].distanceTo(delta) < 1e-7);
-    const boxes = moved(magazine), slides = moved(bolt);
+    const boxes = moved(magazine);
+    // AWP and Scout also roll the handle to clear the locking lugs.
+    const slides = initial.filter((_, i) => Math.abs(deltas[i].z - bolt.z) < 1e-7);
     assert.equal(boxes.length, 1, key);
     assert.equal(slides.length, 1, key);
     assert.ok(boxes[0][1].distanceToPoint(rig.magazineGrip) < .02, key);
-    assert.ok(slides[0][1].distanceToPoint(rig.boltTarget) < .03, key);
+    assert.ok(bounds(slides[0][0]).distanceToPoint(rig.boltTarget.clone().add(bolt)) < .03, key);
+    if (key === 'awp' || key === 'ssg08') assert.ok(slides[0][0].parent.rotation.z > .8);
     if (key === 'ak47') {
       const box = boxes[0][0];
       const grip = box.worldToLocal(rig.magazineGrip.clone().add(magazine));

@@ -35,7 +35,8 @@ test('Inferno round 9 pickup retains the previous owner’s AK finish and the cu
   const weapon = gun([
     attr(6, 282), attr(7, 583.1014404296875), attr(8, 0.2857091426849365),
     ...[113, 117, 121, 125].map(index => attr(index, 8.407790785948902e-44)),
-    attr(299, bits(37)), attr(321, bits(1771)), // Charm decal is separate from weapon stickers.
+    attr(299, bits(37)), attr(300, 6.553638458251953), attr(301, 0.7669517397880554),
+    attr(302, 1.176793098449707), attr(321, bits(1771)),
   ]);
   const pawn = {
     'CCSPlayerPawn.m_EconGloves.m_iItemDefinitionIndex': 5034,
@@ -50,6 +51,9 @@ test('Inferno round 9 pickup retains the previous owner’s AK finish and the cu
   assert.deepEqual(look.stickers, [0, 1, 2, 3].map(slot => ({
     id: 60, slot, schemaSlot: slot, scale: 1, rotation: 0, wear: 0, offsetX: 0, offsetY: 0,
   })));
+  assert.deepEqual(look.charm, {
+    id: 37, seed: 0, stickerId: 1771, anchor: [6.553638458251953, 0.7669517397880554, 1.176793098449707],
+  });
   const gloves = looks.gloves(pawn);
   assert.deepEqual(gloves, { defIndex: 5034, paintKit: 10063, seed: 587, wear: 0.1385265588760376 });
   assert.equal(looks.gloves(pawn), gloves);
@@ -58,6 +62,19 @@ test('Inferno round 9 pickup retains the previous owner’s AK finish and the cu
   assert.equal(looks.weapon(weapon, ak), look);
   assert.equal(itemDefinition(65535), undefined);
   assert.equal(itemDefinition(5037), 5037);
+});
+
+test('a charm can be the only decoration and incomplete mounts use the model anchor', () => {
+  const looks = new ItemLooks();
+  const attrs = [attr(299, bits(22)), attr(306, bits(759)), attr(300, -2), attr(301, 0)];
+  const entity = gun(attrs);
+  const a = looks.weapon(entity, ak);
+  assert.deepEqual(a.charm, { id: 22, seed: 759 });
+  assert.equal(a.stickers, undefined);
+  attrs.push(attr(302, 0));
+  assert.deepEqual(looks.weapon(entity, ak).charm.anchor, [-2, 0, 0]);
+  attrs[0] = attr(321, bits(1771));
+  assert.equal(looks.weapon(entity, ak).charm, undefined);
 });
 
 test('all five stickers preserve their own transforms and repeated or high-numbered anchors', () => {

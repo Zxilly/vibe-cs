@@ -310,7 +310,7 @@ export function createFrameReader(emit: (frame: SandboxFrame) => void): Reader {
         activeWeapon: active?.name ?? '', money: p.money, kills: p.kills,
         weaponDefIndex: active?.defindex, weaponAction, viewmodel,
         paintKit: appearance?.paintKit, paintSeed: appearance?.seed, paintWear: appearance?.wear,
-        stickers: appearance?.stickers, gloves: props && looks.gloves(props),
+        stickers: appearance?.stickers, charm: appearance?.charm, gloves: props && looks.gloves(props),
         characterDefIndex: itemDefinition(p.entity?.properties['CCSPlayerController.m_nPawnCharacterDefIndex']),
         loadout: alive && inventory ? loadouts.read(slot, inventory.items) : undefined,
         weaponOwner: owner.id && owner.id !== steamId ? controllers.find(c => c.steamId === owner.id)?.name : undefined,

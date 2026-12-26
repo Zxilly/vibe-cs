@@ -1,9 +1,9 @@
 import type { InventoryItem } from 'cs2parser/browser';
-import type { SandboxItemPaint, SandboxSticker } from '../types/sandbox';
+import type { SandboxCharm, SandboxItemPaint, SandboxSticker } from '../types/sandbox';
 
 type Properties = Record<string, unknown>;
 type Attribute = { m_iAttributeDefinitionIndex: number; m_iRawValue32: number };
-type Appearance = SandboxItemPaint & { stickers?: SandboxSticker[] };
+type Appearance = SandboxItemPaint & { stickers?: SandboxSticker[]; charm?: SandboxCharm };
 
 // cs2parser exposes m_iRawValue32 as a float. Paint parameters are floats
 // but sticker IDs and anchor indices are unsigned integers in those same bits.
@@ -103,6 +103,14 @@ export class ItemLooks {
     }
     const decals = stickers(attrs);
     if (decals) look.stickers = decals;
+    const charm = uint(attrs.get(299) ?? 0);
+    if (charm) {
+      look.charm = { id: charm, seed: uint(attrs.get(306) ?? 0) };
+      const sticker = uint(attrs.get(321) ?? 0);
+      if (sticker) look.charm.stickerId = sticker;
+      const x = attrs.get(300), y = attrs.get(301), z = attrs.get(302);
+      if (x !== undefined && y !== undefined && z !== undefined) look.charm.anchor = [x, y, z];
+    }
     this.cache.set(props, { look, values, kit, seed, wear });
     return look;
   }

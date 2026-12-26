@@ -76,6 +76,15 @@ export interface SandboxItemPaint {
   wear?: number;
 }
 
+export interface SandboxCharm {
+  id: number;
+  seed: number;
+  /** Sticker inside a display case, independent of the five weapon slots. */
+  stickerId?: number;
+  /** Recorded mount location in weapon bind space. */
+  anchor?: Vec3Tuple;
+}
+
 export interface SandboxPlayer {
   id: string;
   slot: number;
@@ -111,6 +120,7 @@ export interface SandboxPlayer {
   paintSeed?: number;
   paintWear?: number;
   stickers?: SandboxSticker[];
+  charm?: SandboxCharm;
   characterDefIndex?: number;
   gloves?: SandboxItemPaint;
   viewmodel?: ViewmodelProfile;

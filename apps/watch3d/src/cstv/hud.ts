@@ -48,15 +48,6 @@ export function originalOwner(high: unknown, low: unknown) {
   return (BigInt(high >>> 0) << 32n | BigInt(low >>> 0)).toString();
 }
 
-// The demo's networked attribute 6 is the paint kit, independent of ownership.
-export function readPaintKit(attributes: unknown, fallback: unknown): number | undefined {
-  const paint = Array.isArray(attributes)
-    ? attributes.find(attr => attr?.m_iAttributeDefinitionIndex === 6)?.m_iRawValue32
-    : undefined;
-  const value = paint ?? fallback;
-  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined;
-}
-
 // Recompute from recent demo samples so a seek, pause or player switch never
 // replays a hit from the previous camera or starts a wall-clock animation.
 export function hudFeedback(timeline: FrameTimeline, frame: SandboxFrame, player: SandboxPlayer) {

@@ -55,6 +55,27 @@ export interface HudItem {
   quantity: number;
 }
 
+export interface SandboxSticker {
+  id: number;
+  /** Application order, 0–4. */
+  slot: number;
+  /** Model anchor. Multiple stickers can use the same anchor. */
+  schemaSlot: number;
+  wear: number;
+  scale: number;
+  /** Degrees. */
+  rotation: number;
+  offsetX: number;
+  offsetY: number;
+}
+
+export interface SandboxItemPaint {
+  defIndex: number;
+  paintKit?: number;
+  seed?: number;
+  wear?: number;
+}
+
 export interface SandboxPlayer {
   id: string;
   slot: number;
@@ -87,6 +108,11 @@ export interface SandboxPlayer {
   roundKills?: number;
   weaponDefIndex?: number;
   paintKit?: number;
+  paintSeed?: number;
+  paintWear?: number;
+  stickers?: SandboxSticker[];
+  characterDefIndex?: number;
+  gloves?: SandboxItemPaint;
   viewmodel?: ViewmodelProfile;
   silenced?: boolean;
   weaponAction?: SandboxWeaponAction;

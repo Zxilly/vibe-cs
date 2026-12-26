@@ -2,7 +2,8 @@ import { DemoReader, EntityMode, TeamNumber, entityIdFromHandle, type Player } f
 import { SmokeInteractions } from './smokeInteractions.ts';
 import { cameraKick } from './cameraKick.ts';
 import { WeaponActions } from './weaponActions.ts';
-import { HudLoadouts, originalOwner, readPaintKit } from './hud.ts';
+import { HudLoadouts, originalOwner } from './hud.ts';
+import { itemDefinition, ItemLooks } from './itemLooks.ts';
 import { GRENADE_TRAIL_SAMPLES } from '../types/sandbox.ts';
 import type {
   GrenadeType, MatchScore, SandboxBomb, SandboxFrame, SandboxGrenade, SandboxInferno,
@@ -120,6 +121,7 @@ export function createFrameReader(emit: (frame: SandboxFrame) => void): Reader {
   const weapons = new WeaponActions();
   const profiles = new Map<number, ViewmodelProfile>();
   const loadouts = new HudLoadouts();
+  const looks = new ItemLooks();
   const ownership = new Map<number, { high: unknown; low: unknown; id?: string }>();
   let sites: MatchScore['sites'];
   const buttons = new Map<number, number>();
@@ -280,10 +282,8 @@ export function createFrameReader(emit: (frame: SandboxFrame) => void): Reader {
       const silencer = weapon?.[`${active?.className}.m_bSilencerOn`];
       const high = weapon?.[`${active?.className}.m_OriginalOwnerXuidHigh`];
       const low = weapon?.[`${active?.className}.m_OriginalOwnerXuidLow`];
-      const paintKit = weapon && readPaintKit(
-        weapon[`${active?.className}.m_AttributeManager.m_Item.m_NetworkedDynamicAttributes.m_Attributes`],
-        weapon[`${active?.className}.m_nFallbackPaintKit`],
-      );
+      // The finish travels with a dropped gun. Gloves belong to its current holder.
+      const appearance = weapon && active ? looks.weapon(weapon, active) : undefined;
       let owner = ownership.get(slot);
       if (!owner || high !== owner.high || low !== owner.low) {
         owner = { high, low, id: originalOwner(high, low) };
@@ -308,7 +308,10 @@ export function createFrameReader(emit: (frame: SandboxFrame) => void): Reader {
         buttons: buttons.get(slot),
         hasHelmet: pawn.hasHelmet, hasDefuser: pawn.hasDefuser, hasBomb: Boolean(c4), alive,
         activeWeapon: active?.name ?? '', money: p.money, kills: p.kills,
-        weaponDefIndex: active?.defindex, paintKit, weaponAction, viewmodel,
+        weaponDefIndex: active?.defindex, weaponAction, viewmodel,
+        paintKit: appearance?.paintKit, paintSeed: appearance?.seed, paintWear: appearance?.wear,
+        stickers: appearance?.stickers, gloves: props && looks.gloves(props),
+        characterDefIndex: itemDefinition(p.entity?.properties['CCSPlayerController.m_nPawnCharacterDefIndex']),
         loadout: alive && inventory ? loadouts.read(slot, inventory.items) : undefined,
         weaponOwner: owner.id && owner.id !== steamId ? controllers.find(c => c.steamId === owner.id)?.name : undefined,
         placeName: props?.['CCSPlayerPawn.m_szLastPlaceName'] || undefined,

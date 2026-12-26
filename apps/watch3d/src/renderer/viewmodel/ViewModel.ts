@@ -89,6 +89,12 @@ export class ViewModel {
 
   update(assets: ActorAssets, aspect: number, frame: SandboxFrame, p: SandboxPlayer, timeline?: FrameTimeline) {
     const key = itemKey(p.activeWeapon, p.weaponDefIndex);
+    // Entering a POV mid-scope skips the third-person actor. Start its
+    // weapon request now so the first unscoped shot can show the bolt cycle.
+    if (p.isScoped) {
+      assets.get(key);
+      return false;
+    }
     let loadout = this.cache.get(key);
     if (!loadout) {
       const asset = assets.get(key);
@@ -131,7 +137,9 @@ export class ViewModel {
     this.support.copy(right.support).multiplyScalar(1 - m.grip - m.charge)
       .addScaledVector(right.magazineGrip, m.grip).addScaledVector(this.bolt, m.charge).add(m.support);
     this.hands.pose(this.right, {
-      team: p.team, kind: right.kind, support: this.support, gripMix: m.grip + m.charge,
+      team: p.team, kind: right.kind, support: this.support,
+      gripMix: (key === 'p90' || key === 'bizon' ? 0 : m.grip) + m.charge,
+      supportPitch: m.grip * m.magazineTilt,
       release: right.kind === 'grenade' ? 1 : m.release, trigger: m.trigger, rightBolt: m.rightBolt,
       boltTarget: this.bolt, leftGrip: left ? this.left : undefined, leftFire: m.leftFire,
       rightRelease: m.hideItem ? 1 : right.kind === 'grenade' && m.action === 'fire' ? m.release : 0,

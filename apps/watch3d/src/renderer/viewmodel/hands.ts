@@ -11,6 +11,7 @@ export interface HandPose {
   /** Support contact in weapon-local metres, including magazine travel. */
   support: Vector3;
   gripMix?: number;
+  supportPitch?: number;
   release?: number;
   trigger?: number;
   rightBolt?: number;
@@ -21,6 +22,7 @@ export interface HandPose {
 }
 
 const rear = new Vector3(0, 0, 1);
+const pitchAxis = new Vector3(1, 0, 0);
 const foregrip = new Quaternion().setFromRotationMatrix(new Matrix4().makeBasis(
   new Vector3(0, 1, 0), new Vector3(0, 0, -1), new Vector3(-1, 0, 0)));
 const vertical = new Quaternion();
@@ -89,7 +91,7 @@ export class ViewHands {
   private readonly cloth: MeshStandardMaterial;
   private readonly hold = new Vector3();
   private readonly guardPoint = new Vector3();
-  private readonly boltRotation = new Quaternion();
+  private readonly poseRotation = new Quaternion();
 
   constructor() {
     const map = clothTexture();
@@ -112,7 +114,7 @@ export class ViewHands {
     r.quaternion.copy(grip.quaternion);
     if (rightBolt && boltTarget) {
       r.position.addScaledVector(this.hold.copy(boltTarget).applyQuaternion(grip.quaternion), rightBolt);
-      r.quaternion.multiply(this.boltRotation.identity().slerp(bolt, rightBolt));
+      r.quaternion.multiply(this.poseRotation.identity().slerp(bolt, rightBolt));
     }
     const squeeze = leftFire && leftGrip ? 0 : trigger;
     const weights = r.morphTargetInfluences!;
@@ -140,8 +142,11 @@ export class ViewHands {
       this.hold.z -= .018 * (1 - gripMix);
     }
     l.position.copy(this.hold).applyQuaternion(grip.quaternion).add(grip.position);
-    l.quaternion.copy(kind === 'rifle' ? foregrip : vertical)
-      .slerp(vertical, gripMix).premultiply(grip.quaternion);
+    l.quaternion.copy(kind === 'rifle' ? foregrip : vertical).slerp(vertical, gripMix);
+    if (options.supportPitch) {
+      l.quaternion.premultiply(this.poseRotation.setFromAxisAngle(pitchAxis, options.supportPitch));
+    }
+    l.quaternion.premultiply(grip.quaternion);
     if (kind === 'knife') {
       // Let the knife guard follow body motion without following blade flips.
       this.guardPoint.set(-.168, -.164, -.408).addScaledVector(grip.position, .12);

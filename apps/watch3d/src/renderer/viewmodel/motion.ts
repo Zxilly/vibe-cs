@@ -157,12 +157,21 @@ function reload(m: WeaponMotion, p: SandboxPlayer, key: string, kind: Kind, t: n
   const rockAngle = hold(u, 0.25, 0.39, 0.91, 1.075) * weight;
   const reach = hold(u, 0.04, 0.29, 1.06, 1.33) * weight;
   const tap = hold(u, 0.91, 1.01, 1.04, 1.17) * weight;
-  add(m.magazine, out, -0.055, -0.31, 0.085);
-  add(m.magazine, rockAngle, 0, -0.012, rock ? -0.041 : 0.006);
-  m.magazineTilt = (rock ? 0.38 : 0.06) * rockAngle;
+  if (key === 'p90') {
+    // Lift the rear latch, slide back clear of the sight bridge, then
+    // carry the horizontal magazine away from the top of the receiver.
+    add(m.rotation, lift, -.36, .12, 1.23);
+    add(m.magazine, hold(u, .27, .46, .78, 1) * weight, 0, .008, .108);
+    add(m.magazine, hold(u, .45, .6, .65, .8) * weight, -.29, .09, -.02);
+    m.magazineTilt = -.18 * hold(u, .25, .43, .82, 1) * weight;
+  } else {
+    add(m.magazine, out, -0.055, -0.31, 0.085);
+    add(m.magazine, rockAngle, 0, -0.012, rock ? -0.041 : 0.006);
+    m.magazineTilt = (rock ? 0.38 : 0.06) * rockAngle;
+  }
   m.grip = reach;
   add(m.support, reach, m.magazine.x, m.magazine.y, m.magazine.z);
-  add(m.support, hold(u, 0, 0.16, 0.18, 0.29) * weight, -0.044, -0.04, 0);
+  add(m.support, hold(u, 0, 0.16, 0.18, 0.29) * weight, -0.059, key === 'p90' ? .07 : -.04, 0);
   add(m.position, tap, 0.002, 0.012, -0.008);
   add(m.rotation, tap, 0.042, -0.02, 0.043);
   const top = hold(t, 0.55, 0.69, 0.8, 0.96) * weight;

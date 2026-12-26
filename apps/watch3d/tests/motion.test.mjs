@@ -85,6 +85,17 @@ test('manual bolts and pump actions delay ejection and move the appropriate hand
   assert.equal(pump.shots.length, 1);
 });
 
+test('P90 unhooks the top magazine before pulling it clear of the sights', () => {
+  const reload = { kind: 'reload', startTick: 64, endTick: 264 };
+  const latch = pose(frame(100, 'p90', reload));
+  assert.ok(latch.magazineTilt < 0 && latch.magazine.z > .05);
+  const away = pose(frame(120, 'p90', reload));
+  assert.ok(away.magazine.x < -.25 && away.magazine.y > .08);
+  assert.deepEqual(away.support, away.magazine);
+  const seated = pose(frame(154, 'p90', { ...reload, insertTick: 154 }));
+  assert.deepEqual(seated.magazine, { x: 0, y: 0, z: 0 });
+});
+
 test('reload moves the support hand with the magazine, seats it, charges, then returns to rest', () => {
   const reload = { kind: 'reload', startTick: 64, endTick: 222 };
   const out = pose(frame(109, 'ak47', reload));

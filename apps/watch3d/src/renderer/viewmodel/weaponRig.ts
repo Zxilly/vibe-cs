@@ -95,8 +95,13 @@ export class WeaponRig {
               const j = idx.getX(i);
               if (p.getY(j) < bottom + 1.8) { sum += p.getX(j); count++; }
             }
-            this.magContact.copy(point(sum / count, bottom + (pistol ? -.72 : 1.2), z));
-            this.magPivot.copy(point(sum / count, top, z));
+            if (key === 'p90') {
+              this.magContact.copy(point(9.5, 60.2, z));
+              this.magPivot.copy(point(front, 59.9, z));
+            } else {
+              this.magContact.copy(point(sum / count, bottom + (pistol ? -.72 : 1.2), z));
+              this.magPivot.copy(point(sum / count, top, z));
+            }
             parent.position.copy(this.magPivot);
           }
         }

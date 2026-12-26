@@ -1,6 +1,6 @@
-import { getWatch3DBridge } from '../types/bridge';
+import { getWatch3DBridge } from '../types/bridge.ts';
 import type { SandboxFrame } from '../types/sandbox';
-import { FrameTimeline } from './FrameTimeline';
+import { FrameTimeline } from './FrameTimeline.ts';
 
 type WorkerEvent =
   | { type: 'ready'; sessionId: number }
@@ -93,9 +93,8 @@ export class CstvSession {
   }
 
   connect(url: string): Promise<void> {
-    this.dispose();
+    const id = this.reset();
     this.live = true;
-    const id = ++this.sessionId;
     const worker = this.ensureWorker();
     const useBridge = Boolean(getWatch3DBridge());
     return new Promise((resolve, reject) => {
@@ -106,9 +105,7 @@ export class CstvSession {
   }
 
   loadLocalDemo(file: File): Promise<void> {
-    this.dispose();
-    this.live = false;
-    const id = ++this.sessionId;
+    const id = this.reset();
     const worker = this.ensureWorker();
     return new Promise((resolve, reject) => {
       this.readyResolve = resolve;
@@ -118,19 +115,27 @@ export class CstvSession {
   }
 
   advance(time: number) {
-    if (!this.live && this.worker && (this.timeline.last?.matchTimeSec ?? 0) < time + 5) {
+    if (!this.live && !this.ended && this.worker && (this.timeline.last?.matchTimeSec ?? 0) < time + 5) {
       this.worker.postMessage({ type: 'resume', sessionId: this.sessionId, playhead: time });
     }
   }
 
-  dispose() {
+  private reset() {
     if (this.worker) {
       this.worker.postMessage({ type: 'dispose', sessionId: this.sessionId });
     }
-    this.sessionId++;
+    this.readyReject?.(new DOMException('CSTV session cancelled', 'AbortError'));
     this.readyResolve = undefined;
     this.readyReject = undefined;
+    this.live = false;
     this.ended = false;
     this.timeline.clear();
+    return ++this.sessionId;
+  }
+
+  dispose() {
+    this.worker?.terminate();
+    this.worker = undefined;
+    this.reset();
   }
 }

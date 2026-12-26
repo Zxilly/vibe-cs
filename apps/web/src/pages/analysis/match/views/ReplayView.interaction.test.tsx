@@ -273,8 +273,8 @@ describe('the layer switches', () => {
 
     // Non-modal: a switch flipped in the panel paints on the map underneath
     // while the panel stays open.
-    fireEvent.click(screen.getByRole('checkbox', { name: '移动路线' }));
-    expect(document.querySelector('[data-layer="paths"]')).not.toBeNull();
+    fireEvent.click(screen.getByRole('checkbox', { name: '击杀事件' }));
+    expect(document.querySelector('[data-layer="engagements"]')).not.toBeNull();
     expect(screen.getByRole('dialog', { name: '回放图层' })).toBe(panel);
 
     fireEvent.keyDown(panel, { key: 'Escape' });
@@ -283,17 +283,46 @@ describe('the layer switches', () => {
       expect(document.activeElement).toBe(trigger);
     });
     // Closing the panel keeps the layer it switched on.
-    expect(document.querySelector('[data-layer="paths"]')).not.toBeNull();
+    expect(document.querySelector('[data-layer="engagements"]')).not.toBeNull();
   });
 
-  it('takes a layer away again', () => {
-    renderView(<ReplayView.Body {...viewProps()} />);
-    fireEvent.click(screen.getByRole('button', { name: '图层' }));
-    fireEvent.click(screen.getByRole('checkbox', { name: '移动路线' }));
-    expect(document.querySelector('[data-layer="paths"]')).not.toBeNull();
-
-    fireEvent.click(screen.getByRole('checkbox', { name: '移动路线' }));
+  it('shows only the requested route without changing the playhead or hiding other players', () => {
+    renderView(<ReplayView.Body {...viewProps({ context: { tick: 149_128, player: 'sable' } })} />);
+    const routes = () => Array.from(document.querySelectorAll('[data-path]'), (item) => item.getAttribute('data-path'));
+    expect(routes()).toEqual([]);
+    fireEvent.click(screen.getByRole('radio', { name: '个人轨迹' }));
+    expect(routes()).toEqual(['sable']);
+    expect(document.querySelectorAll('[data-player-marker]')).toHaveLength(3);
+    fireEvent.click(screen.getByRole('radio', { name: '全员轨迹' }));
+    expect(routes()).toEqual(['kael', 'sable', 'corvin']);
+    fireEvent.click(screen.getByRole('radio', { name: '隐藏轨迹' }));
     expect(document.querySelector('[data-layer="paths"]')).toBeNull();
+    expect(tick()).toBe(149_128);
+  });
+
+  it('disables the single route without a selected player and keeps the all-player mode available', () => {
+    const Provider = ReplayView.Provider!;
+    renderView(<Provider><ReplayView.Body {...viewProps()} /></Provider>);
+    fireEvent.click(screen.getByRole('radio', { name: '个人轨迹' }));
+    fireEvent.change(screen.getByRole('combobox', { name: '选手' }), { target: { value: '' } });
+    expect(screen.getByRole<HTMLButtonElement>('radio', { name: '个人轨迹' }).disabled).toBe(true);
+    expect(screen.getByRole('radio', { name: '隐藏轨迹' }).getAttribute('aria-checked')).toBe('true');
+    expect(document.querySelector('[data-layer="paths"]')).toBeNull();
+    fireEvent.click(screen.getByRole('radio', { name: '全员轨迹' }));
+    expect(document.querySelectorAll('[data-path]')).toHaveLength(3);
+  });
+
+  it('tracks the living sides and keeps the selected ring on a T player', () => {
+    const { container } = renderView(<ReplayView.Body {...viewProps({ context: { player: 'sable' } })} />);
+    const counts = () => ['CT', 'T'].map((side) => container.querySelector(`[data-legend="${side}"]`)?.textContent);
+    expect(counts()).toEqual(['CT 1', 'T 2']);
+    const selected = container.querySelector('[data-player-marker="sable"]')!;
+    expect(selected.querySelector('[data-player-ring]')).not.toBeNull();
+    expect(selected.querySelector('[data-player-facing]')?.getAttribute('class')).toContain('stroke-team-b');
+    expect(container.querySelector('[data-legend="selected"]')?.textContent).toBe('Sable');
+    fireEvent.click(screen.getByRole('button', { name: '跳到出点' }));
+    expect(counts()).toEqual(['CT 1', 'T 0']);
+    expect(container.querySelector('[data-legend="selected"]')).toBeNull();
   });
 });
 

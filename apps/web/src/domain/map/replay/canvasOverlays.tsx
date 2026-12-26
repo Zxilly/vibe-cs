@@ -35,7 +35,7 @@ export function bombLabel(phase: BombPhase): string {
   return t`C4 已安放`;
 }
 
-/** A diamond, so the device is never mistaken for one of the square players. */
+/** A diamond keeps the device distinct from player markers. */
 export function ReplayBombMarker({ projection, bomb }: {
   readonly projection: MapCanvasProjection;
   readonly bomb: NonNullable<ReplayFrameRecord['bomb']>;

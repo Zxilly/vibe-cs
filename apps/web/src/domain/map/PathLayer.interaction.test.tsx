@@ -80,12 +80,13 @@ describe('PathLayer selection', () => {
   it('emphasises the hovered track and lets go again', () => {
     const { tracks, container } = setup();
     const target = tracks()[1] as SVGGElement;
-    const stroke = () => container.querySelector('[data-path="sable"] [data-role="track"]')?.getAttribute('class');
+    const track = () => container.querySelector('[data-path="sable"] [data-role="track"]')!;
 
-    expect(stroke()).toContain('stroke-team-b');
+    expect(track().getAttribute('stroke-width')).toBe('1.5');
     fireEvent.pointerEnter(target);
-    expect(stroke()).toContain('stroke-accent-800');
+    expect(track().getAttribute('stroke-width')).toBe('2.5');
+    expect(track().getAttribute('class')).toContain('stroke-neutral-600');
     fireEvent.pointerLeave(target);
-    expect(stroke()).toContain('stroke-team-b');
+    expect(track().getAttribute('stroke-width')).toBe('1.5');
   });
 });

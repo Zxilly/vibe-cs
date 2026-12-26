@@ -89,8 +89,7 @@ export function HighlightPreview({
      a 300 px box hide the one movement the pick is about. */
   const paths = useMemo(() => {
     if (slice === null) return [];
-    const all = buildPlayerTracks(slice.frames, frameIndex).paths;
-    return highlight.playerId === undefined ? all : all.filter((path) => path.playerId === highlight.playerId);
+    return buildPlayerTracks(slice.frames, frameIndex, { playerId: highlight.playerId }).paths;
   }, [slice, frameIndex, highlight.playerId]);
 
   usePlaybackClock({

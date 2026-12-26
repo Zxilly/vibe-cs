@@ -94,7 +94,7 @@ const GRID_PITCH = 40;
 export type MapCanvasStatus = 'ready' | 'loading' | 'empty';
 
 /** How a legend row is drawn. The artboard uses the first two. */
-export type MapLegendGlyph = 'line' | 'dashed' | 'swatch' | 'outline';
+export type MapLegendGlyph = 'line' | 'dashed' | 'swatch' | 'outline' | 'dot' | 'ring';
 
 /**
  * The palette roles a map object can take. Named by meaning, not by token, so a
@@ -171,6 +171,12 @@ const LEGEND_TONE_BORDER: Record<MapTone, string> = {
 };
 
 function LegendGlyph({ glyph, tone }: { glyph: MapLegendGlyph; tone: MapTone }) {
+  if (glyph === 'dot') {
+    return <span aria-hidden="true" className={cn('block size-2.5 rounded-full', LEGEND_TONE_FILL[tone])} />;
+  }
+  if (glyph === 'ring') {
+    return <span aria-hidden="true" className={cn('block size-3 rounded-full border border-text p-px bg-clip-content', LEGEND_TONE_FILL[tone])} />;
+  }
   if (glyph === 'swatch') {
     return <span aria-hidden="true" className={cn('block size-[13px]', LEGEND_TONE_FILL[tone])} />;
   }
@@ -341,9 +347,9 @@ export function MapCanvas({
           {typeof children === 'function' ? children(projection) : children}
         </svg>
         {legend && legend.length > 0 ? (
-          <ul className="absolute right-3 bottom-3 left-3 flex w-fit list-none flex-wrap gap-x-3 gap-y-1 border border-divider bg-bg px-2 py-1 text-xs text-neutral-700">
+          <ul className="pointer-events-none absolute bottom-3 left-3 flex max-w-[calc(100%-1.5rem)] list-none flex-wrap gap-x-3 gap-y-1 rounded-md border border-divider bg-bg/95 px-2.5 py-1.5 text-xs text-neutral-700 shadow-sm">
             {legend.map((item) => (
-              <li key={item.id} className="inline-flex items-center gap-2">
+              <li key={item.id} data-legend={item.id} className="inline-flex items-center gap-1.5">
                 <LegendGlyph glyph={item.glyph} tone={item.tone} />
                 {item.label}
               </li>

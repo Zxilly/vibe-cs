@@ -184,9 +184,17 @@ describe('buildPlayerTracks', () => {
   });
 
   it('keeps the frame at the playhead whatever the stride drops', () => {
-    const tracks = buildPlayerTracks(REPLAY_FRAMES, 7, 3);
+    const tracks = buildPlayerTracks(REPLAY_FRAMES, 7, { limit: 3 });
     expect(tracks.stride).toBeGreaterThan(1);
     expect(tracks.paths[0]?.samples.at(-1)?.tick).toBe(REPLAY_FRAMES[7]?.tick);
+  });
+
+  it('starts at the first sample of the requested round and stops tracing the player at death', () => {
+    const tracks = buildPlayerTracks(REPLAY_FRAMES, 7, { startTick: 149_001, playerId: 'sable' });
+    expect(tracks.frameCount).toBe(7);
+    expect(tracks.paths.map((path) => path.playerId)).toEqual(['sable']);
+    expect(tracks.paths[0]?.samples.map((sample) => sample.tick)).toEqual([149_064, 149_128]);
+    expect(buildPlayerTracks(REPLAY_FRAMES, 0, { startTick: 149_001 }).paths).toEqual([]);
   });
 
   it('carries the side over from the frame and drops a team letter', () => {

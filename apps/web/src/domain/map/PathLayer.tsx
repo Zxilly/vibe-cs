@@ -1,12 +1,6 @@
 /*
  * Domain layer, 2 of 3 — `domain/map/`: player movement tracks.
  *
- * Reference: 「04 2D 回放与热力图」 draws the focused player's route as
- * `stroke="var(--color-accent-800)" stroke-width="2"`, solid, with a filled
- * `r="4"` circle at its first sample, and labels it in the legend as
- * 「Kael 移动路线」. Everyone else on that artboard is drawn in
- * `--color-team-b`, hollow.
- *
  * ── Time direction ─────────────────────────────────────────────────────────
  * A route is useless if you cannot tell which way it was walked. The artboard
  * only marks the start, which is ambiguous the moment two routes cross, so this
@@ -21,11 +15,8 @@
  * and would read as an object rather than as a direction.
  *
  * ── Colour ─────────────────────────────────────────────────────────────────
- * Selection, not team, decides the colour, because that is what the artboard
- * does: one player is the subject and the others are context. `side` still
- * travels on the record and reaches the DOM as `data-side`, so a page can key a
- * roster list off the same objects, but it does not paint anything — with ten
- * tracks on one map, five in each of two colours, nothing would stand out.
+ * Keep the same side colours as the player markers. Emphasis changes the
+ * width and contrast so the selected route is identifiable after halftime.
  */
 
 import { t } from '@lingui/core/macro';
@@ -33,6 +24,7 @@ import { t } from '@lingui/core/macro';
 import { LayerEmpty } from './LayerEmpty';
 import type { MapProjection } from './mapProjection';
 import { arrowHeadCommand, polylineCommand, polylineLength } from './pathGeometry';
+import { sidePaint } from './replay/sidePaint';
 import type { CanvasPoint, MapSide, WorldPoint } from './types';
 import { useRovingSelection } from './useRovingSelection';
 
@@ -119,8 +111,7 @@ export function PathLayer({
           path.playerId === selectedPlayerId ||
           path.playerId === highlightedPlayerId ||
           path.playerId === selection.hoveredId;
-        const stroke = emphasised ? 'stroke-accent-800' : 'stroke-team-b';
-        const fill = emphasised ? 'fill-accent-800' : 'fill-team-b';
+        const { stroke, fill } = sidePaint(path.side);
         const head =
           previous && last && polylineLength(points) >= MIN_TRACK_LENGTH_FOR_HEAD
             ? arrowHeadCommand(previous, last, HEAD_SIZE)
@@ -132,6 +123,7 @@ export function PathLayer({
             data-path={path.playerId}
             data-side={path.side ?? 'unknown'}
             data-selected={path.playerId === selectedPlayerId}
+            opacity={emphasised ? 1 : selection.activeIndex === -1 ? 0.8 : 0.42}
             aria-label={t`${path.playerName} 的移动路线`}
             className="focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
             {...selection.itemProps(path.playerId, index)}
@@ -141,7 +133,8 @@ export function PathLayer({
                 d={command}
                 fill="none"
                 className={stroke}
-                strokeWidth={emphasised ? 2 : 1.5}
+                strokeWidth={emphasised ? 2.5 : 1.5}
+                vectorEffect="non-scaling-stroke"
                 strokeLinejoin="round"
                 strokeLinecap="round"
                 data-role="track"

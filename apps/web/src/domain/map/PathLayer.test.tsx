@@ -79,14 +79,14 @@ describe('PathLayer', () => {
     expect(html).not.toContain('data-role="track-end"');
   });
 
-  it('paints the selected player in accent and everyone else in the opposing-side token', () => {
+  it('preserves both side colours regardless of who is selected', () => {
     const html = renderMarkup(
       <svg>
-        <PathLayer projection={projection} paths={[kael, sable]} selectedPlayerId="kael" />
+        <PathLayer projection={projection} paths={[kael, sable]} selectedPlayerId="sable" />
       </svg>,
     );
-    expect(html).toContain('stroke-accent-800');
-    expect(html).toContain('stroke-team-b');
+    expect(html).toMatch(/data-path="kael".*?stroke-accent-800/u);
+    expect(html).toMatch(/data-path="sable".*?stroke-team-b/u);
     expect(html).not.toMatch(/#[0-9a-f]{3,8}/iu);
   });
 
@@ -96,11 +96,12 @@ describe('PathLayer', () => {
         <PathLayer projection={projection} paths={[sable]} highlightedPlayerId="sable" />
       </svg>,
     );
-    expect(html).toContain('stroke-accent-800');
+    expect(html).toContain('stroke-team-b');
+    expect(html).toContain('stroke-width="2.5"');
     expect(html).toContain('data-selected="false"');
   });
 
-  it('carries the side as data, not as colour', () => {
+  it('carries the side as data as well as colour', () => {
     const html = renderMarkup(
       <svg>
         <PathLayer projection={projection} paths={[kael, sable]} />

@@ -15,6 +15,10 @@ export function LayerHeading({ children }: { readonly children: ReactNode }) {
   return <h2 className="mb-2.5 font-heading text-xs tracking-caps text-neutral-600">{children}</h2>;
 }
 
+export type ReplayLayers = Omit<ReplayLayerVisibility, 'paths'> & {
+  readonly paths: 'off' | 'selected' | 'all';
+};
+
 function FloorLabel({ floor }: { readonly floor: number }) {
   if (floor === 0) return <Trans>地面</Trans>;
   if (floor === 1) return <Trans>高层</Trans>;
@@ -30,8 +34,8 @@ export interface ReplayToolbarProps {
   readonly effectivePlayerId: string | null;
   readonly onSelectRound: (round: number | null) => void;
   readonly onSelectPlayer: (playerId: string | null) => void;
-  readonly layers: ReplayLayerVisibility;
-  readonly setLayers: Dispatch<SetStateAction<ReplayLayerVisibility>>;
+  readonly layers: ReplayLayers;
+  readonly setLayers: Dispatch<SetStateAction<ReplayLayers>>;
   readonly floors: readonly number[];
   readonly floor: number | null;
   readonly onFloorChange: (floor: number | null) => void;
@@ -77,7 +81,7 @@ export function ReplayToolbar({
   onToggleInspector,
 }: ReplayToolbarProps) {
   return (
-    <div className="flex flex-wrap items-center gap-2 border-b border-divider bg-surface-chrome px-3 py-1.5 lg:px-4">
+    <div className="flex flex-wrap items-center gap-2 border-b border-divider bg-surface-chrome px-3 py-1.5 lg:px-4 [&_[role=radio]]:px-2">
       <Seg name="replay-view" aria-label={t`回放视图`} value={show3D ? '3d' : '2d'}
         options={[{ value: '2d', label: t`2D 地图` }, { value: '3d', label: t`3D 视图` }]}
         onChange={(value) => onShow3DChange(value === '3d')} />
@@ -106,6 +110,19 @@ export function ReplayToolbar({
         <option value=""><Trans>不聚焦选手</Trans></option>
         {players.map((player) => <option key={player.id} value={player.id}>{player.name}</option>)}
       </NativeSelect>
+      {!show3D && (
+        <Seg<ReplayLayers['paths']>
+          name="replay-paths"
+          aria-label={t`本回合轨迹`}
+          value={layers.paths}
+          options={[
+            { value: 'off', label: t`隐藏轨迹` },
+            { value: 'selected', label: t`个人轨迹`, disabled: effectivePlayerId === null },
+            { value: 'all', label: t`全员轨迹` },
+          ]}
+          onChange={(paths) => setLayers((current) => ({ ...current, paths }))}
+        />
+      )}
       {/* 图层 floats over the map. It used to open a rail in the flow beside the
           canvas, and opening it took that width from the map and re-scaled it.
           The panel holds settings only: the switches and 楼层. The heat
@@ -137,13 +154,6 @@ export function ReplayToolbar({
               <Trans>选手位置</Trans>
             </Checkbox>
             {!show3D && <>
-            <Checkbox
-              size="sm"
-              checked={layers.paths}
-              onChange={(next) => setLayers((current) => ({ ...current, paths: next }))}
-            >
-              <Trans>移动路线</Trans>
-            </Checkbox>
             <Checkbox
               size="sm"
               checked={layers.kills}

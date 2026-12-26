@@ -23,6 +23,7 @@ import {
 } from '.';
 import type { MapWorldBounds } from './mapProjection';
 import { bombPhase, heightLevel, type PlayerMarker, type ProjectileTrail } from './replayModel';
+import { sidePaint } from './replay/sidePaint';
 import {
   BOMB_TONE,
   ReplayBombMarker,
@@ -38,8 +39,7 @@ export { ReplayBombMarker } from './replay/canvasOverlays';
 
 /** CSS pixels. Marker identity stays readable when the map surface shrinks. */
 const MARKER_SIZE = 24;
-/** The health bar runs down the inside of the left edge, clear of the caret,
- *  the facing line and a followed window's rim. */
+/** The health bar sits just to the left of the selection ring. */
 const HEALTH_INSET = 2;
 const HEALTH_WIDTH = 3;
 
@@ -80,10 +80,12 @@ export function PlayerLayer({
       {...(selection.interactive ? { role: 'listbox' as const, 'aria-label': t`选手位置` } : {})}
     >
       {markers.map((marker, index) => {
-        const focused = marker.playerId === selectedPlayerId || marker.playerId === selection.hoveredId;
+        const selected = marker.playerId === selectedPlayerId;
+        const focused = selected || marker.playerId === selection.hoveredId;
+        const paint = sidePaint(marker.side);
         const scale = projection.annotationScale;
         const half = MARKER_SIZE / 2 * scale;
-        const point = pinToWindow(projection, marker, half);
+        const point = pinToWindow(projection, marker, half + (selected ? 4 * scale : 0));
         const anchor = projection.toCanvas(marker);
         const facing = projection.toCanvas({ x: marker.x + Math.cos(marker.yaw * Math.PI / 180), y: marker.y + Math.sin(marker.yaw * Math.PI / 180) });
         const facingLength = Math.hypot(facing.x - anchor.x, facing.y - anchor.y);
@@ -92,6 +94,7 @@ export function PlayerLayer({
         const level = reference === undefined ? null : heightLevel(marker.z, reference.z);
         const health = Math.max(0, Math.min(100, marker.health));
         const healthHeight = (MARKER_SIZE - 2 * HEALTH_INSET) * scale * health / 100;
+        const healthX = point.x - half - (selected ? 9 : 6) * scale;
         /* Under the marker, or over it where the canvas ends first. */
         const healthY = point.y + half + 10 * scale > projection.viewport.height
           ? point.y - half - 3 * scale
@@ -105,22 +108,42 @@ export function PlayerLayer({
             key={marker.playerId}
             data-player-marker={marker.playerId}
             data-side={marker.side ?? 'unknown'}
-            data-selected={marker.playerId === selectedPlayerId}
+            data-selected={selected}
             data-level={level ?? 'same'}
             data-pinned={point.pinned}
             aria-label={level === null ? status : level === 'above' ? t`${status}，高于所选选手` : t`${status}，低于所选选手`}
             className="focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
             {...selection.itemProps(marker.playerId, index)}
           >
-            {point.pinned ? null : <line aria-hidden="true" data-player-facing="" x1={point.x + dx * (half + 2 * scale)} y1={point.y + dy * (half + 2 * scale)} x2={point.x + dx * (half + 14 * scale)} y2={point.y + dy * (half + 14 * scale)} strokeWidth={2} vectorEffect="non-scaling-stroke" className={marker.team === 'A' ? 'stroke-accent' : 'stroke-team-b'} />}
+            {point.pinned ? null : (
+              <line
+                aria-hidden="true"
+                data-player-facing=""
+                x1={point.x + dx * half} y1={point.y + dy * half}
+                x2={point.x + dx * (half + (focused ? 36 : 14) * scale)}
+                y2={point.y + dy * (half + (focused ? 36 : 14) * scale)}
+                strokeWidth={2} strokeLinecap="round" vectorEffect="non-scaling-stroke"
+                className={paint.stroke}
+              />
+            )}
+            {selected && (
+              <circle
+                aria-hidden="true"
+                data-player-ring=""
+                cx={point.x} cy={point.y} r={half + 3 * scale}
+                fill="none" className="stroke-text" strokeWidth={1.5}
+                vectorEffect="non-scaling-stroke"
+              />
+            )}
             <rect
               x={point.x - half}
               y={point.y - half}
               width={MARKER_SIZE * scale}
               height={MARKER_SIZE * scale}
+              rx={half}
               strokeWidth={1.5}
               vectorEffect="non-scaling-stroke"
-              className={focused ? 'fill-accent-800 stroke-accent-800' : marker.team === 'A' ? 'fill-bg stroke-accent' : 'fill-bg stroke-team-b'}
+              className={`${focused ? paint.fill : 'fill-bg'} ${paint.stroke}`}
             />
             <text
               x={point.x}
@@ -128,14 +151,14 @@ export function PlayerLayer({
               textAnchor="middle"
               dominantBaseline="central"
               fontSize={13 * scale}
-              className={focused ? 'fill-bg' : marker.team === 'A' ? 'fill-accent' : 'fill-team-b'}
+              className={focused ? 'fill-bg font-bold' : paint.fill}
             >
               {marker.initial}
             </text>
             <rect
               aria-hidden="true"
               data-player-health={health}
-              x={point.x - half + HEALTH_INSET * scale}
+              x={healthX < 0 ? point.x + half + (selected ? 6 : 3) * scale : healthX}
               y={point.y + half - HEALTH_INSET * scale - healthHeight}
               width={HEALTH_WIDTH * scale}
               height={healthHeight}
@@ -247,11 +270,29 @@ export function ReplayCanvas({
   className,
 }: ReplayCanvasProps) {
   const legend: MapLegendItem[] = [];
-  if (layers.players) {
-    legend.push({ id: 'players', label: <Trans>选手位置</Trans>, glyph: 'outline', tone: 'team-b' });
+  const focus = markers.find((marker) => marker.playerId === selectedPlayerId);
+  if (layers.players && showLegend) {
+    if (markers.length > 0 && markers.every((marker) => marker.side !== undefined)) {
+      for (const side of ['CT', 'T'] as const) {
+        const count = markers.filter((marker) => marker.side === side).length;
+        legend.push({
+          id: side, glyph: 'dot', tone: sidePaint(side).tone,
+          label: <span role="img" aria-label={t`${side} 存活 ${count} 人`} className="font-mono font-medium tabular-nums">{side} {count}</span>,
+        });
+      }
+    } else {
+      legend.push({ id: 'players', label: <Trans>选手位置</Trans>, glyph: 'outline', tone: 'muted' });
+    }
+    if (focus) {
+      legend.push({
+        id: 'selected', glyph: 'ring', tone: sidePaint(focus.side).tone,
+        label: <span className="max-w-32 truncate font-medium text-text">{focus.playerName}</span>,
+      });
+    }
   }
   if (layers.paths) {
-    legend.push({ id: 'paths', label: <Trans>移动路线</Trans>, glyph: 'line', tone: 'accent' });
+    const track = paths.find((path) => path.playerId === selectedPlayerId);
+    legend.push({ id: 'paths', label: <Trans>移动路线</Trans>, glyph: 'line', tone: sidePaint(track?.side).tone });
   }
   if (layers.kills) {
     legend.push({ id: 'kills', label: <Trans>交战方向</Trans>, glyph: 'dashed', tone: 'fail' });
@@ -259,7 +300,9 @@ export function ReplayCanvas({
   if (layers.heat) {
     legend.push({ id: 'heat', label: <Trans>热力叠加</Trans>, glyph: 'swatch', tone: 'accent' });
   }
-  if (layers.utilities) legend.push({ id: 'utilities', label: <Trans>投掷物与范围示意</Trans>, glyph: 'dashed', tone: 'accent' });
+  if (layers.utilities && projectiles.some((item) => item.active)) {
+    legend.push({ id: 'utilities', label: <Trans>道具</Trans>, glyph: 'dashed', tone: 'accent' });
+  }
   const shownBomb = layers.bomb ? bomb : null;
   if (shownBomb !== null) {
     const phase = bombPhase(shownBomb.state);

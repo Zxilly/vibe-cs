@@ -9,7 +9,7 @@ import type {
   TimelineEvent,
 } from '../../../shared/desktop/dto';
 import type { AnalysisWorkspace } from '../../../shared/desktop/viewModels';
-import { frameAtTick, normaliseSide, worldPoint, type ReplaySlice } from './slice';
+import { frameAtTick, frameIndexAtTick, normaliseSide, worldPoint, type ReplaySlice } from './slice';
 
 /* ── tracks ──────────────────────────────────────────────────────────────── */
 
@@ -31,29 +31,34 @@ export interface PlayerTracks {
 }
 
 /**
- * The trail every player has walked from the start of the slice up to the
- * playhead. The frame at the playhead is always kept.
+ * Living positions from round start to the playhead, optionally for one player.
+ * Sample only the current round so long demos do not thin out its details.
  */
 export function buildPlayerTracks(
   frames: readonly ReplayFrameRecord[],
   upToIndex: number,
-  limit: number = PATH_SAMPLE_LIMIT,
+  { limit = PATH_SAMPLE_LIMIT, startTick, playerId }: {
+    readonly limit?: number;
+    readonly startTick?: number | undefined;
+    readonly playerId?: string | null | undefined;
+  } = {},
 ): PlayerTracks {
   const last = Math.min(upToIndex, frames.length - 1);
-  if (last < 0) return { paths: [], stride: 1, frameCount: 0 };
+  const first = startTick === undefined ? 0 : frameIndexAtTick(frames, startTick - 1) + 1;
+  if (last < first) return { paths: [], stride: 1, frameCount: 0 };
 
-  const frameCount = last + 1;
+  const frameCount = last - first + 1;
   const stride = pathStride(frameCount, limit);
 
   const order: string[] = [];
   const samples = new Map<string, PathSample[]>();
   const identity = new Map<string, { name: string; side: MapSide | undefined }>();
 
-  for (let index = 0; index <= last; index += 1) {
-    if (index % stride !== 0 && index !== last) continue;
-    const frame = frames[index];
-    if (frame === undefined) continue;
+  const steps = Math.ceil((last - first) / stride);
+  for (let step = 0; step <= steps; step += 1) {
+    const frame = frames[Math.min(first + step * stride, last)]!;
     for (const player of frame.players) {
+      if (!player.alive || (playerId != null && player.id !== playerId)) continue;
       const point = worldPoint(player);
       if (point === null) continue;
       let track = samples.get(player.id);
@@ -94,7 +99,7 @@ export interface PlayerMarker {
   /** World height, only ever compared against another player's. */
   readonly z: number;
   readonly side: MapSide | undefined;
-  /** The roster team (`A`/`B`) — the colour the player list and map share. */
+  /** Roster slot, independent of the side after the half-time swap. */
   readonly team: 'A' | 'B';
   readonly health: number;
   readonly weapon: string;

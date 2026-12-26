@@ -59,7 +59,6 @@ import {
   resolveMapCalibration,
   type HeatDistribution,
 } from '../../../../domain/map';
-import type { ReplayLayerVisibility } from '../../../../domain/map/ReplayCanvas';
 import type { Scene3DMode } from '../../../../domain/scene3d/types';
 import {
   buildEngagements,
@@ -86,7 +85,7 @@ import {
   useReplayClipRange,
 } from './replayRangeContext';
 import { ReplayStage } from './replayStage';
-import { ReplayToolbar } from './replayToolbar';
+import { ReplayToolbar, type ReplayLayers } from './replayToolbar';
 import { ReplayTransportBar } from './replayTransportBar';
 import { TICK_URL_THROTTLE_MS, useReplayPlayhead } from './useReplayPlayhead';
 import { NotAnalysedState } from './viewChrome';
@@ -103,10 +102,10 @@ const EMPTY_DISTRIBUTION: HeatDistribution = {
   maxWeight: 0,
 };
 
-const DEFAULT_LAYERS: ReplayLayerVisibility = {
+const DEFAULT_LAYERS: ReplayLayers = {
   // Replay starts with the current action; historical overlays are opt-in.
   players: true,
-  paths: false,
+  paths: 'off',
   kills: false,
   heat: false,
   utilities: true,
@@ -142,7 +141,7 @@ function ReplayBody({ demoId, context, updateContext, addToVideo, collapsed }: M
     ? shell.mediaSrc(radar.data.image_url)
     : null;
 
-  const [layers, setLayers] = useState<ReplayLayerVisibility>(DEFAULT_LAYERS);
+  const [layers, setLayers] = useState<ReplayLayers>(DEFAULT_LAYERS);
   const [floor, setFloor] = useState<number | null>(null);
   const [show3D, setShow3D] = useState(false);
   const [followPlayer, setFollowPlayer] = useState(false);
@@ -203,10 +202,6 @@ function ReplayBody({ demoId, context, updateContext, addToVideo, collapsed }: M
   });
   const frameIndex = slice === null || effectiveTick === null ? -1 : frameIndexAtTick(slice.frames, effectiveTick);
 
-  const tracks = useMemo(
-    () => (slice === null ? { paths: [], stride: 1, frameCount: 0 } : buildPlayerTracks(slice.frames, frameIndex)),
-    [slice, frameIndex],
-  );
   const presentation = useMemo(() => slice === null || effectiveTick === null ? null : interpolateReplayFrame(slice.frames, effectiveTick, slice.tickRate), [slice, effectiveTick]);
   const markers = useMemo(() => playerMarkers(presentation), [presentation]);
   const utilityTrails = useMemo(() => slice === null || frameIndex < 0 ? [] : projectileTrails(slice.frames, slice.frames[frameIndex]!.tick, slice.tickRate), [slice, frameIndex]);
@@ -216,6 +211,17 @@ function ReplayBody({ demoId, context, updateContext, addToVideo, collapsed }: M
   );
   /* The same default the Inspector resolves — unless the user explicitly cleared player focus. */
   const effectivePlayerId = context.player ?? (clearedPlayer ? null : defaultFocusPlayerId(slice, analysis.data?.players ?? []));
+  const pathMode = layers.paths === 'selected' && effectivePlayerId === null ? 'off' : layers.paths;
+  const paths = useMemo(() => {
+    if (show3D || slice === null || frameIndex < 0 || pathMode === 'off') return [];
+    // Never join a player's death to the next spawn, even during full-match playback.
+    const tick = slice.frames[frameIndex]!.tick;
+    const round = orderedRounds.findLast((entry) => entry.start_tick <= tick);
+    return buildPlayerTracks(slice.frames, frameIndex, {
+      startTick: round?.start_tick,
+      playerId: pathMode === 'selected' ? effectivePlayerId : null,
+    }).paths;
+  }, [show3D, slice, frameIndex, pathMode, effectivePlayerId, orderedRounds]);
   const focusedEngagements = useMemo(
     () => effectivePlayerId === null
       ? duels.engagements
@@ -352,7 +358,7 @@ function ReplayBody({ demoId, context, updateContext, addToVideo, collapsed }: M
           setClearedPlayer(next === null);
           updateContext({ player: next });
         }}
-        layers={layers}
+        layers={{ ...layers, paths: pathMode }}
         setLayers={setLayers}
         floors={floors}
         floor={floor}
@@ -374,7 +380,7 @@ function ReplayBody({ demoId, context, updateContext, addToVideo, collapsed }: M
       <div className="@container flex min-h-0 min-w-0 flex-1 flex-col">
         <ReplayStage
           show3D={show3D}
-          layers={layers}
+          layers={{ ...layers, paths: pathMode !== 'off' }}
           heatError={heatError}
           onRetryHeat={() => void heat.refetch()}
           radarPending={radar.isPending}
@@ -389,7 +395,7 @@ function ReplayBody({ demoId, context, updateContext, addToVideo, collapsed }: M
           seconds={presentation === null || slice === null ? 0 : presentation.tick / slice.tickRate}
           bomb={presentation?.bomb ?? null}
           focusBounds={focusBounds}
-          paths={tracks.paths}
+          paths={paths}
           engagements={focusedEngagements}
           distribution={distribution}
           effectivePlayerId={effectivePlayerId}

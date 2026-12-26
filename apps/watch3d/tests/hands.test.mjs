@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Group, Vector3 } from 'three';
+import { disposeTree } from '../src/renderer/resources.ts';
 import { ViewHands } from '../src/renderer/viewmodel/hands.ts';
 
 const rifle = { team: 'CT', kind: 'rifle', support: new Vector3(0, .066, -.29) };
@@ -75,4 +76,41 @@ test('both gloves share geometry with complete, finite finger morphs and indepen
       assert.ok(target.array.every(Number.isFinite));
     }
   }
+});
+
+test('the supporting elbow bends underneath a shouldered rifle and returns there after releasing it', () => {
+  const { hands, grip } = rig();
+  grip.position.set(.182, -.203, -.314);
+  grip.rotation.set(.018, -.022, -.025);
+  const forearm = hands.group.getObjectByName('left-forearm');
+  const elbowAt = release => {
+    hands.pose(grip, { ...rifle, support: new Vector3(0, .071, -.277), release });
+    return forearm.localToWorld(new Vector3(0, 0, .30));
+  };
+  const braced = elbowAt(0);
+  assert.ok(braced.y < forearm.position.y - .15);
+  assert.ok(Math.abs(braced.x - forearm.position.x) < .13);
+  assert.ok(Math.abs(braced.distanceTo(forearm.position) - .30) < 1e-6);
+  assert.ok(elbowAt(1).distanceTo(braced) > .04);
+  assert.deepEqual(elbowAt(0), braced);
+});
+
+test('leather and cloth use separate surface detail and release each shared texture once', t => {
+  // Browser disposal also handles ImageBitmaps. Node only has our raw pixel arrays.
+  if (!('ImageBitmap' in globalThis)) {
+    globalThis.ImageBitmap = class {};
+    t.after(() => { delete globalThis.ImageBitmap; });
+  }
+  const { hands, right, left } = rig();
+  const sleeve = hands.group.getObjectByName('left-forearm');
+  const grain = right.material.map, cloth = sleeve.material.map;
+  assert.equal(grain, left.material.bumpMap);
+  assert.equal(cloth, sleeve.material.bumpMap);
+  assert.notEqual(grain, cloth);
+  const releases = [0, 0];
+  for (const [i, texture] of [grain, cloth].entries()) {
+    texture.addEventListener('dispose', () => { releases[i]++; });
+  }
+  disposeTree(hands.group);
+  assert.deepEqual(releases, [1, 1]);
 });

@@ -6,10 +6,11 @@ import {
 // Dimensions here are in millimetres. Each section specifies a centre and two
 // cross-section radii. A single indexed surface per piece keeps draw calls low.
 type Section = [number, number, number, number, number?];
+type Surface = 'sleeve' | 'hem' | 'finger' | 'thumb' | 'band';
 const up = new Vector3(0, 1, 0);
 const right = new Vector3(1, 0, 0);
-const fabric = 0x44484a, leather = 0x303437, edge = 0x191b1d;
-const rubber = 0x515557, thread = 0x9d9e90;
+const fabric = 0x505759, leather = 0x414648, edge = 0x2b3032;
+const rubber = 0x363b3e, thread = 0x8e907d;
 
 class Shell {
   private readonly vertices: number[] = [];
@@ -18,11 +19,13 @@ class Shell {
   private readonly uv: number[] = [];
   private readonly seams: number[] = [];
 
-  loft(color: number, guide: Vector3, path: Section[], sides = 12, folds = false) {
+  loft(color: number, guide: Vector3, path: Section[], sides = 12, surface?: Surface) {
     const tint = new Color(color);
     const centres = path.map(([x, y, z]) => new Vector3(x, y, z));
     const across = guide.clone(), around = new Vector3(), tangent = new Vector3();
     const point = new Vector3();
+    const sleeve = surface === 'sleeve', hem = surface === 'hem';
+    const digit = surface === 'finger' || surface === 'thumb';
     let distance = 0;
     for (let i = 0; i < path.length; i++) {
       const [, , , width, height = width] = path[i];
@@ -35,17 +38,40 @@ class Shell {
       this.seams.push(start, start + sides);
       for (let j = 0; j <= sides; j++) {
         const angle = j / sides * 2 * Math.PI;
-        const fold = folds ? .037 * Math.cos(3 * angle + i * .6) + .03 * Math.sin(5 * angle - i) : 0;
-        point.copy(c).addScaledVector(across, Math.cos(angle) * width * (1 + fold))
-          .addScaledVector(around, Math.sin(angle) * height * (1 + fold));
-        if (folds) {
-          const variation = Math.sin(2 * angle + i * .39) * 10 + Math.cos(angle - i * .26) * 8;
-          point.z += variation * Math.min(1, i * .2);
+        const u = Math.cos(angle), v = Math.sin(angle);
+        let relief = 0, shade = i === 0 || i === path.length - 1 ? .66 : 1;
+        if (sleeve || hem) {
+          // Offset the gathers around the wrist, with a flatter stitched
+          // panel on the outside of the forearm and finer folds at the seam.
+          const depth = sleeve ? 1 : .38;
+          const seam = j === sides / 4 || j === sides * .75;
+          relief = depth * (.042 * Math.cos(3 * angle + i * .54) + .038 * Math.sin(5 * angle - i * .8)
+            + .019 * Math.sin(9 * angle + i * .32)) - (seam ? .024 : 0);
+          shade *= (1 + relief * 2.6) * (seam ? .72 : u > 0 ? 1 : .9);
+          if (hem && i === 4) shade *= .8;
+        } else if (digit) {
+          // The fingers are continuous. Bias the padding towards the back,
+          // and press a pair of shallow flex creases into the leather.
+          const outer = surface === 'thumb' ? -v : v;
+          const crease = i === 4 || i === (surface === 'finger' ? 7 : 6);
+          const stitch = j === 3 || j === sides / 2 - 3;
+          relief = (crease ? -.066 : 0) + (stitch ? .045 : 0) + .038 * outer;
+          shade *= (crease ? .7 : 1) * (stitch ? 1.55 : .94 + .29 * outer);
+          if (i > 7 && outer > .45) shade *= 1.16;
+        } else if (surface === 'band') {
+          relief = .021 * Math.sin(3 * angle + .35) + .016 * Math.cos(5 * angle);
+        }
+        point.copy(c).addScaledVector(across, u * width * (1 + relief))
+          .addScaledVector(around, v * height * (1 + relief));
+        if (sleeve || hem) {
+          point.z += sleeve ? (Math.sin(2 * angle + i * .37) * 11 + Math.cos(angle - i * .24) * 8)
+            * Math.min(1, .3 + i * .16) : Math.sin(2 * angle) * 3 + Math.cos(angle) * 3;
+        } else if (surface === 'band') {
+          point.z += u * 3 + Math.sin(2 * angle) * 1.5;
         }
         this.vertices.push(point.x * .001, point.y * .001, point.z * .001);
-        const shade = (i === 0 || i === path.length - 1 ? .60 : 1) + fold * 3.1;
         this.colors.push(tint.r * shade, tint.g * shade, tint.b * shade);
-        this.uv.push(j / sides * (folds ? 6 : 1.5), distance / 48);
+        this.uv.push(j / sides * (sleeve || hem ? 6 : digit ? 1 : 3), distance / 58);
         if (i && j) {
           const d = start + j, a = d - sides - 2;
           this.indices.push(a, a + 1, d - 1, a + 1, d, d - 1);
@@ -80,13 +106,16 @@ class Shell {
 }
 
 // A close-up cloth weave. Mipmaps keep the pattern stable during movement.
-export function clothTexture() {
+export function clothTexture(leather = false) {
   const size = 128;
   const data = new Uint8Array(size * size * 4);
   let seed = 511;
   for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-    const tone = 192 + (seed >>> 26) - ((x + y * 2) % 4 === 0 ? 52 : 0);
+    const grain = seed >>> 26;
+    const tone = leather ? 169 + grain + Math.round(Math.sin((x + 2 * y) * Math.PI / 8) * 12)
+      + ((x + y) % 4 === 0 ? -32 : 11)
+      : 176 + grain - ((x + y * 2) % 4 === 0 ? 45 : 0) + ((x - y) % 8 === 0 ? 16 : 0);
     const i = (x + size * y) * 4;
     data[i] = data[i + 1] = data[i + 2] = tone;
     data[i + 3] = 255;
@@ -115,6 +144,13 @@ function glove(shape: Shape) {
     [14, -42, 21, 3], [14, -35, 23, 15, 18], [17, -22, 27, 22, 24],
     [14, -7, 31, 24, 19], [10, 10, 29, 20, 16], [8, 21, 28, 12], [10, 26, 28, 2],
   ], 16);
+  // A tapered thenar pad wraps behind the weapon and meets the moving cuff.
+  // It belongs to the hand so the thumb web stays closed as the wrist rolls.
+  shell.loft(fabric, right, [
+    [17, -18, 23, 9, 12], [14, -10, 29, 18, 24], [11, -8, 35, 22, 27],
+    [12, -9, 40, 23, 28], [14, -14, 48, 23, 24], [18, -17, 55, 17, 20],
+    [19, -18, 61, 7, 9],
+  ], 24);
   // Non-slip pads on the inside surface, visible as the guard hand opens.
   shell.loft(leather, right, [
     [16, -42, -6, 2], [12, -35, -7, 6, 14], [9, -19, -10, 6, 16],
@@ -127,12 +163,12 @@ function glove(shape: Shape) {
   // Each digit is lofted through its own knuckles. Fixed topology lets
   // a relaxed guard and both trigger poses share one morphable mesh.
   for (let i = 0; i < 4; i++) {
-    const y = 28 - i * 20, r = [10.7, 11.4, 11, 10.1][i];
-    const f = i === 3 ? .83 : 1;
-    const angle = (1.5 - i) * 1.8;
+    const y = [28, 8, -12, -30.5][i], r = [10.4, 11.1, 10.5, 9.3][i];
+    const f = [.97, 1.04, .99, .86][i];
+    const angle = [5, 1, -1, -6][i];
     const trigger = !i && (shape === 'trigger' || shape === 'pull');
     const bend = shape === 'pull' ? 9 : 0;
-    const curl = shape === 'grip' ? 13 : 3;
+    const curl = (shape === 'grip' ? 11 : 4) + [0, 4, 1, -6][i];
     const path: Section[] = [
       [25, y, -8, 8], [25, y, -18, r * 1.12], [23, y, -25, r * 1.05],
     ];
@@ -143,25 +179,19 @@ function glove(shape: Shape) {
       [-24, y + angle, -49 * f, r * .49], [-25, y + angle, -48 * f, .8],
     );
     else if (trigger) path.push(
-      [22, y + 3, -46 + bend * .5, r], [20, y + 4, -53 + bend * .6, r * .94],
-      [18, y + 4, -57 + bend * .7, r], [9, y + 4, -60 + bend, r * .95],
-      [4, y + 4, -58 + bend, r * .86], [-3, y + 4, -51 + bend, r * .83],
-      [-5, y + 4, -46 + bend, r * .76], [-6, y + 4, -43 + bend, r * .42],
-      [-6, y + 4, -42 + bend, .6],
+      [22, y + 1, -46 + bend * .5, r], [20, y, -53 + bend * .6, r * .94],
+      [18, y, -57 + bend * .7, r * .93], [9, y, -60 + bend, r * .88],
+      [4, y, -58 + bend, r * .82], [-3, y, -51 + bend, r * .79],
+      [-5, y, -46 + bend, r * .72], [-6, y, -43 + bend, r * .42],
+      [-6, y, -42 + bend, .6],
     );
     else path.push(
       [17, y, -30 * f, r], [12, y, -31 * f, r * .96], [4, y, -31 * f, r],
       [-13, y, -27 * f, r], [-20, y, -20 * f, r * .95],
-      [-23, y, -7 * f + curl * .6, r * .94], [-23, y, 1 + curl, r * .89],
-      [-21, y, 6 + curl, r * .53], [-19, y, 7 + curl, .7],
+      [-23, y - angle * .32, -8 * f + curl * .45, r * .95], [-22, y - angle * .37, 1 + curl, r * .89],
+      [-20, y - angle * .44, 6 + curl, r * .61], [-18, y - angle * .5, 8 + curl, .85],
     );
-    shell.loft(leather, up, path, 18);
-    // Recessed seam where the fingertip panel meets the last joint.
-    const [ax, ay, az, ar] = path[7], [bx, by, bz, br] = path[8];
-    const seam: Section[] = [.18, .46].map(t => [
-      ax + t * (bx - ax), ay + t * (by - ay), az + t * (bz - az), ar + t * (br - ar) + .52,
-    ]);
-    shell.loft(edge, up, seam, 18);
+    shell.loft(leather, up, path, 32, 'finger');
     // Dorsal knuckle guards with recessed joints and a narrow stitch line.
     shell.loft(rubber, up, [
       [35, y, -25, 2, 1], [36, y, -21, r * .80, 4], [38, y, -9, r * .90, 5],
@@ -175,7 +205,7 @@ function glove(shape: Shape) {
     [-21, 25, 20, 12], [-24 - tip * .35, 27 + tip * .35, 9, 11.5],
     [-25 - tip * .7, 29 + tip * .6, -5, 11], [-24 - tip, 29 + tip * .6, -12, 9],
     [-23 - tip, 29 + tip * .6, -16, 5], [-23 - tip, 30 + tip * .6, -17, .7],
-  ], 20);
+  ], 32, 'thumb');
   shell.loft(rubber, up, [
     [9, 15, 44, 1], [1, 21, 46, 7, 2], [-10, 26, 42, 8, 3],
     [-21, 30, 35, 7, 2], [-25, 31, 27, 1],
@@ -184,9 +214,6 @@ function glove(shape: Shape) {
   // visible from behind the sights.
   shell.loft(thread, up, [[9, 19, 43, .3], [0, 24, 47, .72], [-10, 29, 44, .72],
     [-20, 32, 37, .72], [-25, 32, 29, .3]], 6);
-  shell.loft(edge, up, [
-    [-23 - tip * .29, 26 + tip * .3, 11, 12.2], [-24 - tip * .36, 27 + tip * .37, 8, 12.3],
-  ], 20);
   shell.loft(fabric, right, [
     [14, -31, 43, 3, 1], [14, -22, 47, 13, 5], [14, -13, 47, 14, 4],
     [14, -8, 46, 12, 3], [14, -2, 45, 1],
@@ -205,23 +232,22 @@ export function gloveGeometry() {
 export function cuffGeometry() {
   const shell = new Shell();
   shell.loft(leather, right, [
-    [0, 0, -26, 10, 14], [0, 0, -14, 26, 32], [0, 0, 0, 34, 38],
-    [0, 0, 26, 34, 37], [0, 0, 62, 38, 40], [0, 0, 74, 32, 36],
-  ], 24);
+    [0, 0, -21, 10, 14], [0, 0, -13, 22, 27], [0, 0, -5, 30, 34],
+    [0, 0, 3, 31, 35], [0, 0, 22, 32, 34], [0, 0, 54, 36, 37],
+  ], 32, 'band');
   shell.loft(edge, right, [
-    [0, 0, 5, 34, 39], [0, 0, 8, 36, 41], [0, 0, 34, 37, 40], [0, 0, 37, 34, 37],
-  ], 24);
+    [0, 0, 1, 30, 34], [0, 0, 4, 33, 37], [0, 0, 25, 35, 37], [0, 0, 27, 33, 36],
+  ], 32, 'band');
   shell.loft(fabric, right, [
-    [0, 0, 10, 36, 41], [0, 0, 12, 37, 42], [0, 0, 30, 38, 41], [0, 0, 32, 37, 40],
-  ], 24);
-  for (const z of [12, 30]) {
-    shell.loft(thread, right, [
-      [0, 0, z - .5, 37, 42], [0, 0, z + .5, 38, 43],
-    ], 24);
-  }
+    [0, 0, 7, 33, 37], [0, 0, 8, 34, 38], [0, 0, 20, 36, 38], [0, 0, 22, 35, 37],
+  ], 32, 'band');
   // Raised fastener tab over the wrist.
-  shell.loft(rubber, up, [[-22, 33, 21, 1], [-18, 38, 21, 3, 9], [-3, 42, 21, 4, 11],
-    [14, 41, 21, 4, 11], [20, 38, 21, 3, 9], [24, 33, 21, 1]]);
+  shell.loft(rubber, up, [[-24, 26, 13, 1], [-18, 34, 13, 3, 7], [-3, 38, 14, 4, 9],
+    [14, 36, 15, 4, 9], [20, 32, 16, 3, 7], [23, 27, 16, 1]]);
+  for (const x of [-10, -5, 0, 5, 10]) {
+    const y = 42 - x * x * .017;
+    shell.loft(fabric, right, [[x, y - 1, 9, .5], [x + 2, y, 14, 1.3], [x, y - 1, 19, .5]], 8);
+  }
   return shell.geometry();
 }
 
@@ -230,19 +256,13 @@ export function sleeveGeometry() {
   const body: Section[] = [];
   // Folded cuffs, loose forearm and curved elbow panels. The elbow
   // sits 300 mm along +Z before the IK stretch is applied.
-  const widths = [38, 40, 41, 43, 44, 48, 51, 51, 49, 47, 50, 55, 56, 55, 51,
-    52, 57, 59, 58, 55, 54, 58, 61, 59, 57, 60, 62, 62, 61, 59, 58, 50, 27, 1];
-  widths.forEach((w, i) => body.push([0, 0, 43 + i * 8.9, w, w * .98]));
-  shell.loft(0xebebeb, right, body, 24, true);
-  shell.loft(0x999999, right, [
-    [0, 0, 33, 34, 37], [0, 0, 35, 41, 43], [0, 0, 39, 45, 47],
-    [0, 0, 55, 46, 48], [0, 0, 59, 47, 49], [0, 0, 64, 44, 46],
-  ], 32);
-  shell.loft(0x727272, right, [
-    [0, 0, 58, 46, 48], [0, 0, 60, 48, 50], [0, 0, 65, 48, 50], [0, 0, 68, 44, 46],
-  ], 32);
-  shell.loft(0xe6e6e6, right, [
-    [0, 0, 40, 45, 47], [0, 0, 40.5, 45.5, 47.5], [0, 0, 41, 45, 47],
-  ], 24);
+  const widths = [35, 37, 38, 41, 47, 48, 45, 47, 48, 46, 48, 52, 53, 53, 49,
+    51, 55, 57, 56, 54, 52, 56, 58, 58, 55, 58, 60, 61, 59, 58, 56, 49, 26, 1];
+  widths.forEach((w, i) => body.push([0, 0, 26 + i * 9.5, w, w * .98]));
+  shell.loft(0xf4f4f4, right, body, 40, 'sleeve');
+  shell.loft(0xd3d3d3, right, [
+    [0, 0, 21, 33, 35], [0, 0, 24, 38, 40], [0, 0, 27, 41, 43],
+    [0, 0, 36, 43, 44], [0, 0, 46, 44, 45], [0, 0, 50, 43, 44], [0, 0, 53, 40, 41],
+  ], 40, 'hem');
   return shell.geometry();
 }

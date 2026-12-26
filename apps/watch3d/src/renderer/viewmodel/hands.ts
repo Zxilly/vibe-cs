@@ -48,16 +48,19 @@ class Arm {
     this.cuff = cuff;
     this.sleeve = sleeve;
     this.shoulder = new Vector3(side * .185, -.245, .03);
-    this.pole = new Vector3(side * .76, -1, 0);
+    this.pole = new Vector3(side > 0 ? .76 : -.35, -1, 0);
     this.wrist = new Vector3(side * .018, -.018, .046);
     this.upperSleeve = sleeve.clone();
     sleeve.name = side > 0 ? 'right-forearm' : 'left-forearm';
     group.add(this.hand, cuff, sleeve, this.upperSleeve);
   }
 
-  solve() {
+  solve(brace = 0) {
     const { axis, bend, shoulder, elbow, hand, cuff, sleeve } = this;
     const wrist = cuff.position.copy(this.wrist).applyQuaternion(hand.quaternion).add(hand.position);
+    // A shouldered rifle turns the torso and brings the support shoulder
+    // forward. Without this the long reach locks the elbow in extension.
+    if (hand.scale.x < 0) shoulder.set(-.185 + .065 * brace, -.245, .03 - .095 * brace);
     // Two-bone solution with an outward elbow pole. Preserve the hand contact
     // even at full extension on a long rifle or during a magazine change.
     axis.subVectors(shoulder, wrist);
@@ -67,13 +70,17 @@ class Arm {
     const upper = Math.max(.34, length * .53);
     const reach = (length * length + forearm * forearm - upper * upper) / (2 * length);
     const offset = Math.sqrt(Math.max(0, forearm * forearm - reach * reach));
-    bend.copy(this.pole).addScaledVector(axis, -axis.dot(this.pole)).normalize();
+    // Tuck the support elbow below the rifle. Release it gradually as the
+    // hand leaves the forend, including on a backwards seek into the reload.
+    bend.copy(this.pole);
+    bend.x += .35 * brace;
+    bend.addScaledVector(axis, -axis.dot(bend)).normalize();
     elbow.copy(wrist).addScaledVector(axis, reach).addScaledVector(bend, offset);
     axis.subVectors(elbow, wrist);
     cuff.quaternion.setFromUnitVectors(rear, axis.normalize());
     sleeve.position.copy(wrist);
     sleeve.quaternion.copy(cuff.quaternion);
-    sleeve.scale.z = forearm / .30;
+    sleeve.scale.set(.93, .94, forearm / .30);
     // The elbow is in view when a rifle is lifted to inspect its receiver.
     // Continue the fabric all the way back to the shoulder in those poses.
     const upperSleeve = this.upperSleeve;
@@ -94,9 +101,11 @@ export class ViewHands {
   private readonly poseRotation = new Quaternion();
 
   constructor() {
-    const map = clothTexture();
-    const leather = new MeshStandardMaterial({ vertexColors: true, map, roughness: .71 });
-    this.cloth = new MeshStandardMaterial({ vertexColors: true, map, roughness: .93 });
+    const grain = clothTexture(true), twill = clothTexture();
+    const leather = new MeshStandardMaterial({ vertexColors: true, map: grain, roughness: .64,
+      bumpMap: grain, bumpScale: .00018 });
+    this.cloth = new MeshStandardMaterial({ vertexColors: true, map: twill, roughness: .89,
+      bumpMap: twill, bumpScale: .00024 });
     const hand = new Mesh(gloveGeometry(), leather);
     const cuff = new Mesh(cuffGeometry(), leather);
     const sleeve = new Mesh(sleeveGeometry(), this.cloth);
@@ -107,7 +116,7 @@ export class ViewHands {
   pose(grip: Object3D, options: HandPose) {
     const { kind, team, trigger = 0, gripMix = 0, release = 0, support, rightBolt = 0, boltTarget,
       leftGrip, leftFire, rightRelease = 0 } = options;
-    this.cloth.color.setHex(team === 'CT' ? 0x43556a : 0x9b8462);
+    this.cloth.color.setHex(team === 'CT' ? 0x52657b : 0x9b8462);
     const gun = kind === 'rifle' || kind === 'pistol';
     const r = this.right.hand, l = this.left.hand;
     r.position.copy(grip.position);
@@ -155,8 +164,8 @@ export class ViewHands {
     l.quaternion.slerp(guard, open);
     // Open the fingers around the thicker handguard so the fingertips stay
     // on the far side of the receiver. Tighten again around a magazine.
-    const spread = kind === 'rifle' ? .26 * (1 - gripMix) : 0;
-    left[2] = spread + (1 - spread) * open;
-    this.left.solve();
+    const brace = kind === 'rifle' ? (1 - gripMix) * (1 - open) : 0;
+    left[2] = open + .26 * brace;
+    this.left.solve(brace);
   }
 }

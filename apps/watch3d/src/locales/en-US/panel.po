@@ -6,3 +6,67 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "X-Generator: @lingui/cli\n"
 "Language: en-US\n"
+
+#: userscript/watch-panel.ts:123
+msgid "全屏"
+msgstr "Fullscreen"
+
+#: userscript/watch-panel.ts:122
+msgid "关闭"
+msgstr "Close"
+
+#: userscript/watch-panel.ts:119
+msgid "双屏"
+msgstr "Side by side"
+
+#: userscript/watch-panel.ts:129
+msgid "哔哩哔哩"
+msgstr "Bilibili"
+
+#: userscript/watch-panel.ts:116
+msgid "在此页面打开 Watch3D"
+msgstr "Open Watch3D on this page"
+
+#: userscript/watch-panel.ts:120
+msgid "小窗"
+msgstr "Mini player"
+
+#: userscript/watch-panel.ts:121
+msgid "悬浮沙盘"
+msgstr "Floating map"
+
+#: userscript/watch-panel.ts:117
+msgid "拖动面板"
+msgstr "Drag panel"
+
+#: userscript/watch-panel.ts:125
+msgid "放大视频"
+msgstr "Enlarge video"
+
+#: userscript/watch-panel.ts:129
+msgid "斗鱼"
+msgstr "Douyu"
+
+#: userscript/watch-panel.ts:188
+msgid "浏览器未允许全屏"
+msgstr "Your browser blocked fullscreen"
+
+#: userscript/watch-panel.ts:130
+msgid "直播"
+msgstr "Live"
+
+#: userscript/watch-panel.ts:127
+msgid "等待原站播放器"
+msgstr "Waiting for player"
+
+#: userscript/watch-panel.ts:125
+msgid "缩小视频"
+msgstr "Shrink video"
+
+#: userscript/watch-panel.ts:123
+msgid "退出全屏"
+msgstr "Exit fullscreen"
+
+#: userscript/watch-panel.ts:118
+msgid "重连"
+msgstr "Reconnect"

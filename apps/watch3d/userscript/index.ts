@@ -1,4 +1,5 @@
 /// <reference types="vite-plugin-monkey/client" />
+import '../src/i18n/panel.ts';
 import { unsafeWindow } from '$';
 import { BRIDGE_LATEST_VERSION, type Watch3DBridge } from '../src/types/bridge';
 import { resolveDouyuStream } from './douyu-resolver';

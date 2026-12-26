@@ -21,7 +21,7 @@ const player = `<!doctype html><meta charset="utf-8">
 </script>`;
 
 try {
-  const page = await browser.newPage();
+  const page = await browser.newPage({ locale: 'zh-CN' });
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.addInitScript({ content: '{const unsafeWindow = window;\n' + script + '\n}' });
@@ -70,8 +70,24 @@ try {
     await page.waitForFunction(() => !document.querySelector('#movie').paused);
     await button('暂停').click();
     await page.waitForFunction(() => document.querySelector('#movie').paused);
-    await host.getByText('放大', { exact: true }).click();
-    await host.getByText('还原', { exact: true }).click();
+    const media = await page.locator('#movie').elementHandle();
+    const raised = page.locator('[data-watch3d-player]');
+    const split = await raised.boundingBox();
+    assert.ok(split.width > 400 && split.x > 500);
+    await host.locator('#pip').click();
+    await page.waitForFunction(width => document.querySelector('[data-watch3d-player]').clientWidth < width,
+      split.width - 30);
+    await host.locator('#fullscreen').click();
+    await page.waitForFunction(() => !!document.fullscreenElement);
+    assert.ok(await raised.isVisible());
+    await host.locator('#fullscreen').click();
+    await page.waitForFunction(() => !document.fullscreenElement);
+    await host.locator('#float').click();
+    assert.equal(await raised.count(), 0);
+    await host.locator('#split').click();
+    await raised.waitFor();
+    assert.ok(await media.evaluate(node => node === document.querySelector('#movie')));
+    assert.equal(await media.evaluate(node => node.currentTime), time);
     if (domain === 'www.bilibili.com') {
       const file = frame.getByLabel('选择 .dem');
       await file.setInputFiles({ name: '2400796-m4.dem', mimeType: 'application/octet-stream', buffer: Buffer.alloc(0) });
@@ -90,7 +106,9 @@ try {
       await seek(19650);
       await signal.getByText(/M1 Dust2/).waitFor();
     }
-    await host.getByText('关闭', { exact: true }).click();
+    await host.locator('#close').click();
+    assert.equal(await raised.count(), 0);
+    assert.equal(await page.locator('#movie_player').getAttribute('popover'), null);
     assert.equal(await host.locator('iframe').count(), 0);
     await navigate('/');
     await host.waitFor({ state: 'detached' });

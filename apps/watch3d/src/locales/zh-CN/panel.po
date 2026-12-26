@@ -6,3 +6,67 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "X-Generator: @lingui/cli\n"
 "Language: zh-CN\n"
+
+#: userscript/watch-panel.ts:123
+msgid "全屏"
+msgstr "全屏"
+
+#: userscript/watch-panel.ts:122
+msgid "关闭"
+msgstr "关闭"
+
+#: userscript/watch-panel.ts:119
+msgid "双屏"
+msgstr "双屏"
+
+#: userscript/watch-panel.ts:129
+msgid "哔哩哔哩"
+msgstr "哔哩哔哩"
+
+#: userscript/watch-panel.ts:116
+msgid "在此页面打开 Watch3D"
+msgstr "在此页面打开 Watch3D"
+
+#: userscript/watch-panel.ts:120
+msgid "小窗"
+msgstr "小窗"
+
+#: userscript/watch-panel.ts:121
+msgid "悬浮沙盘"
+msgstr "悬浮沙盘"
+
+#: userscript/watch-panel.ts:117
+msgid "拖动面板"
+msgstr "拖动面板"
+
+#: userscript/watch-panel.ts:125
+msgid "放大视频"
+msgstr "放大视频"
+
+#: userscript/watch-panel.ts:129
+msgid "斗鱼"
+msgstr "斗鱼"
+
+#: userscript/watch-panel.ts:188
+msgid "浏览器未允许全屏"
+msgstr "浏览器未允许全屏"
+
+#: userscript/watch-panel.ts:130
+msgid "直播"
+msgstr "直播"
+
+#: userscript/watch-panel.ts:127
+msgid "等待原站播放器"
+msgstr "等待原站播放器"
+
+#: userscript/watch-panel.ts:125
+msgid "缩小视频"
+msgstr "缩小视频"
+
+#: userscript/watch-panel.ts:123
+msgid "退出全屏"
+msgstr "退出全屏"
+
+#: userscript/watch-panel.ts:118
+msgid "重连"
+msgstr "重连"

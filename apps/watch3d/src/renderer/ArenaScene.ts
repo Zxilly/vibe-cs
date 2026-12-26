@@ -3,7 +3,7 @@ import {
   HemisphereLight, Layers, MathUtils, MeshBasicNodeMaterial, NoToneMapping, PCFShadowMap, RenderPipeline, RGBAFormat,
   Scene, SRGBColorSpace, WebGPURenderer,
 } from 'three/webgpu';
-import { pass, reference, rtt } from 'three/tsl';
+import { mix, pass, positionLocal, reference, rtt, smoothstep } from 'three/tsl';
 import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
 import { createPlinth } from './tabletop';
 import { MAP_WIDTH, sourceDirection } from './coords';
@@ -12,6 +12,7 @@ import type { CameraPreset, MapLighting, MapLoadProgress, RenderQuality, Sandbox
 import { DEFAULT_QUALITY, TRANSLUCENT_LAYER, configureShadow, renderResolution, sceneSamples } from './quality';
 import { roofView, type RoofMode } from './roofMode';
 import { CameraRig } from './CameraRig';
+import { PlayerPov } from './playerPov';
 import { contactVisibility } from './contactVisibility';
 import { DirectorTracker, type DirectorShot } from './DirectorTracker';
 import { WebXRBridge } from './WebXRBridge';
@@ -59,6 +60,7 @@ export class ArenaScene {
   private readonly xr: WebXRBridge;
   private readonly director = new DirectorTracker();
   private directing = false;
+  private pov?: PlayerPov;
   private frame: SandboxFrame | null = null;
   private timeline?: FrameTimeline;
   private shot?: DirectorShot;
@@ -92,6 +94,10 @@ export class ArenaScene {
       this.applyFrame();
     });
     const { renderer, scene, key, stage } = this;
+    // Low quality skips the environment texture. Keep its horizon lit by
+    // the map's own sky color while retaining a clear backdrop in the studio.
+    const sky = this.sandbox.effects.uSkyColor;
+    const horizon = mix(sky.mul(0.6).add(0.45), sky.mul(0.55), smoothstep(0, 0.7, positionLocal.normalize().y));
     this.rig = new CameraRig(renderer.domElement, () => {
       this.setDirectorMode(false);
       events.onManualCamera();
@@ -177,6 +183,8 @@ export class ArenaScene {
       const bounds = stage.getBoundingClientRect();
       let top = Math.max(0, header.getBoundingClientRect().bottom - bounds.top) + gap;
       let bottom = (dock.clientHeight ? Math.max(0, bounds.bottom - dock.getBoundingClientRect().top) : 0) + gap;
+      // The playback rows wrap independently of the arena and video widths.
+      surface.style.setProperty('--bottom', (dock.clientHeight ? bottom : 0) + 'px');
       main.style.setProperty('--tools-top', top + 'px');
       main.style.setProperty('--tools-bottom', bottom + 'px');
       const tools = main.querySelector<HTMLElement>('.analysis-tools');
@@ -267,7 +275,7 @@ export class ArenaScene {
         const studio = immersive || !this.rig.isLookingDown;
         this.screen.root.visible = immersive || (studio && surface.dataset.view === 'studio');
         this.plinth.visible = studio && this.range.maxZ === Infinity;
-        this.sandbox.setBaseVisible(!top && !this.sandbox.roofCut && this.range.maxZ === Infinity);
+        this.sandbox.setBaseVisible(!this.pov && !top && !this.sandbox.roofCut && this.range.maxZ === Infinity);
         const fx = this.sandbox.effects;
         fx.uWaterTime.value = time;
         fx.uWaterScale.value = this.sandbox.mapTransform.scale;
@@ -278,6 +286,8 @@ export class ArenaScene {
           scene.environment = fx.sky ?? this.fallbackEnv;
           scene.environmentIntensity = fx.sky ? 0.55 : 0;
         }
+        scene.background = this.pov ? fx.sky : null;
+        scene.backgroundNode = this.pov && !fx.sky ? horizon : null;
         if (this.screen.root.visible) this.screen.update(time);
         if (this.lighting !== this.sandbox.lighting) this.setLighting(this.sandbox.lighting);
         const lut = this.lighting ? this.sandbox.colorLut : undefined;
@@ -374,6 +384,7 @@ export class ArenaScene {
   }
 
   setDirectorMode(enabled: boolean) {
+    if (enabled) this.setPov(null);
     if (enabled === this.directing) return;
     this.directing = enabled;
     this.syncRoof();
@@ -384,12 +395,23 @@ export class ArenaScene {
     this.applyFrame();
   }
 
+  setPov(id: string | null) {
+    if (id === (this.pov?.id ?? null)) return;
+    if (id) this.setDirectorMode(false);
+    this.pov = id ? new PlayerPov(id) : undefined;
+    this.syncRoof();
+    this.floorTracker.reset();
+    this.applyFrame();
+  }
+
   setCameraPreset(preset: CameraPreset) {
+    this.setPov(null);
     this.setDirectorMode(false);
     this.rig.setCameraPreset(preset);
   }
 
   resetCamera() {
+    this.setPov(null);
     this.setDirectorMode(false);
     this.rig.resetCamera();
   }
@@ -438,7 +460,8 @@ export class ArenaScene {
   }
 
   private syncRoof() {
-    const view = roofView(this.roofMode, this.floorMode, this.directing, this.revealLower);
+    const view = this.pov ? roofView('closed', 'auto', false, false)
+      : roofView(this.roofMode, this.floorMode, this.directing, this.revealLower);
     this.focusCut = view.focus;
     this.sandbox.setRoofCut(view.cut, view.underpass);
     this.key.shadow.needsUpdate = true;
@@ -482,7 +505,7 @@ export class ArenaScene {
   private applyFrame() {
     const { frame, floors, floorMode, shot } = this;
     let index: number | null = null;
-    if (floors.length > 1) {
+    if (!this.pov && floors.length > 1) {
       if (typeof floorMode === 'number') index = floorMode;
       else if (floorMode === 'auto' && this.directing && frame) {
         const target = frame.observer?.mode === 4 ? undefined : frame.observer?.targetPlayerId;
@@ -501,10 +524,12 @@ export class ArenaScene {
       this.events.onActiveFloor(index);
     }
     const slice = frame && sliceFrame(frame, this.range);
-    this.tactical.pushFrame(slice, this.timeline, this.range);
+    this.rig.setPov(this.pov?.sample(frame, this.timeline));
+    this.tactical.pushFrame(slice, this.timeline, this.range, this.pov?.id);
     this.sandbox.effects.pushFrame(slice);
-    this.vpost.pushFrame(slice);
-    if (this.vpost.setActorsVisible(!!slice?.players.some(p => p.alive))) this.syncPost();
+    const viewer = this.pov && slice?.players.find(p => p.id === this.pov?.id && p.alive);
+    this.vpost.setFlash(viewer?.flashDuration ?? 0);
+    if (this.vpost.setActorsVisible(!this.pov && !!slice?.players.some(p => p.alive))) this.syncPost();
   }
 
   dispose() {

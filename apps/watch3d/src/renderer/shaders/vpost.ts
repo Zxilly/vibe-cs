@@ -4,7 +4,7 @@ import {
 } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { gaussianBlur } from 'three/addons/tsl/display/GaussianBlurNode.js';
-import type { MapLighting, RenderQuality, SandboxFrame } from '../../types/sandbox';
+import type { MapLighting, RenderQuality } from '../../types/sandbox';
 
 export interface VPostController {
   readonly outputNode: ReturnType<typeof vec4>;
@@ -12,7 +12,7 @@ export interface VPostController {
   setColorLut(lut?: Data3DTexture): void;
   setQuality(quality: RenderQuality): boolean;
   setActorsVisible(visible: boolean): boolean;
-  pushFrame(frame: SandboxFrame | null): void;
+  setFlash(duration: number): void;
   dispose(): void;
 }
 
@@ -166,12 +166,8 @@ export function createCS2VPost(
       bloomNode.dispose();
       actorHalo.dispose();
     },
-    pushFrame(frame) {
-      const targetId = frame?.observer?.targetPlayerId;
-      const obs = targetId ? frame?.players.find((p) => p.id === targetId) : undefined;
-      uFlash.value = obs && obs.flashDuration > 0
-        ? MathUtils.clamp(obs.flashDuration / 2.5, 0, 0.9)
-        : 0;
+    setFlash(duration) {
+      uFlash.value = MathUtils.clamp(duration / 2.5, 0, 0.9);
     },
   };
 }

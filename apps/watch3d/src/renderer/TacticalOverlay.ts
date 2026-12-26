@@ -57,6 +57,7 @@ export class TacticalOverlay {
   private readonly glows: PointLight[] = [];
   private readonly tracers = new Map<string, { tracer: SandboxTracer; born: number; duration: number }>();
   private frame: SandboxFrame | null = null;
+  private pov = false;
   private lastTransform?: MapTransform;
   private dirty = true;
   private showLabels = true;
@@ -106,7 +107,7 @@ export class TacticalOverlay {
     this.tracers.clear();
   }
 
-  pushFrame(frame: SandboxFrame | null, timeline?: FrameTimeline, range: FloorRange = ALL_HEIGHTS) {
+  pushFrame(frame: SandboxFrame | null, timeline?: FrameTimeline, range: FloorRange = ALL_HEIGHTS, povId?: string) {
     if (!frame || this.range !== range) this.drawing.invalidate();
     this.range = range;
     if (frame) this.drawing.tracks.advance(frame, timeline, range);
@@ -124,7 +125,10 @@ export class TacticalOverlay {
         this.tracers.set(tracer.id, { tracer, born: now - elapsed, duration: tracer.ttlSec + elapsed });
       }
     }
-    this.frame = frame;
+    // Keep the full round history, but take the viewer out of all actor
+    // passes together, including the contact and dynamic shadow pools.
+    this.pov = !!povId;
+    this.frame = povId && frame ? { ...frame, players: frame.players.filter(p => p.id !== povId) } : frame;
     this.dirty = true;
   }
 
@@ -134,7 +138,7 @@ export class TacticalOverlay {
     this.root.visible = !!frame;
     // Movement and throw switches only affect their respective paths.
     // Players remain pickable, including with both path layers hidden.
-    const analysis = !!frame && !immersive && (tacticalView || !!this.selected);
+    const analysis = !!frame && !immersive && !this.pov && (tacticalView || !!this.selected);
     if (analysis === this.drawing.canvas.hidden) {
       this.drawing.canvas.hidden = !analysis;
       this.dirty = true;
@@ -151,7 +155,7 @@ export class TacticalOverlay {
       const actor = this.players.take();
       const usedModel = actor.usesModel;
       const changed = actor.updatePlayer(this.assets, p, transform, time,
-        this.showLabels, this.showSightlines && !analysis, floor, this.width < 600, this.selected === p.id);
+        this.showLabels, this.showSightlines && !analysis, floor, this.width < 600, this.selected === p.id, this.pov);
       if (analysis) actor.tag.position.y = 8;
       shadowChanged ||= changed;
       contactsDirty ||= usedModel !== actor.usesModel;
@@ -160,7 +164,7 @@ export class TacticalOverlay {
     this.shadows.sync(key, this.players.items, frame.players.length, transform.scale, shadowChanged);
     if (contactsDirty) this.contacts.sync(frame.players, this.players.items, transform.scale, key.position);
     if (this.dirty || this.lastTransform !== transform) {
-      if (!analysis) for (const g of frame.grenades) this.grenades.take().sync(g, transform);
+      if (!analysis && !this.pov) for (const g of frame.grenades) this.grenades.take().sync(g, transform);
       this.grenades.finish();
       this.lastTransform = transform;
       this.dirty = false;
@@ -195,7 +199,7 @@ export class TacticalOverlay {
       else if (age >= 0) this.beams.take().sync(tracer, transform, age, duration);
     }
     this.beams.finish();
-    this.bomb.sync(frame.bomb, transform, time, frame.tick, frame.tickRate);
+    this.bomb.sync(this.pov ? null : frame.bomb, transform, time, frame.tick, frame.tickRate);
   }
 
   resize(width: number, height: number, top: number, bottom: number, right: number) {

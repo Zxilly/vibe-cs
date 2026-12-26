@@ -1,7 +1,8 @@
 import { MathUtils, PerspectiveCamera, Spherical, Vector3, type Box3, type Vector4 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import type { CameraPreset } from '../types/sandbox';
+import type { CameraPreset, SandboxPlayer } from '../types/sandbox';
 import { MAP_WIDTH, type MapTransform } from './coords';
+import { aimThroughEyes } from './playerPov';
 import { overheadFit, type Viewport } from './overheadFit';
 import { sandboxFit } from './sandboxFit';
 import { SCREEN_CENTER, SCREEN_DEPTH, SCREEN_HEIGHT, SCREEN_WIDTH } from './CurvedStreamScreen';
@@ -34,6 +35,7 @@ export class CameraRig {
   private framing: Framing | null = 'balanced';
   private free = false;
   private directing = false;
+  private pov?: SandboxPlayer;
   private previousPhi = 0;
   private initialized = false;
   private viewport!: Viewport;
@@ -41,11 +43,11 @@ export class CameraRig {
   private floorClip?: Vector4;
   private cutBounds?: Box3;
 
-  get focusDistance() { return this.orbit.radius; }
+  get focusDistance() { return this.pov ? 0 : this.orbit.radius; }
   // From above, the glass reflects the map sun and the video wall clips
   // the skyline. Keep both in the low-angle studio and immersive views.
-  get isLookingDown() { return this.orbit.phi < 1; }
-  get isOverhead() { return this.orbit.phi < 0.22; }
+  get isLookingDown() { return !!this.pov || this.orbit.phi < 1; }
+  get isOverhead() { return !this.pov && this.orbit.phi < 0.22; }
 
   setMapTransform(map: MapTransform, floorClip?: Vector4, cutBounds?: Box3) {
     const changedMap = this.map !== map || this.cutBounds !== cutBounds;
@@ -83,7 +85,7 @@ export class CameraRig {
   };
 
   private keyDown = (event: KeyboardEvent) => {
-    if (!this.free || event.ctrlKey || event.altKey || event.metaKey || typing(event.target)) return;
+    if (this.pov || !this.free || event.ctrlKey || event.altKey || event.metaKey || typing(event.target)) return;
     if (moveKeys.has(event.code)) {
       this.interrupt();
       this.keys.add(event.code);
@@ -91,10 +93,10 @@ export class CameraRig {
   };
 
   private lock = async () => {
-    if (!this.canvas.requestPointerLock) return;
+    if (this.pov || !this.canvas.requestPointerLock) return;
     try {
       await this.canvas.requestPointerLock();
-      if (this.listeners.signal.aborted) this.unlock();
+      if (this.pov || this.listeners.signal.aborted) this.unlock();
     } catch { /* Embedded players may disallow pointer lock. Drag still works. */ }
   };
 
@@ -103,7 +105,7 @@ export class CameraRig {
   }
 
   private look = (event: MouseEvent) => {
-    if (document.pointerLockElement !== this.canvas) return;
+    if (this.pov || document.pointerLockElement !== this.canvas) return;
     this.interrupt();
     const target = this.controls.target;
     const aim = this.desired.setFromVector3(this.delta.subVectors(this.goal.position, target));
@@ -143,6 +145,24 @@ export class CameraRig {
     this.frame('balanced');
   }
 
+  // Leave the orbit and its target intact. On exit, even a free camera
+  // returns to its previous pose instead of flying out through the player.
+  setPov(player?: SandboxPlayer) {
+    if (!!this.pov !== !!player) {
+      this.controls.enabled = !player;
+      this.keys.clear();
+      if (player) this.unlock();
+      else {
+        this.camera.fov = this.goal.fov;
+        this.camera.near = this.goal.near;
+        this.camera.updateProjectionMatrix();
+        this.camera.position.setFromSpherical(this.orbit).add(this.focus);
+        this.camera.lookAt(this.focus);
+      }
+    }
+    this.pov = player;
+  }
+
   setDirectorMode(enabled: boolean) {
     if (this.directing === enabled) return;
     this.directing = enabled;
@@ -178,7 +198,7 @@ export class CameraRig {
       const bounds = this.cutBounds ?? (map && map.bounds.clone().applyMatrix4(map.mapMatrix));
       const size = bounds ? bounds.getSize(this.delta)
         : this.delta.set(MAP_WIDTH, MAP_WIDTH * 0.25, MAP_WIDTH);
-      const pose = sandboxFit(this.viewport, size, this.camera.fov, !!this.cutBounds);
+      const pose = sandboxFit(this.viewport, size, this.goal.fov, !!this.cutBounds);
       target.copy(pose.target);
       if (this.cutBounds) target.y += this.cutBounds.min.y;
       this.previousPhi = pose.phi;
@@ -207,7 +227,7 @@ export class CameraRig {
       target.x += offsetX;
       target.z += offsetZ;
       this.previousPhi = this.controls.minPolarAngle;
-      this.desired.set(half / Math.tan(MathUtils.degToRad(this.camera.fov / 2)), this.previousPhi, 0);
+      this.desired.set(half / Math.tan(MathUtils.degToRad(this.goal.fov / 2)), this.previousPhi, 0);
       this.goal.position.setFromSpherical(this.desired).add(target);
       this.controls.update();
       return;
@@ -219,7 +239,7 @@ export class CameraRig {
     const back = new Vector3().setFromSphericalCoords(1, phi, 0);
     const right = new Vector3().crossVectors(this.camera.up, back).normalize();
     const up = new Vector3().crossVectors(back, right);
-    const tan = Math.tan(MathUtils.degToRad(this.camera.fov / 2));
+    const tan = Math.tan(MathUtils.degToRad(this.goal.fov / 2));
     // Frame the playable center boldly, letting decorative outskirts extend under the floating dock.
     const extent = MAP_WIDTH * 0.42;
     let distance = 0;
@@ -242,6 +262,7 @@ export class CameraRig {
   }
 
   update(dt: number) {
+    if (this.pov && this.map) return aimThroughEyes(this.camera, this.map, this.pov);
     const { target } = this.controls;
     const locked = document.pointerLockElement === this.canvas;
     this.controls.maxPolarAngle = this.free || locked ? Math.PI - 0.035 : 1.68;

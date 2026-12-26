@@ -6,6 +6,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { SandboxPlayer } from '../types/sandbox';
 import type { MapTransform } from './coords';
 import { HeldItem } from './HeldItem';
+import { weaponName } from './weaponName';
 import { LABEL_HEIGHT, type LabelAnchor } from './labelLayout';
 import { disposeTree } from './resources';
 import { ACTOR_SHADOW_LAYER } from './quality';
@@ -156,21 +157,6 @@ export function ring(inner: number, outer: number) {
   return mesh;
 }
 
-const WEAPON_SHORT: Record<string, string> = {
-  USP_SILENCER: 'USP-S',
-  M4A1_SILENCER: 'M4A1-S',
-  GLOCK: 'Glock',
-  HKP2000: 'P2000',
-  DEAGLE: 'Deagle',
-  KNIFE: 'Knife',
-  KNIFE_T: 'Knife',
-  SMOKEGRENADE: 'Smoke',
-  FLASHBANG: 'Flash',
-  HEGRENADE: 'HE',
-  INCGRENADE: 'Incendiary',
-  MOLOTOV: 'Molotov',
-};
-
 class Tag extends Object3D implements LabelAnchor {
   anchorX = 0;
   anchorY = 0;
@@ -266,8 +252,7 @@ class Tag extends Object3D implements LabelAnchor {
     if (this.lastName !== player.name || this.lastWeapon !== item) {
       this.lastName = player.name;
       this.lastWeapon = item;
-      const raw = item.replace(/^weapon_/i, '').toUpperCase();
-      const weapon = WEAPON_SHORT[raw] ?? raw;
+      const weapon = weaponName(item);
       this.title.textContent = weapon ? `${player.name} · ${weapon}` : player.name;
     }
     this.important = !!badge;
@@ -356,7 +341,7 @@ export class Operator extends Group {
 
   updatePlayer(assets: ActorAssets, player: SandboxPlayer,
     transform: MapTransform, time: number, labels: boolean, sightlines: boolean, floor: string, compact: boolean,
-    selected: boolean) {
+    selected: boolean, pov: boolean) {
     const { alive, isDucking, isPlanting, isDefusing, hasBomb } = player;
     const { x, y, z } = this.position;
     const yaw = this.rotation.y, previousPitch = this.item.rotation.z;
@@ -393,18 +378,18 @@ export class Operator extends Group {
         node.userData.outlineColor = selected ? SELECTED_COLOR : OUTLINE_COLOR[player.team];
       });
     }
-    this.base.visible = alive;
+    this.base.visible = alive && !pov;
     const color = TEAM[player.team];
     // scene/primitives.rs and replay_store/cadence.rs: 72/54 hull, 64/46 eye.
     const eye = 64 - 18 * duck;
     this.base.material.color.set(color).multiplyScalar(2.2);
-    this.pulse.visible = alive && (isPlanting || isDefusing || hasBomb);
+    this.pulse.visible = alive && !pov && (isPlanting || isDefusing || hasBomb);
     this.pulse.material.color.set(isDefusing ? 0x55ffcf : isPlanting ? 0xff4638 : 0xffbc45).multiplyScalar(2);
     const phase = time * (isPlanting || isDefusing ? 2.4 : 1.2) % 1;
     this.pulse.scale.setScalar(1 + phase * 0.65);
     this.pulse.material.opacity = 1 - phase;
 
-    this.vision.visible = alive && sightlines;
+    this.vision.visible = alive && sightlines && !pov;
     const scoped = player.isScoped || /^(weapon_)?awp$/i.test(player.activeWeapon);
     this.vision.position.y = eye;
     // Local +X is forward. Positive Source pitch looks down before yaw about +Y.
@@ -417,7 +402,7 @@ export class Operator extends Group {
     this.vision.scale.set(scoped ? 1500 : 520, scoped ? 14 : 40, scoped ? 32 : 245);
     this.vision.material.color.set(scoped ? 0x2cdfff : color).multiplyScalar(scoped ? 2.5 : 1.2);
     this.vision.material.opacity = scoped ? 0.36 : 0.105;
-    this.tag.visible = alive && labels;
+    this.tag.visible = alive && labels && !pov;
     this.tag.position.y = eye + 19;
     if (this.tag.visible) this.tag.sync(player, floor, compact);
     const changed = changedBody || duck !== this.lastDuck || yaw !== this.rotation.y ||

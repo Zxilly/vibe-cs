@@ -1,6 +1,7 @@
 //! Convert the native actor shaders' texture channels to Three.js PBR inputs.
 use crate::{Result, actor_texture::decode_texture_rgba};
 use serde_json::{Value, json};
+use std::sync::LazyLock;
 use vibe_cs_source_assets::{
     NativeActorMaterial, NativeAlphaMode, NativeSkinnedModel, NativeStickerFinishKind,
 };
@@ -28,15 +29,41 @@ fn normal([red, green, _, _]: [u8; 4]) -> [u8; 4] {
     ]
 }
 
-fn orm([r, g, b, coverage]: [u8; 4], [min, max]: [f32; 2]) -> [u8; 4] {
+// The source normal depends on just two bytes. A worker can reuse all 65,536
+// exact results across weapons instead of normalizing millions of texels.
+static NORMALS: LazyLock<Vec<[u8; 4]>> = LazyLock::new(|| {
+    (0..=u16::MAX)
+        .map(|i| {
+            let [r, g] = i.to_le_bytes();
+            normal([r, g, 0, 0])
+        })
+        .collect()
+});
+
+fn normal_map(bytes: &mut [u8], metalness: Option<u8>) -> Option<Vec<u8>> {
+    let normals = &*NORMALS;
+    let mut packed = metalness.map(|_| Vec::with_capacity(bytes.len()));
+    for pixel in bytes.as_chunks_mut::<4>().0 {
+        let [r, g, rough, _] = *pixel;
+        if let (Some(packed), Some(metal)) = (&mut packed, metalness) {
+            packed.extend_from_slice(&[255, rough, metal, 0]);
+        }
+        *pixel = normals[usize::from(u16::from_le_bytes([r, g]))];
+    }
+    packed
+}
+
+fn orm(bytes: &mut [u8], [min, max]: [f32; 2]) {
     // The paint compositor removes exposed substrate and sticker coverage
     // from A. Character surfaces instead use A as the textile blend.
-    [
-        b,
-        r,
-        byte(min + (max - min) * (f32::from(g) / 255.)),
-        coverage,
-    ]
+    let mut metal = [0; 256];
+    for g in 0..=u8::MAX {
+        metal[usize::from(g)] = byte(min + (max - min) * (f32::from(g) / 255.));
+    }
+    for pixel in bytes.as_chunks_mut::<4>().0 {
+        let [r, g, b, coverage] = *pixel;
+        *pixel = [b, r, metal[g as usize], coverage];
+    }
 }
 
 type Image = (u32, u32, Vec<u8>);
@@ -191,41 +218,42 @@ fn material(
     pixels: &mut Vec<Vec<u8>>,
     is_weapon: bool,
 ) -> Result<Value> {
-    let mut layer = |index: Option<usize>,
-                     edge,
-                     convert: &dyn Fn([u8; 4]) -> [u8; 4]|
-     -> Result<Option<[u32; 2]>> {
-        let Some(index) = index else { return Ok(None) };
-        let (width, height, mut bytes) = decode_texture_rgba(&model.textures[index], edge)?;
-        for pixel in bytes.as_chunks_mut::<4>().0 {
-            *pixel = convert(*pixel);
+    // Keep decal artwork, normals and masks at the same resolution to avoid
+    // leaking the base paint into the foil. Never decode a normal twice.
+    let load = |index: usize| decode_texture_rgba(&model.textures[index], 1024);
+    let color = if let Some(index) = mat.albedo {
+        let (w, h, mut bytes) = load(index)?;
+        if mat.alpha_mode == NativeAlphaMode::Opaque && !mat.metal_from_albedo_alpha {
+            for pixel in bytes.as_chunks_mut::<4>().0 {
+                pixel[3] = 255;
+            }
         }
         pixels.push(bytes);
-        Ok(Some([width, height]))
-    };
-    let opaque = mat.alpha_mode == NativeAlphaMode::Opaque && !mat.metal_from_albedo_alpha;
-    // Keep the decal's normal and surface boundaries at the same resolution
-    // as its artwork. A softer packed mask leaks the base paint into the foil.
-    let finish_edge = if mat.sticker_finishes.is_empty() {
-        1024
-    } else {
-        2048
-    };
-    let color = layer(mat.albedo, 2048, &|[r, g, b, a]| {
-        [r, g, b, if opaque { 255 } else { a }]
-    })?;
-    let normals = layer(mat.normal, finish_edge, &normal)?;
-    let packed = if let Some(surface) = mat.roughness_metalness {
-        layer(Some(surface), finish_edge, &|pixel| {
-            orm(pixel, mat.metalness_range)
-        })?
-    } else if mat.normal_roughness_in_blue {
-        layer(mat.normal, 1024, &|[_, _, rough, _]| {
-            [255, rough, byte(mat.metalness), 0]
-        })?
+        Some([w, h])
     } else {
         None
     };
+    let mut packed = None;
+    let normals = if let Some(index) = mat.normal {
+        let (w, h, mut bytes) = load(index)?;
+        let metal = (mat.roughness_metalness.is_none() && mat.normal_roughness_in_blue)
+            .then(|| byte(mat.metalness));
+        let surface = normal_map(&mut bytes, metal);
+        pixels.push(bytes);
+        if let Some(surface) = surface {
+            pixels.push(surface);
+            packed = Some([w, h]);
+        }
+        Some([w, h])
+    } else {
+        None
+    };
+    if let Some(index) = mat.roughness_metalness {
+        let (w, h, mut bytes) = load(index)?;
+        orm(&mut bytes, mat.metalness_range);
+        pixels.push(bytes);
+        packed = Some([w, h]);
+    }
     Ok(json!({
         "color":color, "normal":normals,"orm":packed,
         "finish": finishes(mat, model, pixels)?,
@@ -245,8 +273,21 @@ mod tests {
     #[test]
     fn converts_source_normals_and_packed_channels() {
         assert_eq!(normal([128, 128, 0, 0]), [128, 128, 255, 255]);
-        assert_eq!(orm([37, 255, 78, 10], [0.1, 0.8]), [78, 37, 204, 10]);
-        assert_eq!(orm([49, 0, 87, 0], [0., 1.]), [87, 49, 0, 0]);
+        let mut bytes = [37, 255, 78, 10, 49, 0, 87, 0];
+        orm(&mut bytes, [0.1, 0.8]);
+        assert_eq!(bytes, [78, 37, 204, 10, 87, 49, 26, 0]);
+    }
+
+    #[test]
+    fn separates_blue_roughness_before_decoding_the_normal() {
+        let mut bytes = [37, 255, 78, 10, 49, 0, 87, 0];
+        let mut copy = bytes;
+        let packed = normal_map(&mut bytes, Some(64)).unwrap();
+        assert_eq!(packed, [255, 78, 64, 0, 255, 87, 64, 0]);
+        assert_eq!(bytes[..4], normal([37, 255, 78, 10]));
+        assert_eq!(bytes[4..], normal([49, 0, 87, 0]));
+        assert!(normal_map(&mut copy, None).is_none());
+        assert_eq!(copy, bytes);
     }
 
     #[test]

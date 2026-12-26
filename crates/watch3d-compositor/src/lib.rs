@@ -1,19 +1,20 @@
-//! One local POV appearance per invocation. Read the installation in place,
-//! composite the requested item, and pipe draw buffers to the local viewer.
-//! The request contains numeric economy data only, never a package path.
-#[path = "../support/actor_texture.rs"]
+//! Compose one POV appearance in the replay worker from numeric economy data.
+#[path = "../../source-assets/examples/support/actor_texture.rs"]
 mod actor_texture;
 mod surface;
+#[cfg(target_arch = "wasm32")]
+mod wasm;
 
 use serde::Deserialize;
 use serde_json::json;
-use std::io::{self, Read, Write};
 use vibe_cs_source_assets::{
     CharmSpec, Cs2AssetStore, GloveSpec, NativeActorBone, NativeSkinnedModel, PaintSpec,
     StickerSlotSpec,
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+const MAX_REQUEST: usize = 4096;
+const MAX_OUTPUT: usize = 192 * 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -304,15 +305,26 @@ fn prepare(mut model: NativeSkinnedModel, is_weapon: bool) -> Result<Appearance>
     })
 }
 
-fn present(appearance: Appearance, mut out: impl Write) -> Result<()> {
+/// Produce an `AppearanceMesh` buffer for a weapon or pair of gloves.
+///
+/// # Errors
+/// Returns an error for invalid requests or unavailable item resources.
+pub fn compose(store: &Cs2AssetStore, request: &[u8]) -> Result<Vec<u8>> {
+    if request.len() > MAX_REQUEST {
+        return Err("appearance request too large".into());
+    }
     let Appearance {
-        model,
+        mut model,
         meta,
         pixels,
-    } = appearance;
-    out.write_all(&u32::try_from(meta.len())?.to_le_bytes())?;
-    out.write_all(&meta)?;
-    for stream in [
+    } = serde_json::from_slice::<Request>(request)?.render(store)?;
+    // The RGBA pixels now own the decoded material channels. Drop the source
+    // mips before allocating a contiguous result in the worker's linear memory.
+    model.textures.clear();
+    let length = u32::try_from(meta.len())?.to_le_bytes();
+    let streams: [&[u8]; 9] = [
+        &length,
+        &meta,
         bytemuck::cast_slice(&model.positions),
         bytemuck::cast_slice(&model.normals),
         if model.tangents.len() == model.positions.len() {
@@ -324,23 +336,21 @@ fn present(appearance: Appearance, mut out: impl Write) -> Result<()> {
         bytemuck::cast_slice(&model.joints),
         bytemuck::cast_slice(&model.weights),
         bytemuck::cast_slice(&model.indices),
-    ] {
-        out.write_all(stream)?;
+    ];
+    let size =
+        streams.iter().map(|s| s.len()).sum::<usize>() + pixels.iter().map(Vec::len).sum::<usize>();
+    if size > MAX_OUTPUT {
+        return Err("appearance exceeds worker buffer limit".into());
+    }
+    let mut out = Vec::new();
+    out.try_reserve_exact(size)?;
+    for stream in streams {
+        out.extend_from_slice(stream);
     }
     for texture in pixels {
-        out.write_all(&texture)?;
+        out.extend_from_slice(&texture);
     }
-    out.flush()?;
-    Ok(())
-}
-
-fn main() -> Result<()> {
-    let root = std::env::args_os()
-        .nth(1)
-        .ok_or("missing local CS2 installation")?;
-    let request: Request = serde_json::from_reader(io::stdin().lock().take(4097))?;
-    let appearance = request.render(&Cs2AssetStore::open(root)?)?;
-    present(appearance, io::stdout().lock())
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -407,7 +417,7 @@ mod tests {
         let joint = |name: &str, parent| NativeActorBone {
             name: name.to_owned(),
             parent,
-            bind: Default::default(),
+            bind: vibe_cs_source_assets::NativeBoneTransform::default(),
         };
         let mut rig = [
             joint("weapon", None),

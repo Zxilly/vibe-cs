@@ -15,6 +15,7 @@ members = [
   "crates/runtime",
   "crates/source-assets",
   "crates/storage",
+  "crates/watch3d-compositor",
 ]
 default-members = ["apps/desktop/src-tauri"]
 exclude = [

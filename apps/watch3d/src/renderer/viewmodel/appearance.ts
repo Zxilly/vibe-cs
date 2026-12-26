@@ -1,38 +1,9 @@
 import type { LocalRig } from './LocalRig';
-import { AppearanceMesh } from './appearanceMesh.ts';
-import { equipmentCatalog, hostedEquipment, recordedLook } from './equipment.ts';
-
-const endpoint = '/__watch3d-rigs/appearance';
-let available: Promise<boolean> | undefined;
-export function appearanceAvailable() {
-  if (hostedEquipment) return equipmentCatalog('looks').then(() => true, () => false);
-  if (typeof location === 'undefined' || !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) return;
-  return available ??= fetch(endpoint, { credentials: 'omit' }).then(async response =>
-    response.ok && response.headers.get('content-type')?.includes('application/json') === true &&
-    (await response.json()).available === true).catch(() => false);
-}
+import type { AppearanceMesh } from './appearanceMesh.ts';
 
 const meshBudget = 192 * 1024 * 1024;
 
-async function load(body: string, signal: AbortSignal, canDecode: (bytes: number) => boolean) {
-  if (hostedEquipment) {
-    const bytes = await recordedLook(body, signal, canDecode);
-    if (bytes) return new AppearanceMesh(bytes);
-    return;
-  }
-  if (!await appearanceAvailable()) return;
-  signal.throwIfAborted();
-  const res = await fetch(endpoint, {
-    method: 'POST', credentials: 'omit', signal, body, headers: { 'Content-Type': 'application/json' },
-  });
-  if (res.status === 204) return;
-  if (!res.ok || res.headers.get('content-type') !== 'application/octet-stream') {
-    throw new Error('Appearance service HTTP ' + res.status);
-  }
-  const bytes = await res.arrayBuffer();
-  signal.throwIfAborted();
-  return new AppearanceMesh(bytes);
-}
+type ReadAppearance = (body: string, signal: AbortSignal, canDecode: (size: number) => boolean) => Promise<AppearanceMesh | undefined>;
 
 // Cache by economy state, never by the current player or weapon class.
 // Keep gloves across weapon switches, but never display the previous owner's
@@ -40,14 +11,14 @@ async function load(body: string, signal: AbortSignal, canDecode: (bytes: number
 export class LookSlot {
   private readonly cache = new Map<string, AppearanceMesh>();
   private readonly part: 'Weapon' | 'Arms';
-  private readonly read: typeof load;
+  private readonly read: ReadAppearance;
   private key?: string;
   private pending = new Map<string, AbortController>();
   private ahead?: string;
   private current?: AppearanceMesh;
   private incompatible?: WeakRef<LocalRig>;
 
-  constructor(part: 'Weapon' | 'Arms', read = load) {
+  constructor(part: 'Weapon' | 'Arms', read: ReadAppearance) {
     this.part = part;
     this.read = read;
   }

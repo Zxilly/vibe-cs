@@ -7941,6 +7941,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "watch3d-compositor"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "serde",
+ "serde_json",
+ "texture2ddecoder",
+ "vibe-cs-source-assets",
+]
+
+[[package]]
 name = "wayland-sys"
 version = "0.31.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"

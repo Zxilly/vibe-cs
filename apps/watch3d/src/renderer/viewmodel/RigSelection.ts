@@ -3,8 +3,11 @@ import type { SandboxPlayer, TeamSide } from '../../types/sandbox';
 import type { FrameTimeline } from '../../cstv/FrameTimeline';
 import { itemKey } from '../itemKey.ts';
 import { gloveLook, weaponLook } from './lookKey.ts';
-import { appearanceAvailable, LookSlot } from './appearance.ts';
-import { hostedEquipment } from './equipment.ts';
+import { LookSlot } from './appearance.ts';
+import { AppearanceMesh } from './appearanceMesh.ts';
+import { hostedLooks, hostedSources, recordedLook } from './equipment.ts';
+import { Compositor } from './compositor.ts';
+import { selectVpkFiles } from './vpkSource.ts';
 import { ArmSkin } from './armSkin.ts';
 import { fetchDefaultRig } from './rigPack.ts';
 
@@ -20,13 +23,51 @@ export class RigSelection {
   private readonly load: typeof fetchDefaultRig;
   private folder?: (key: string, signal: AbortSignal) => Promise<LocalRig> | undefined;
   private readonly arms = new ArmSkin((key, signal) => this.read(key, signal));
-  private readonly finish = new LookSlot('Weapon');
-  private readonly gloves = new LookSlot('Arms');
-  private hasFinishes = hostedEquipment;
+  private compositor?: Compositor;
+  private connecting?: Compositor;
+  private localFiles?: File[];
+
+  private readonly readAppearance = async (body: string, signal: AbortSignal, canDecode: (size: number) => boolean) => {
+    if ((this.localFiles || hostedSources) && (!this.compositor || this.compositor.closed)) {
+      this.compositor = new Compositor(this.localFiles);
+    }
+    const bytes = this.compositor
+      ? await this.compositor.render(body, signal)
+      : await recordedLook(body, signal, canDecode);
+    signal.throwIfAborted();
+    if (bytes && canDecode(bytes.byteLength)) return new AppearanceMesh(bytes);
+  };
+  private readonly finish = new LookSlot('Weapon', this.readAppearance);
+  private readonly gloves = new LookSlot('Arms', this.readAppearance);
+  private get hasFinishes() { return !!this.compositor || hostedSources || hostedLooks; }
 
   constructor(load = fetchDefaultRig) {
     this.load = load;
-    if (!hostedEquipment) void appearanceAvailable()?.then(available => { this.hasFinishes = available; });
+  }
+
+  async setVpk(files?: FileList) {
+    this.connecting?.dispose();
+    this.connecting = undefined;
+    const selected = files && selectVpkFiles(files);
+    if (selected) {
+      const next = new Compositor(selected);
+      this.connecting = next;
+      try {
+        await next.ready;
+      } catch (error) {
+        next.dispose();
+        if (next === this.connecting) this.connecting = undefined;
+        throw error;
+      }
+      if (next !== this.connecting) return;
+    }
+    this.finish.clear();
+    this.gloves.clear();
+    this.sampled = undefined;
+    this.compositor?.dispose();
+    this.compositor = this.connecting;
+    this.localFiles = selected;
+    this.connecting = undefined;
   }
 
   get charm() { return this.finish.charm; }
@@ -174,6 +215,10 @@ export class RigSelection {
   }
 
   clear() {
+    this.connecting?.dispose();
+    this.compositor?.dispose();
+    this.connecting = this.compositor = undefined;
+    this.localFiles = undefined;
     this.setFolder();
     for (const rig of this.manual.values()) rig.dispose();
     this.manual.clear();

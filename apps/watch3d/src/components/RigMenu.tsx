@@ -9,8 +9,7 @@ import {
 import { useWatchStore } from '../store/useWatchStore';
 import { indexRigFolder, type RigEntry, type RigFile } from '../renderer/viewmodel/rigManifest';
 import { defaultRigIndex } from '../renderer/viewmodel/rigPack';
-import { appearanceAvailable } from '../renderer/viewmodel/appearance';
-import { hostedEquipment } from '../renderer/viewmodel/equipment';
+import { hostedEquipment, hostedSources, hostedLooks } from '../renderer/viewmodel/equipment';
 import type { RigSelection } from '../renderer/viewmodel/RigSelection';
 import {
   forgetRig, listSavedRigs, readPackFile, readSavedRig, replaceSavedPack, saveRig, type SavedRig,
@@ -38,10 +37,22 @@ export function RigMenu({ open, rigs }: { open: boolean; rigs: RigSelection }) {
   const [draft, setDraft] = useState<Draft | PackDraft>();
   const [pack, setPack] = useState<Pack>();
   const [defaults, setDefaults] = useState<RigEntry[]>([]);
-  const [native, setNative] = useState<boolean>();
-  useEffect(() => {
-    if (open) void appearanceAvailable()?.then(setNative);
-  }, [open]);
+  const [local, setLocal] = useState(false);
+  const [connecting, setConnecting] = useState(false);
+  const [sourceError, setSourceError] = useState(false);
+  async function changeSource(files?: FileList) {
+    setConnecting(true);
+    setSourceError(false);
+    try {
+      await rigs.setVpk(files);
+      setLocal(!!files);
+    } catch (error) {
+      console.warn('Could not open equipment source', error);
+      setSourceError(true);
+    } finally {
+      setConnecting(false);
+    }
+  }
   const [failedFile, setFailedFile] = useState('');
   const [storage, setStorage] = useState<'pending' | 'ready' | 'unavailable'>('pending');
   const [busy, setBusy] = useState(false);
@@ -296,11 +307,25 @@ export function RigMenu({ open, rigs }: { open: boolean; rigs: RigSelection }) {
         {!pack && defaults.length > 0 && <small>{hostedEquipment ? t`在线模型包` : t`本机模型包`} · {summary(defaults)}</small>}
         {!pack && !defaults.length && !current &&
           <small>{t`需要动画模型包才能显示手臂和武器。`}</small>}
-        {native && <small data-saved>{hostedEquipment
-          ? t`按 Demo 加载已收录的装备，未收录时使用模型自带外观。`
-          : t`已连接本机 VPK · 按 Demo 匹配皮肤、贴纸和手套`}</small>}
-        {native === false && <small>{t`装备库不可用，使用模型自带外观。`}</small>}
         {failedFile && <span role="alert">{failedFile} · {errors.read}</span>}
+      </div>
+      <div className="rig-pack">
+        <small data-saved={local || hostedSources || undefined}>
+          {local ? t`本机 VPK · 浏览器实时合成` : hostedSources ? t`在线素材 · 浏览器实时合成`
+            : hostedLooks ? t`在线缓存仅覆盖部分装备。选择本机素材可合成新组合。` : t`使用模型自带外观`}
+        </small>
+        <label className="watch-action">
+          <FolderOpen size={16} />{connecting ? t`正在索引装备` : t`选择 CS2 目录`}
+          <input type="file" multiple {...{ webkitdirectory: '' }} disabled={connecting}
+            aria-label={t`选择 CS2 目录`} onChange={e => {
+              if (e.target.files?.length) void changeSource(e.target.files);
+              e.target.value = '';
+            }} />
+        </label>
+        {local && <button type="button" className="watch-action" disabled={connecting}
+          onClick={() => void changeSource()}>{t`断开本机素材`}</button>}
+        <small>{t`选择 game/csgo 文件夹。仅读取本次播放所需的 VPK 内容，文件不会上传。`}</small>
+        {sourceError && <span role="alert">{t`无法加载装备。请检查 VPK 文件和网络连接。`}</span>}
       </div>
       <p>{t`单独绑定 GLB 可覆盖模型包，并保留文件自带的外观与动作。`}</p>
       <div>

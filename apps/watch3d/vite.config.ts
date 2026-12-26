@@ -2,9 +2,10 @@ import { defineConfig } from 'vite';
 import { lingui } from '@lingui/vite-plugin';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
+import { localRigs } from './scripts/local-rigs.ts';
 
 export default defineConfig({
-  plugins: [react(), lingui({ macroTransform: true }), tailwindcss()],
+  plugins: [react(), lingui({ macroTransform: true }), tailwindcss(), localRigs()],
   resolve: {
     // Unify all `three` imports (including addons like GLTFLoader/OrbitControls) onto `three/webgpu`
     // so there is only one Three.js instance and no duplicate bundle.

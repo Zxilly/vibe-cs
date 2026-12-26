@@ -18,6 +18,7 @@
     "deploy:edgeone": "node scripts/deploy-edgeone.mjs"
   },
   "dependencies": {
+    "@fontsource/rajdhani": "^5.3.1",
     "@lingui/core": "6.10.1",
     "@lingui/react": "6.10.1",
     "crypto-js": "4.2.0",

@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "@fontsource/rajdhani/latin-700.css";
 
 @layer base {
   html,
@@ -24,7 +25,10 @@
 
 
 .watch-app {
-  --accent: #61e6bc;
+  --accent: #f4aa39;
+  --ct: #95ceff;
+  --t: #ffd080;
+  --digits: 'Rajdhani', 'Arial Narrow', system-ui, sans-serif;
   --ink: #eef5f6;
   --muted: #a1b0b9;
   --rule: 1px solid rgb(194 219 228 / 16%);
@@ -58,7 +62,7 @@
   background: rgb(17 23 27 / 96%);
   backdrop-filter: blur(22px);
   box-shadow: 0 10px 32px #02050860;
-  border-radius: 12px;
+  border-radius: 4px;
 }
 .watch-header {
   position: absolute;
@@ -93,7 +97,7 @@
   justify-content: center;
   height: 34px;
   min-width: 32px;
-  border-radius: 7px;
+  border-radius: 3px;
   color: #c1cdd2;
   transition: background-color .13s, color .13s;
 }
@@ -106,11 +110,11 @@
 }
 .watch-bar .map-switch:disabled { opacity: .86; }
 .watch-action.source-switch { color: var(--ink); }
-.watch-segment { padding: 2px; gap: 2px; background: #070b0e80; border: var(--rule); border-radius: 9px; }
+.watch-segment { padding: 2px; gap: 2px; background: #070b0e80; border: var(--rule); border-radius: 3px; }
 .watch-segment button { height: 30px; gap: 6px; }
 .watch-segment button[aria-pressed="true"], .dock-dialog button[aria-pressed="true"] {
-  background: #61e6bc13;
-  box-shadow: inset 0 0 0 1px #61e6bc99;
+  background: #f4aa3919;
+  box-shadow: inset 0 -2px var(--accent);
   color: var(--accent);
 }
 .watch-menu, .watch-source, .watch-notice {
@@ -140,7 +144,7 @@
   border-radius: 6px;
 }
 .watch-menu:is(.map-menu, .language-menu) button:hover { background: #ffffff0d; }
-.watch-menu:is(.map-menu, .language-menu) [aria-pressed="true"] { color: var(--accent); background: #61e6bc10; }
+.watch-menu:is(.map-menu, .language-menu) [aria-pressed="true"] { color: var(--accent); background: #f4aa3915; }
 .bridge-menu { width: min(336px, 100% - 24px); padding: 18px; color: var(--muted); line-height: 1.6; }
 .bridge-menu strong { font-size: 16px; color: white; }
 .bridge-menu small, .bridge-menu ol a { color: var(--accent); }
@@ -246,7 +250,7 @@ html:has([data-watch-panel]), body:has([data-watch-panel]),
 .broadcast-bar svg { flex-shrink: 0; }
 .broadcast-bar a:hover { color: var(--accent); }
 .broadcast-dot { width: 7px; height: 7px; border-radius: 50%; background: #84929b; margin-right: 6px; flex: none; }
-.broadcast-dot[data-on="true"] { background: var(--accent); box-shadow: 0 0 9px #61e6bc50; }
+.broadcast-dot[data-on="true"] { background: var(--accent); box-shadow: 0 0 9px #f4aa3950; }
 .broadcast-status { color: var(--muted); font-size: 12px; }
 .broadcast-content { aspect-ratio: 16 / 9; background: black; display: grid; place-items: center; }
 .broadcast-content [role="status"] { padding: 18px; text-align: center; color: var(--muted); }
@@ -418,10 +422,13 @@ html:has([data-watch-panel]), body:has([data-watch-panel]),
     inset: 0;
     z-index: -1;
     background: linear-gradient(#0c111be6, #0c111b88 65%, transparent);
-    mask-image: linear-gradient(90deg, black 29%, transparent 35% 65%, black 71%);
+    mask-image: linear-gradient(90deg, black 16%, transparent 24% 76%, black 84%);
   }
-  .watch-app[data-pov][data-view="map"]:not([data-clean],[data-watch-panel]) .watch-score {
+  .watch-app[data-pov][data-view="map"]:not([data-clean],[data-watch-panel]) .observer-score {
     top: calc(10px - var(--tools-top));
   }
-  .watch-stage[data-pov] .tactical-search { width: min(250px,29%); }
+  .watch-stage[data-pov] .tactical-search { width: min(196px,25%); }
+}
+@media (min-width: 900px) and (max-width: 1130px) {
+  .watch-app[data-pov][data-view="map"] .watch-bar .map-switch { display: none; }
 }

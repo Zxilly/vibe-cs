@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { PerspectiveCamera, Vector3 } from 'three';
 import { FrameTimeline } from '../src/cstv/FrameTimeline.ts';
+import { itemKey } from '../src/renderer/itemKey.ts';
 import { aimThroughEyes, PlayerPov } from '../src/renderer/playerPov.ts';
 import { weaponName } from '../src/renderer/weaponName.ts';
 
@@ -73,4 +74,11 @@ test('weapon names agree between inventory and death events', () => {
     assert.equal(weaponName(inventory), inventory);
   }
   assert.equal(weaponName(''), '');
+});
+
+test('the HUD resolves the named knife from the demo item definition', () => {
+  assert.equal(weaponName(itemKey('weapon_knife', 515)), 'Butterfly Knife');
+  assert.equal(weaponName(itemKey('Knife', 507)), 'Karambit');
+  assert.equal(weaponName('weapon_knife_m9_bayonet'), 'M9 Bayonet');
+  assert.equal(weaponName('weapon_knife_unknown'), 'Knife');
 });

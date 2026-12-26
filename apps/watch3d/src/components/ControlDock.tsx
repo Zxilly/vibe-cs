@@ -2,13 +2,15 @@ import { useState } from 'react';
 import { useLingui } from '@lingui/react/macro';
 import {
   Clock3, Eye, Layers, Link2, Link2Off, Pause, Play, RectangleGoggles, RotateCcw, SlidersHorizontal,
-  ChevronDown, Keyboard, ListVideo, RotateCw, Tag, Volume2, VolumeX,
+  Bomb, ChevronDown, Keyboard, ListVideo, RotateCw, Tag, Volume2, VolumeX,
 } from 'lucide-react';
 import { useWatchStore } from '../store/useWatchStore';
 import { savePair } from '../replays/pairing';
 import type { CameraPreset } from '../types/sandbox';
 import { useMenu } from './useMenu';
 import type { FrameTimeline } from '../cstv/FrameTimeline';
+import { teamRoster } from '../cstv/lineup';
+import { roundStatus } from '../cstv/replayEvents';
 import { timecode } from '../sync/timecode';
 import { ReplayEvents, useReplayEvents } from './ReplayEvents';
 import '../transport.css';
@@ -134,8 +136,8 @@ function Cameras({ onSelectPreset, more, toggle }: Pick<ControlDockProps, 'onSel
       {t`第一视角`}<kbd aria-hidden="true">V</kbd>
     </button>}
     {([['sandbox', t`沙盘`, '2'], ['free', t`自由`, '3']] as const).map(([id, name, key]) => (
-      <button key={id} type="button" aria-pressed={camera === id} aria-keyshortcuts={key}
-        onClick={() => onSelectPreset(id)}>{name}<kbd aria-hidden="true">{key}</kbd></button>
+      <button key={id} type="button" aria-pressed={camera === id} aria-keyshortcuts={pov ? undefined : key}
+        onClick={() => onSelectPreset(id)}>{name}{!pov && <kbd aria-hidden="true">{key}</kbd>}</button>
     ))}
     <button type="button" aria-label={t`更多视角`} title={other} aria-expanded={more} onClick={toggle}>
       {(director || camera === 'overhead' || camera === 'stream') && other}<ChevronDown size={15} />
@@ -153,16 +155,18 @@ function CameraMenu({ onSelectPreset, onResetCamera, close }: Pick<ControlDockPr
   const observer = frame?.observer?.name;
   return <div className="dock-dialog watch-menu camera-menu">
     <div className="dock-row">
-      {studio && <button type="button" onClick={() => { onSelectPreset('stream'); close(); }}>{t`直播`} 1</button>}
-      <button type="button" onClick={() => { onSelectPreset('overhead'); close(); }}>{t`俯视`} 4</button>
+      {studio && <button type="button" onClick={() => { onSelectPreset('stream'); close(); }}>{t`直播`}{!pov && ' 1'}</button>}
+      <button type="button" onClick={() => { onSelectPreset('overhead'); close(); }}>{t`俯视`}{!pov && ' 4'}</button>
       <button type="button" aria-pressed={director} title={observer ? t`真实导播 · ${observer}` : t`智能导播`}
         onClick={() => { setDirectorEnabled(!director); close(); }}>{t`导播`}</button>
       <button type="button" onClick={() => { onResetCamera(); close(); }}><RotateCcw size={14} />{t`重置视角`} R</button>
     </div>
     {!!frame?.players.length && <div className="pov-roster" role="group" aria-label={t`第一视角`}>
       {(['CT', 'T'] as const).map(team => <div key={team} data-side={team}>
-        {frame.players.filter(p => p.team === team).map(p => <button type="button" key={p.id} aria-pressed={p.id === pov}
+        {teamRoster(frame.players, team).map(({ player: p, key }) => <button type="button" key={p.id} aria-pressed={p.id === pov}
+          aria-keyshortcuts={pov ? key?.toString() : undefined}
           onClick={() => { setPov(p.id); close(); }}>
+          {pov && key != null && <kbd aria-hidden="true">{key}</kbd>}
           <span>{p.name}</span><small>{p.alive ? p.health : t`已阵亡`}</small>
         </button>)}
       </div>)}
@@ -187,26 +191,46 @@ function Transport({ onSeekDemo, timeline }: Pick<ControlDockProps, 'onSeekDemo'
   const hovered = hover !== null ? min + duration * hover : null;
   const timestamp = hovered !== null && hovered >= startSec && hovered <= endSec ? timeline?.atTime(hovered) : null;
   const tickRate = timeline?.first?.tickRate;
-  const rounds = range.roundTicks && tickRate
-    ? range.roundTicks.map(t => t / tickRate).filter(s => s > min && s < max) : [];
+  const rounds = range.rounds;
+  const indexed = tickRate && rounds?.length;
+  const roundAtHover = hovered !== null && indexed
+    ? rounds.findLast(round => round.start <= hovered * tickRate)?.number : undefined;
+  const round = timestamp?.score.roundNumber ?? roundAtHover;
   return <div className="watch-progress">
     <span>{isLive ? '−' + timecode(behind) : timecode(pos - originSec)}</span>
-    <div className="scrub-track" onPointerLeave={() => setHover(null)} onPointerMove={e => {
+    <div className="scrub-track" data-indexed={indexed ? true : undefined}
+      onPointerLeave={() => setHover(null)} onPointerMove={e => {
       const rect = e.currentTarget.getBoundingClientRect();
       setHover(Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)));
     }}>
+      {indexed ? <div className="round-strip">
+        {rounds.map((entry, i) => {
+          const start = Math.max(min, entry.start / tickRate);
+          const end = rounds[i + 1] ? Math.min(max, rounds[i + 1].start / tickRate) : max;
+          if (end <= start) return null;
+          const status = roundStatus(entry, pos * tickRate);
+          const current = pos >= start && (pos < end || end === max);
+          const label = 'R' + entry.number + ' · ' + timecode(start - originSec);
+          return <button key={entry.start} type="button" className="scrub-round"
+            aria-label={label} aria-current={current ? 'step' : undefined}
+            data-side={status.winner} onClick={() => onSeekDemo(start)}
+            style={{ left: percent(start), width: (end - start) * 100 / duration + '%' }}>
+            <b>{entry.number}</b>
+            {status.planted && <Bomb size={11} aria-label="C4" />}
+          </button>;
+        })}
+      </div> : null}
       <div className="scrub-rail">
         <i className="scrub-buffer" style={{ left: percent(startSec), width: (endSec - startSec) * 100 / duration + '%' }} />
         <i className="scrub-played" style={{ width: percent(pos) }} />
-        {rounds.map(time => <i key={time} className="scrub-round" style={{ left: percent(time) }} />)}
         {events.map(event => <i key={event.id} className="scrub-event" data-side={event.team}
-          style={{ left: percent(event.time) }} />)}
+          data-kind={event.kind} style={{ left: percent(event.time) }} />)}
       </div>
       <i className="scrub-cursor" style={{ left: percent(pos) }} />
       <input type="range" min={min} max={max} step={0.05} value={pos} aria-label={t`Demo 播放进度条`}
         aria-valuetext={timecode(pos - originSec)} onChange={e => onSeekDemo(Number(e.target.value))} />
       {hovered !== null && <output style={{ left: percent(hovered) }}>
-        {timestamp && 'R' + timestamp.score.roundNumber + ' · '}{timecode(hovered - originSec)}
+        {round && 'R' + round + ' · '}{timecode(hovered - originSec)}
       </output>}
     </div>
     {isLive ? <button type="button" data-edge={edge} title={t`回到实时直播点`}

@@ -1,10 +1,9 @@
 .input-bounds {
   --hud-offset: 0px;
-  --events-offset: 0px;
   position: absolute;
   z-index: 15;
   inset: var(--cut-top, var(--tools-top, var(--bar))) var(--gap)
-    calc(var(--tools-bottom, var(--bottom)) + max(var(--hud-offset), var(--events-offset)));
+    calc(var(--tools-bottom, var(--bottom)) + var(--hud-offset));
   pointer-events: none;
   container: inputs / size;
 }
@@ -12,45 +11,47 @@
 @container arena (height < 450px) {
   .input-bounds[data-pov] { --hud-offset: 52px; }
 }
-@container arena (width < 900px) {
-  .input-bounds { --events-offset: var(--events-height, 0px); }
+@container arena (width < 550px) and (height >= 440px) {
+  .watch-stage:has(.observer-radar) .input-bounds[data-pov] {
+    top: calc(var(--tools-top) + 102px + min(22cqw, 18cqh));
+  }
 }
 @container arena (width < 640px) and (height > 550px) {
   .watch-stage:has(.cut-region) .input-bounds:not([data-pov]) { --hud-offset: 46px; }
 }
 
 .input-hud {
-  --key: 28px;
+  --key: 26px;
   --space: 3px;
-  --cap: rgb(44 51 66 / 9%);
+  --cap: rgb(10 13 17 / 56%);
   display: flex;
   position: absolute;
   width: max-content;
-  padding: 27px 9px 9px;
-  gap: 7px;
-  border-radius: 15px;
-  color: #5b5e69;
-  background: rgb(247 248 252 / 88%);
-  box-shadow: inset 0 1px 0 #ffffff80, 0 3px 16px #11162324;
-  backdrop-filter: blur(22px) saturate(130%);
+  padding: 23px 6px 6px;
+  gap: 8px;
+  border-radius: 3px;
+  color: #e2e6eb;
+  background: linear-gradient(90deg, #11151b80, #11151b52);
+  box-shadow: 0 2px 8px #0002;
+  backdrop-filter: blur(4px);
   cursor: grab;
   pointer-events: auto;
   touch-action: none;
 }
-.input-hud:is(:hover, :focus-within) { background: rgb(247 248 252 / 96%); }
+.input-hud:is(:hover, :focus-within) { background: rgb(17 21 27 / 80%); }
 .input-hud:active, .input-hud .input-grip:active { cursor: grabbing; }
 .input-hud button {
   position: absolute;
-  top: 1px;
-  height: 25px;
+  top: 0;
+  height: 22px;
   display: grid;
   place-items: center;
-  color: #727780;
-  border-radius: 9px;
+  color: #dde4ed;
+  border-radius: 3px;
 }
 .input-hud .input-grip { left: calc(50% - 22px); width: 44px; cursor: grab; opacity: .65; }
 .input-hud .input-close { right: 3px; width: 25px; }
-.input-hud button:hover { color: #141821; opacity: 1; }
+.input-hud button:hover { color: white; opacity: 1; }
 .input-missing { display: flex; align-items: center; gap: 7px; padding: 4px 14px; font-size: 12px; }
 
 .input-keys {
@@ -64,23 +65,26 @@
   place-items: center;
   font: inherit;
   font-size: 11px;
-  font-weight: 620;
-  border-radius: 23%;
+  font-weight: 700;
+  border: 1px solid #e4ebf166;
+  border-radius: 3px;
 }
 .input-keys kbd:first-child { grid-column: 2; }
 .input-keys kbd:nth-child(n+8) { font-size: 8.5px; letter-spacing: -.03em; }
-.input-keys kbd:last-child { grid-column: span 2; border-radius: 6px; }
+.input-keys kbd:last-child { grid-column: span 2; }
 .input-mouse {
   display: grid;
   grid-template: 39% 1fr / 1fr 1fr;
-  gap: var(--space);
-  width: calc(var(--key) * 1.7);
-  border-radius: 50% / 28%;
+  gap: 1px;
+  background: #e4ebf166;
+  border: 1px solid #e4ebf166;
+  width: calc(var(--key) * 1.8);
+  border-radius: 50% / 34%;
   overflow: hidden;
 }
 .input-mouse::after { content: ''; grid-column: span 2; }
 .input-hud kbd, .input-mouse::after { background: var(--cap); }
-.input-hud kbd[data-down="true"] { color: white; background: #222632; }
+.input-hud kbd[data-down="true"] { color: #1e160a; background: var(--accent); border-color: #ffe1af; }
 @media (prefers-reduced-motion: no-preference) {
   .input-hud kbd[data-down="false"] { transition: color 90ms, background 90ms; }
 }
@@ -89,8 +93,12 @@
   .input-hud { --key: 25px; --space: 2px; padding: 26px 7px 7px; gap: 5px; }
   .input-keys kbd:nth-child(n+8) { font-size: 8px; }
 }
-@container inputs (height < 115px) {
-  .input-hud { --key: 18px; padding: 4px 26px; gap: 4px; border-radius: 10px; }
+@container inputs (height >= 85px) and (height < 115px) and (width < 500px) {
+  .input-hud { padding: 22px 4px 4px; }
+  .input-keys { grid-auto-rows: 18px; }
+}
+@container inputs (height < 85px) or ((height < 115px) and (width >= 500px)) {
+  .input-hud { --key: 18px; padding: 4px 26px; gap: 4px; }
   .input-hud button { top: calc(50% - 12px); }
   .input-hud .input-grip { left: 0; width: 25px; transform: rotate(90deg); }
   .input-keys { grid-template-columns: repeat(7, var(--key)) repeat(3, 28px); }
@@ -98,7 +106,7 @@
   .input-mouse { width: 28px; border-radius: 6px; grid-template-rows: 100%; }
   .input-mouse::after { display: none; }
 }
-@container inputs (width < 330px) and (height < 115px) {
+@container inputs (width < 330px) and (height < 85px) {
   .input-keys { grid-template-columns: repeat(5, 28px); }
   .input-mouse { grid-template-rows: 39% 1fr; border-radius: 14px; }
   .input-mouse::after { display: block; }

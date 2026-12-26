@@ -1,6 +1,6 @@
 /* Signal settings and replay library share a single, bounded menu. */
 .source-sheet, .page-signal {
-  --source-accent: #61e6bc;
+  --source-accent: var(--accent);
   --source-subtle: #9eacb4;
   --source-line: rgb(196 221 231 / 11%);
   pointer-events: auto;
@@ -8,7 +8,7 @@
   color-scheme: dark;
   background: #101519;
   border: 1px solid rgb(196 221 231 / 16%);
-  border-radius: 12px;
+  border-radius: 4px;
   font-size: 13px;
   line-height: 1.45;
   box-shadow: 0 16px 45px #0006, 0 3px 8px #0002;
@@ -60,7 +60,7 @@
 .source-row { flex-wrap: wrap; gap: 6px; }
 .source-row .truncate { flex: 1; }
 .source-library { font-size: 12px; gap: 5px; }
-.source-library:hover, .record-meta a:hover { color: #bcffe6; }
+.source-library:hover, .record-meta a:hover { color: #ffe5bc; }
 .source-dropdown { position: relative; }
 .source-dropdown svg {
   position: absolute;
@@ -104,9 +104,9 @@
   border-radius: 7px;
   font-weight: 620;
   background: var(--source-accent);
-  color: #09251c;
+  color: #221805;
 }
-.source-actions button:hover { background: #90f6d5; }
+.source-actions button:hover { background: #ffcd81; }
 
 .replay-picker { height: min(610px, 100dvh - 88px); }
 .replay-picker .source-heading { padding-left: 12px; }
@@ -131,8 +131,8 @@
 .record-links button { padding-inline: 7px; }
 .record-links button:is(:hover, [aria-pressed="true"]), .page-signal button:hover, .page-signal .source-file {
   color: var(--source-accent);
-  background: #15302a;
-  border-color: #55e9b946;
+  background: #372c1a;
+  border-color: #f4aa3966;
 }
 .record-empty { color: var(--source-subtle); padding-top: 32px; text-align: center; }
 

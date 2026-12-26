@@ -46,10 +46,27 @@ try {
     name: file.name, mimeType: 'model/gltf-binary', buffer: Buffer.from(await file.arrayBuffer()),
   });
   await attach(skinnedGlb());
+  const idle = page.locator('.rig-take select').first();
+  await idle.waitFor();
+  assert.equal(await idle.inputValue(), 'Armature|idle');
+  await button('应用模型').click();
   await page.locator('.rig-binding').waitFor();
+  await attach(skinnedGlb(['a', 'b', 'c']));
+  await idle.waitFor();
+  assert.ok(await button('应用模型').isDisabled());
+  await idle.selectOption('b');
+  const fire = page.locator('.rig-take select').nth(1);
+  assert.ok(await fire.locator('option[value=b]').isDisabled());
+  await fire.selectOption('a');
+  await button('应用模型').click();
+  await page.locator('.rig-binding').waitFor();
+  assert.equal(await page.locator('.rig-binding small').textContent(), '待机 · 开火');
+  await page.locator('.rig-binding button').first().click();
+  assert.equal(await fire.inputValue(), 'a');
+  await button('取消').click();
   await attach(skinnedGlb(['idle'], doc => { doc.images = [{ uri: 'texture.png' }]; }));
   await page.locator('.rig-menu [role="alert"]').waitFor();
-  await page.locator('.rig-binding button').click();
+  await page.locator('.rig-binding button').last().click();
   assert.equal(await page.locator('.rig-binding').count(), 0);
   await page.keyboard.press('Escape');
   await page.keyboard.press('h');

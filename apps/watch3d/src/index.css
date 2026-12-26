@@ -162,9 +162,12 @@
   line-height: 1.55;
 }
 .rig-menu > div { display: flex; align-items: center; gap: 10px; }
+.rig-file { overflow-wrap: anywhere; }
+.rig-take { display: grid; grid-template-columns: 62px 1fr; align-items: center; }
+.rig-actions { justify-content: flex-end; margin-top: 4px; }
 .rig-menu select { flex: 1; min-width: 0; background: #252935; border: 0; padding: 9px; color: white; }
 .rig-menu label { position: relative; cursor: pointer; }
-.rig-menu label:focus-within { outline: 2px solid white; }
+.rig-menu .watch-primary:focus-within { outline: 2px solid white; }
 .rig-menu input { position: absolute; inset: 0; width: 100%; cursor: pointer; opacity: 0; }
 .rig-menu strong { color: white; }
 .rig-menu [role=alert] { color: #ff9a82; }

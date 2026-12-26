@@ -6,8 +6,9 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { SandboxFrame, SandboxPlayer, SandboxWeaponAction } from '../../types/sandbox';
 import { disposeTree } from '../resources.ts';
 
-type Action = 'idle' | SandboxWeaponAction['kind'];
-type ClipNames = Partial<Record<Action, string>>;
+export type RigAction = 'idle' | SandboxWeaponAction['kind'];
+/** Omit an action for automatic matching, or pass '' to disable it explicitly. */
+export type ClipNames = Partial<Record<RigAction, string>>;
 type Failure = 'size' | 'format' | 'external' | 'skin' | 'clips';
 
 export class LocalRigError extends Error {
@@ -20,7 +21,7 @@ export class LocalRigError extends Error {
 }
 
 const maxSize = 128 * 1024 * 1024;
-const branches: Record<Action, RegExp> = {
+const branches: Record<RigAction, RegExp> = {
   idle: /^(idle|rest)$/,
   fire: /^(fire|shoot)$/,
   reload: /^reload$/,
@@ -28,37 +29,87 @@ const branches: Record<Action, RegExp> = {
   inspect: /^(inspect|lookat)$/,
 };
 
-function clipFor(kind: Action, clips: AnimationClip[], name?: string) {
-  if (name) return clips.find(clip => clip.name === name);
-  const exact = clips.find(clip => clip.name.toLowerCase() === kind);
+const kinds = Object.keys(branches) as RigAction[];
+
+function clipFor(kind: RigAction, clips: string[]) {
+  const exact = clips.find(name => name.toLowerCase() === kind);
   if (exact) return exact;
   // Common DCC prefixes and take numbers, e.g. Armature|draw, ak47_shoot01.
-  return clips.find(clip => clip.name.toLowerCase().split(/[^a-z0-9]+/)
+  return clips.find(name => name.toLowerCase().split(/[^a-z0-9]+/)
     .some(word => branches[kind].test(word.replace(/\d+$/, ''))));
+}
+
+function bindings(clips: string[], requested: ClipNames = {}) {
+  // Three caches one mixer action per clip. Reserve explicit bindings first
+  // so the automatic pass never shares that action's weight or time.
+  const available = new Set(clips);
+  const names: ClipNames = {};
+  for (const kind of kinds) {
+    const name = requested[kind];
+    if (!name) continue;
+    if (!available.delete(name)) throw new LocalRigError('clips');
+    names[kind] = name;
+  }
+  for (const kind of kinds) {
+    if (requested[kind] !== undefined) continue;
+    const name = clipFor(kind, [...available]);
+    if (!name) continue;
+    available.delete(name);
+    names[kind] = name;
+  }
+  return names;
 }
 
 // Inspect the GLB before GLTFLoader can start a single resource request.
 // Only the BIN chunk may supply buffers and texture images. Even a relative
 // URI would be resolved against the watch site, not the user's directory.
-function validateGlb(bytes: ArrayBuffer) {
-  const view = new DataView(bytes);
+async function validateGlb(file: File, metadataOnly: boolean) {
+  if (file.size > maxSize) throw new LocalRigError('size');
+  const initial = await (metadataOnly ? file.slice(0, 20) : file).arrayBuffer();
+  const view = new DataView(initial);
   const u32 = (offset: number) => view.getUint32(offset, true);
   if (view.byteLength < 20 || u32(0) !== 0x46546c67 || u32(4) !== 2 ||
-      u32(8) !== view.byteLength || u32(16) !== 0x4e4f534a) {
+      u32(8) !== file.size || u32(16) !== 0x4e4f534a) {
     throw new LocalRigError('format');
   }
+  const bin = 20 + u32(12);
+  if (bin % 4 || bin + 8 > file.size) throw new LocalRigError('format');
+  const bytes = metadataOnly ? await file.slice(0, bin + 8).arrayBuffer() : initial;
+  const chunk = new DataView(bytes, bin, 8);
+  const length = chunk.getUint32(0, true);
   const json = JSON.parse(new TextDecoder().decode(new Uint8Array(bytes, 20, u32(12))));
   for (const ref of [...(json.buffers ?? []), ...(json.images ?? [])]) {
     if ('uri' in ref) throw new LocalRigError('external');
   }
-  const bin = 20 + u32(12);
   if (json.asset?.version !== '2.0' || json.buffers?.length !== 1 ||
-      u32(bin + 4) !== 0x004e4942 || u32(bin) + bin + 8 !== view.byteLength ||
-      json.buffers[0].byteLength > u32(bin)) throw new LocalRigError('format');
+      chunk.getUint32(4, true) !== 0x004e4942 || length + bin + 8 !== file.size ||
+      json.buffers[0].byteLength > length) throw new LocalRigError('format');
   for (const image of json.images ?? []) {
     if (!Number.isInteger(image.bufferView) || !/^image\/(png|jpeg|webp|avif)$/.test(image.mimeType)) {
       throw new LocalRigError('format');
     }
+  }
+  const animations = json.animations ?? [];
+  if (!Array.isArray(animations)) throw new LocalRigError('format');
+  const indices = new Map<string, number>();
+  for (const [index, { name }] of animations.entries()) {
+    if (name === undefined) continue;
+    if (typeof name !== 'string') throw new LocalRigError('format');
+    if (name.trim() && !indices.has(name)) indices.set(name, index);
+  }
+  return { bytes, indices };
+}
+
+/** Read the JSON and BIN header only, leaving meshes and images on disk. */
+export async function inspectRigClips(file: File): Promise<{ clips: string[]; names: ClipNames }> {
+  try {
+    const { indices } = await validateGlb(file, true);
+    const clips = [...indices.keys()];
+    if (!clips.length) throw new LocalRigError('clips');
+    return { clips, names: bindings(clips) };
+  } catch (error) {
+    if (error instanceof LocalRigError) throw error;
+    throw new LocalRigError('format', error);
   }
 }
 
@@ -66,10 +117,10 @@ function validateGlb(bytes: ArrayBuffer) {
  * inverse bind matrices and joint curves stay together for the whole take. */
 export class LocalRig {
   readonly model: Group;
-  readonly clips: readonly Action[];
+  readonly clips: readonly RigAction[];
   private readonly scenes: Group[];
   private readonly mixer: AnimationMixer;
-  private readonly actions = new Map<Action, AnimationAction>();
+  private readonly actions = new Map<RigAction, AnimationAction>();
 
   constructor(model: Group, scenes: Group[], animations: AnimationClip[], names: ClipNames) {
     this.model = model;
@@ -86,13 +137,13 @@ export class LocalRig {
     });
     if (!skin) throw new LocalRigError('skin');
 
+    const selected = bindings(animations.map(clip => clip.name), names);
+    if (!selected.idle) throw new LocalRigError('clips');
     this.mixer = new AnimationMixer(model);
-    for (const kind of Object.keys(branches) as Action[]) {
-      const clip = clipFor(kind, animations, names[kind]);
-      if (!clip) {
-        if (kind === 'idle' || names[kind]) throw new LocalRigError('clips');
-        continue;
-      }
+    for (const kind of kinds) {
+      const name = selected[kind];
+      if (!name) continue;
+      const clip = animations.find(clip => clip.name === name)!;
       if (!clip.tracks.length || !Number.isFinite(clip.duration) ||
           (kind !== 'idle' && clip.duration <= 0) || !clip.validate()) throw new LocalRigError('clips');
       this.actions.set(kind, this.mixer.clipAction(clip).play());
@@ -138,11 +189,9 @@ export class LocalRig {
 }
 
 export async function loadLocalRig(file: File, names: ClipNames = {}): Promise<LocalRig> {
-  if (file.size > maxSize) throw new LocalRigError('size');
   let scenes: Group[] = [];
   try {
-    const bytes = await file.arrayBuffer();
-    validateGlb(bytes);
+    const { bytes, indices } = await validateGlb(file, false);
     const manager = new LoadingManager();
     manager.setURLModifier(url => {
       // GLTFLoader creates these object URLs for embedded image bufferViews.
@@ -151,7 +200,10 @@ export async function loadLocalRig(file: File, names: ClipNames = {}): Promise<L
     });
     const gltf = await new GLTFLoader(manager).parseAsync(bytes, '');
     scenes = gltf.scenes;
-    return new LocalRig(gltf.scene, scenes, gltf.animations, names);
+    // GLTFLoader assigns animation_N to unnamed takes. A real authored
+    // name may coincide with that generated label, so use the GLB indices.
+    const animations = Array.from(indices.values(), index => gltf.animations[index]);
+    return new LocalRig(gltf.scene, scenes, animations, names);
   } catch (error) {
     disposeTree(...scenes);
     if (error instanceof LocalRigError) throw error;

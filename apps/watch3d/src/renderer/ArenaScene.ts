@@ -319,8 +319,8 @@ export class ArenaScene {
           return;
         }
         if (this.pov && this.frame) {
-          this.viewModel.lightFromMap(this.rig.camera, key, scene, this.lighting);
           const viewer = this.frame.players.find(p => p.id === this.pov?.id && p.alive);
+          if (viewer) this.viewModel.lightFromMap(this.rig.camera, key, scene, this.lighting, viewer, this.sandbox.probes);
           const armed = this.weaponView !== 'hidden' && !!viewer && this.sandbox.mapReady &&
             this.viewModel.update(this.rig.camera.aspect, this.frame, viewer, this.weaponView, this.timeline);
           if (this.vpost.setActorsVisible(false, armed)) this.syncPost();

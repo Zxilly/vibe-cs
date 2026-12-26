@@ -34,10 +34,12 @@ function validate(profile: SurfaceProfile | null) {
   if (!profile || !Number.isFinite(profile.ao) || !Number.isFinite(profile.slope)) return;
   if (profile.tint && !row(profile.tint)) return;
   const blend = profile.blend;
-  if (blend && (!row(blend.threshold) || !row(blend.red) || !Number.isFinite(blend.softness))) return;
+  if (blend && (typeof blend.upper !== 'boolean' || !row(blend.threshold) ||
+      !row(blend.red) || !Number.isFinite(blend.softness))) return;
   const edge = blend?.border;
   if (edge && (!row(edge.tint, 3) || ![edge.offset, edge.softness, edge.strength].every(Number.isFinite))) return;
-  if (profile.layers && (!Array.isArray(profile.layers) || profile.layers.length > 3 || !Number.isFinite(profile.amount) ||
+  if (profile.layers && (typeof profile.signed !== 'boolean' || !Array.isArray(profile.layers) ||
+      profile.layers.length > 3 || !Number.isFinite(profile.amount) ||
       !profile.layers.every(l => l && row(l.height) && row(l.mask) && row(l.range) && row(l.color) &&
         row(l.levels) && row(l.overlay) && (!l.correct || row(l.correct, 12))))) return;
   return profile;

@@ -20,6 +20,7 @@ import { detailTextures, type DetailSlot, type DetailSlots, type TextureView } f
 import { EmptyMapResponse, fetchCachedBuffer } from './mapBuffers';
 import { SurfaceStream, type SurfaceSlots } from './surfaceStream';
 import { loadProfiles } from './surfaceProfiles';
+import { loadProbes, type ActorProbes } from './actorProbes';
 import { DEFAULT_QUALITY, MAP_SHADOW_LAYER, TRANSLUCENT_LAYER } from './quality';
 import { MAP_WIDTH, MapTransform } from './coords';
 import { disposeTree } from './resources';
@@ -332,6 +333,7 @@ export class MapSandbox {
   private detail?: MapDetail;
   private quality: RenderQuality = DEFAULT_QUALITY;
   lighting?: MapLighting;
+  probes?: ActorProbes;
   colorLut?: ReturnType<typeof createColorLut>;
   readonly root = new Group();
   mapTransform = previewTransform();
@@ -421,6 +423,9 @@ export class MapSandbox {
       const navMaskPromise = entry.navMaskUrl ? loadNavMask(entry.navMaskUrl, signal, revision) : Promise.resolve(undefined);
       const gltfUrl = new URL(entry.glbUrl, window.location.href).href;
       const profilesPromise = loadProfiles(gltfUrl, revision, signal);
+      void loadProbes(gltfUrl, revision, signal).then(grid => {
+        if (!signal.aborted) this.probes = grid;
+      });
       const lut = entry.lighting.colorLut;
       if (lut) {
         // Grade independently of geometry and detail downloads, including on Low.
@@ -739,6 +744,7 @@ export class MapSandbox {
   private clearMap() {
     this.cutBounds = undefined;
     this.lighting = undefined;
+    this.probes = undefined;
     this.opaque = undefined;
     this.lowerClip = undefined;
     this.floorRange = ALL_HEIGHTS;

@@ -1,6 +1,6 @@
 import {
   DirectionalLight, type AnalyticLightNode, type Light,
-  type MeshStandardNodeMaterial, type Node, PhysicalLightingModel,
+  type MeshStandardNodeMaterial, type Node, type NodeBuilder, PhysicalLightingModel,
 } from 'three/webgpu';
 import {
   clamp, cos, cross, dFdx, dFdy, diffuseColor, diffuseContribution, dot, float, materialMetalness,
@@ -38,6 +38,16 @@ class EquipmentLighting extends PhysicalLightingModel {
   constructor(cloth: Node<'float'> | null) {
     super();
     this.cloth = cloth;
+  }
+
+  override indirect(builder: NodeBuilder) {
+    // The exported map has a distant sky but no room cubemaps. Use the
+    // local hemisphere's average radiance for the missing broad reflection.
+    // Feed it through the same Fresnel, multiscattering and AO as the sky.
+    const { radiance, irradiance } = builder.context as { radiance: Node<'vec3'>; irradiance: Node<'vec3'> };
+    const room = irradiance.mul(1 / Math.PI);
+    radiance.assign(mix(radiance, max(radiance, room), metalness));
+    super.indirect(builder);
   }
 
   override direct(input: DirectLight) {

@@ -4,3 +4,5 @@ dist/
 .edgeone/
 *.tsbuildinfo
 src/locales/*/*.ts
+public/maps/de_*/surfaces-*.glbuf
+public/maps/de_*/probes-*.glbuf

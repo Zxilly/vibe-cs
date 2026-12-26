@@ -133,9 +133,10 @@ test('Source 2 filters normal-map highlights with a single roughness assignment 
 test('surface response packs bind only to the map revision and drop malformed rows', async () => {
   const plain = { slope: 1.15, ao: 0, tint: [.5, 0, 0, .3] };
   const bytes = gzipSync(JSON.stringify({ revision: 'abc', materials: [
-    plain, null, { slope: 1, ao: 0, tint: [0] }, { slope: 1, ao: 0, layers: [{}], amount: 1 },
+    plain, null, { slope: 1, ao: 0, tint: [0] }, { slope: 1, ao: 0, layers: [{}], signed: true, amount: 1 },
+    { ...plain, blend: { threshold: plain.tint, red: plain.tint, softness: 0 } },
   ] }));
-  assert.deepEqual(await decodeProfiles(bytes, 'abc'), [plain, undefined, undefined, undefined]);
+  assert.deepEqual(await decodeProfiles(bytes, 'abc'), [plain, undefined, undefined, undefined, undefined]);
   await assert.rejects(decodeProfiles(bytes, 'def'), /Invalid map/);
 });
 

@@ -1,13 +1,14 @@
 import { DemoReader, EntityMode, TeamNumber, entityIdFromHandle, type Player } from 'cs2parser/browser';
 import { SmokeInteractions } from './smokeInteractions.ts';
 import { WeaponActions } from './weaponActions.ts';
+import { HudLoadouts, originalOwner } from './hud.ts';
 import { GRENADE_TRAIL_SAMPLES } from '../types/sandbox.ts';
 import type {
   GrenadeType, MatchScore, SandboxBomb, SandboxFrame, SandboxGrenade, SandboxInferno,
   SandboxKillEvent, SandboxObserver, SandboxPlayer, SandboxSmoke, SandboxTracer, TeamSide, Vec3, ViewmodelProfile,
 } from '../types/sandbox';
 
-const entities = EntityMode.gameplayWith(['CCSObserverPawn']);
+const entities = EntityMode.gameplayWith(['CCSObserverPawn', 'CCSPlayerResource']);
 type Reader = DemoReader<typeof entities>;
 const types = new Map<string, GrenadeType>([
   ['CSmokeGrenadeProjectile', 'smoke'], ['CHEGrenadeProjectile', 'he'],
@@ -66,7 +67,8 @@ function score(parser: Reader, mapName: string | undefined, now: number, bomb: S
   const t = teams.find(t => t.teamNumber === TeamNumber.Terrorists);
   const rules = parser.gameRules;
   const props = rules?.entity?.properties;
-  const over = rules?.phase === 'postgame' || props?.['CCSGameRulesProxy.CCSGameRules.m_iRoundWinStatus'];
+  const result = props?.['CCSGameRulesProxy.CCSGameRules.m_iRoundWinStatus'];
+  const over = rules?.phase === 'postgame' || result;
   const roundPhase = !rules || rules.isWarmup ? 'warmup' : rules.phase === 'halftime' ? 'halftime'
     : over ? 'over' : rules.isFreezePeriod ? 'freezetime' : bomb?.state === 'planted' ? 'bomb_planted' : 'live';
   let remaining = rules ? rules.roundStartTime + rules.roundTime - now : 0;
@@ -76,6 +78,7 @@ function score(parser: Reader, mapName: string | undefined, now: number, bomb: S
   if (roundPhase === 'over' || roundPhase === 'halftime') remaining = 0;
   return {
     ctScore: ct?.score ?? 0, tScore: t?.score ?? 0,
+    winner: result === TeamNumber.CounterTerrorists ? 'CT' : result === TeamNumber.Terrorists ? 'T' : undefined,
     ctName: ct?.clanName || 'CT', tName: t?.clanName || 'T', mapName,
     roundPhase, roundNumber: Math.max(1, (rules?.roundsPlayed ?? 0) + (over ? 0 : 1)),
     roundTimeRemainingSec: Math.max(0, remaining),
@@ -115,17 +118,24 @@ export function createFrameReader(emit: (frame: SandboxFrame) => void): Reader {
   const interactions = new SmokeInteractions();
   const weapons = new WeaponActions();
   const profiles = new Map<number, ViewmodelProfile>();
+  const loadouts = new HudLoadouts();
+  const ownership = new Map<number, { high: unknown; low: unknown; id?: string }>();
+  let sites: MatchScore['sites'];
   const buttons = new Map<number, number>();
   const flashes = new Map<number, { onset: number; end: number; reported?: number }>();
   const projectiles = new Map<number, Projectile>();
   const retired = new Map<number, Projectile>();
-  parser.on('header', h => { map = h.map_name; });
+  function setMap(name: string | undefined) {
+    if (map !== name) sites = undefined;
+    map = name;
+  }
+  parser.on('header', h => { setMap(h.map_name); });
   parser.on('serverinfo', info => {
-    map = info.map_name || map;
+    if (info.map_name) setMap(info.map_name);
     if (info.tick_interval) rate = Math.round(1 / info.tick_interval);
   });
   parser.on('broadcastsync', s => {
-    map = s.map;
+    setMap(s.map);
     rate = s.tps;
     epoch = Date.now() - 1000 * (s.rtdelay + s.tick / rate);
   });
@@ -267,6 +277,13 @@ export function createFrameReader(emit: (frame: SandboxFrame) => void): Reader {
       const variant = weapon?.[`${active?.className}.m_iWeaponGameplayAnimState`];
       const timestamp = weapon?.[`${active?.className}.m_flWeaponGameplayAnimStateTimestamp`];
       const silencer = weapon?.[`${active?.className}.m_bSilencerOn`];
+      const high = weapon?.[`${active?.className}.m_OriginalOwnerXuidHigh`];
+      const low = weapon?.[`${active?.className}.m_OriginalOwnerXuidLow`];
+      let owner = ownership.get(slot);
+      if (!owner || high !== owner.high || low !== owner.low) {
+        owner = { high, low, id: originalOwner(high, low) };
+        ownership.set(slot, owner);
+      }
       const event = weapons.events.get(slot);
       const weaponAction = active && alive ? weapons.update(slot, {
         owner: id, handle: active.handle, tick, rate, serverTick,
@@ -286,6 +303,10 @@ export function createFrameReader(emit: (frame: SandboxFrame) => void): Reader {
         hasHelmet: pawn.hasHelmet, hasDefuser: pawn.hasDefuser, hasBomb: Boolean(c4), alive,
         activeWeapon: active?.name ?? '', money: p.money, kills: p.kills,
         weaponDefIndex: active?.defindex, weaponAction, viewmodel,
+        loadout: alive && inventory ? loadouts.read(slot, inventory.items) : undefined,
+        weaponOwner: owner.id && owner.id !== steamId ? controllers.find(c => c.steamId === owner.id)?.name : undefined,
+        placeName: props?.['CCSPlayerPawn.m_szLastPlaceName'] || undefined,
+        roundKills: p.entity?.properties['CCSPlayerController.CCSPlayerController_ActionTrackingServices.m_iNumRoundKills'],
         silenced: typeof silencer === 'boolean' ? silencer : event?.kind === 'fire' ? event.silenced : undefined,
         ammo: typeof ammo === 'number' && ammo >= 0 ? ammo : undefined,
         reserveAmmo: reserve instanceof Int32Array && reserve[0] >= 0 ? reserve[0] : undefined,
@@ -355,6 +376,14 @@ export function createFrameReader(emit: (frame: SandboxFrame) => void): Reader {
       return { id: String(entityId), positions, startTick, endTick: startTick + 7 * rate };
     });
     const bomb = readBomb(parser, players, tick, rate, now);
+    if (!sites) {
+      const resource = parser.findEntities('CCSPlayerResource')[0]?.properties;
+      const a = resource?.['CCSPlayerResource.m_bombsiteCenterA'];
+      const b = resource?.['CCSPlayerResource.m_bombsiteCenterB'];
+      if (a?.some(Boolean) && b?.some(Boolean)) {
+        sites = { A: { x: a[0], y: a[1], z: a[2] }, B: { x: b[0], y: b[1], z: b[2] } };
+      }
+    }
     kills = kills.filter(k => tick - k.tick < 6 * rate);
     traces = traces.filter(t => tick - t.tick < t.ttlSec * rate);
     emit({ tick, tickRate: rate, matchTimeSec: tick / rate,
@@ -362,7 +391,7 @@ export function createFrameReader(emit: (frame: SandboxFrame) => void): Reader {
       observer: readObserver(parser, controllers, players),
       players, grenades, smokes, infernos, bomb, killFeed: kills.slice(),
       tracers: traces.map(t => ({ ...t, ttlSec: t.ttlSec - (tick - t.tick) / rate })),
-      score: score(parser, map, now, bomb) });
+      score: { ...score(parser, map, now, bomb), sites } });
   });
   return parser;
 }

@@ -49,6 +49,12 @@ export interface SandboxWeaponAction {
   cancelTick?: number;
 }
 
+export interface HudItem {
+  key: string;
+  slot: number;
+  quantity: number;
+}
+
 export interface SandboxPlayer {
   id: string;
   slot: number;
@@ -73,6 +79,10 @@ export interface SandboxPlayer {
   hasBomb: boolean;
   alive: boolean;
   activeWeapon: string;
+  loadout?: HudItem[];
+  weaponOwner?: string;
+  placeName?: string;
+  roundKills?: number;
   weaponDefIndex?: number;
   viewmodel?: ViewmodelProfile;
   silenced?: boolean;
@@ -168,6 +178,8 @@ export interface MatchScore {
   roundNumber: number;
   roundTimeRemainingSec: number;
   roundPhase: RoundPhase;
+  winner?: TeamSide;
+  sites?: { A: Vec3; B: Vec3 };
   mapName?: string;
 }
 

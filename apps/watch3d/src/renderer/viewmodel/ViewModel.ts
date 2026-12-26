@@ -1,15 +1,16 @@
 import {
   AdditiveBlending, Color, DirectionalLight, Group, HemisphereLight, LatheGeometry, Mesh,
-  MeshStandardMaterial, PerspectiveCamera, PointLight, Scene, Sprite, SpriteMaterial, Vector2,
+  MeshStandardMaterial, PerspectiveCamera, PointLight, Quaternion, Scene, Sprite, SpriteMaterial, Vector2,
 } from 'three';
 import type { FrameTimeline } from '../../cstv/FrameTimeline';
 import type { SandboxFrame, SandboxPlayer, WeaponView } from '../../types/sandbox';
 import { setWeaponCamera } from './camera.ts';
-import { itemKey } from '../itemKey.ts';
+import { category, itemKey } from '../itemKey.ts';
 import { disposeTree, paintedTexture } from '../resources.ts';
 import { sampleEffects, type RigEffects } from './rigEffects.ts';
 import type { LocalRig } from './LocalRig';
 import type { RigSelection } from './RigSelection.ts';
+import { stickerSunView } from './stickerFinish.ts';
 import { RigAttachments } from './rigAttachments.ts';
 
 function muzzleFlash() {
@@ -47,12 +48,14 @@ export class ViewModel {
     color: new Color(4.8, 4.1, 3), blending: AdditiveBlending, depthWrite: false }));
   private readonly fireLight = new PointLight(0xffa258, 0, .92);
   private readonly cases: Mesh[] = [];
+  private readonly sunlight = new DirectionalLight(0xffedda, 2.9);
+  private readonly toView = new Quaternion();
 
   constructor(rigs: RigSelection) {
     this.local = rigs;
-    const key = new DirectionalLight(0xffedda, 2.9);
+    const key = this.sunlight;
     key.position.set(-4, 6, -1);
-    const edge = new DirectionalLight(0xc3d7ff, 2.05);
+    const edge = new DirectionalLight(0xc3d7ff, 1.75);
     edge.position.set(4, 2, -5);
     this.scene.add(new HemisphereLight(0xe4eeff, 0xc2a487, 1.43), key, edge,
       this.skin, this.fireLight, this.flash);
@@ -68,6 +71,18 @@ export class ViewModel {
     }
   }
 
+  // The viewmodel stays in camera space. Transform the map light and the
+  // reflection probe as the player turns without moving the animated hands.
+  lightFromMap(camera: PerspectiveCamera, sun: DirectionalLight, scene: Scene) {
+    this.toView.copy(camera.quaternion).invert();
+    this.sunlight.position.copy(sun.position).normalize().applyQuaternion(this.toView);
+    stickerSunView.copy(this.sunlight.position);
+    this.sunlight.color.copy(sun.color);
+    this.sunlight.intensity = Math.min(sun.intensity * .46, 5);
+    this.scene.environment = scene.environment;
+    this.scene.environmentRotation.setFromQuaternion(this.toView);
+  }
+
   dispose() {
     this.local.clear();
     disposeTree(this.scene);
@@ -78,13 +93,18 @@ export class ViewModel {
     const key = itemKey(p.activeWeapon, p.weaponDefIndex);
     // Keep loading while scoped. A missing or pending rig never borrows
     // a previous weapon or the third-person actor's world model.
-    const rig = this.local.select(key, p.team);
+    const rig = this.local.select(key, p.team, p);
     if (this.skin.children[0] !== rig?.model) {
       this.skin.clear();
       if (rig) this.skin.add(rig.model);
     }
     if (!rig || p.isScoped) return false;
     this.scene.scale.x = setWeaponCamera(this.camera, aspect, view, p.viewmodel);
+    // This camera-space pass bypasses world exposure. Polished knife
+    // blades depend on the probe for most of their visible highlights.
+    this.scene.environmentIntensity = category(key) === 'knife' ? .26 : .06;
+    // Mirror the hands, not the world light or the sticker's incident ray.
+    this.sunlight.position.x = stickerSunView.x * this.scene.scale.x;
     let sockets = this.attachments.get(rig);
     if (!sockets) {
       sockets = new RigAttachments(key, rig);
@@ -99,7 +119,7 @@ export class ViewModel {
     const armed = rig.update(m, p.silenced ?? true, this.flash.position);
     const pistol = rig.pistol;
     this.flash.visible = armed && m.flash > 0;
-    this.fireLight.intensity = armed ? m.flash * .49 : 0;
+    this.fireLight.intensity = armed ? m.flash * .28 : 0;
     if (this.flash.visible) {
       this.fireLight.position.copy(this.flash.position);
       // Light scatters back over the front sight from the expanding gas,

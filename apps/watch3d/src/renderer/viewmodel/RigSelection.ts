@@ -1,5 +1,6 @@
 import type { LocalRig } from './LocalRig';
-import type { TeamSide } from '../../types/sandbox';
+import type { SandboxPlayer, TeamSide } from '../../types/sandbox';
+import { gloveLook, localAppearance, LookSlot, weaponLook } from './appearance.ts';
 import { ArmSkin } from './armSkin.ts';
 import { fetchDefaultRig } from './rigPack.ts';
 
@@ -13,9 +14,13 @@ export class RigSelection {
   private readonly load: typeof fetchDefaultRig;
   private folder?: (key: string, signal: AbortSignal) => Promise<LocalRig> | undefined;
   private readonly arms = new ArmSkin((key, signal) => this.read(key, signal));
+  private readonly finish = new LookSlot('Weapon');
+  private readonly gloves = new LookSlot('Arms');
+  private native = false;
 
   constructor(load = fetchDefaultRig) {
     this.load = load;
+    void localAppearance()?.then(available => { this.native = available; });
   }
 
   private read(key: string, signal: AbortSignal) {
@@ -24,6 +29,8 @@ export class RigSelection {
 
   setFolder(folder?: RigSelection['folder']) {
     this.cancel();
+    this.finish.clear();
+    this.gloves.clear();
     this.arms.clear();
     for (const rig of this.recent.values()) rig.dispose();
     this.recent.clear();
@@ -31,7 +38,11 @@ export class RigSelection {
   }
 
   set(key: string, rig: LocalRig | null) {
-    if (this.selected === key) this.cancel();
+    if (this.selected === key) {
+      this.cancel();
+      this.finish.update();
+      this.gloves.update();
+    }
     this.manual.get(key)?.dispose();
     this.manual.delete(key);
     if (rig) {
@@ -45,10 +56,16 @@ export class RigSelection {
     }
   }
 
-  select(key: string, team?: TeamSide): LocalRig | undefined {
+  select(key: string, team?: TeamSide, player?: SandboxPlayer): LocalRig | undefined {
     const rig = this.choose(key);
     // A standalone import is the user's complete rig and stays untouched.
-    this.arms.update(this.manual.has(key) ? undefined : rig, team);
+    const pack = this.manual.has(key) ? undefined : rig;
+    const wearer = this.native && (pack || this.pending) && player;
+    this.finish.update(wearer ? weaponLook(wearer) : undefined, pack);
+    const equipped = this.gloves.update(wearer ? gloveLook(wearer) : undefined, pack);
+    this.arms.update(equipped ? undefined : pack, team);
+    // A cross-team sleeve donor may just have restored the original mesh.
+    if (equipped) pack!.model.getObjectByName('Arms')!.visible = false;
     return rig;
   }
 

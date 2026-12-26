@@ -319,6 +319,7 @@ export class ArenaScene {
           return;
         }
         if (this.pov && this.frame) {
+          this.viewModel.lightFromMap(this.rig.camera, key, scene);
           const viewer = this.frame.players.find(p => p.id === this.pov?.id && p.alive);
           const armed = this.weaponView !== 'hidden' && !!viewer && this.sandbox.mapReady &&
             this.viewModel.update(this.rig.camera.aspect, this.frame, viewer, this.weaponView, this.timeline);
@@ -334,6 +335,10 @@ export class ArenaScene {
 
   private setLighting(light?: MapLighting) {
     this.lighting = light;
+    // The sky capture also feeds IBL. Brighten only the visible background
+    // on high-irradiance maps, leaving reflection brightness independent.
+    this.scene.backgroundIntensity = light
+      ? MathUtils.clamp(light.skyColor[1] / Math.max(.1, light.exposure), 1, 1.65) : 1;
     this.vpost.setLighting(light);
     this.syncPost();
     const { key, fill } = this;

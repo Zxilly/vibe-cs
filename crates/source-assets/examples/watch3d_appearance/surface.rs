@@ -163,7 +163,7 @@ pub(super) fn material(
         pixels.push(bytes);
         Ok(Some([width, height]))
     };
-    let opaque = mat.alpha_mode == NativeAlphaMode::Opaque;
+    let opaque = mat.alpha_mode == NativeAlphaMode::Opaque && !mat.metal_from_albedo_alpha;
     // Retain full-resolution decal artwork. Use the filtered surface and
     // normal mip for lighting to bound the two-weapon switch cache.
     let color = layer(mat.albedo, 2048, &|[r, g, b, a]| {
@@ -186,7 +186,7 @@ pub(super) fn material(
         "finish": finishes(mat, model, pixels)?,
         "tint":mat.linear_tint, "opacity":mat.tint[3], "cutoff":if mat.alpha_cutout {mat.alpha_cutoff} else {0.},
         "transparent":mat.alpha_mode==NativeAlphaMode::Blend, "twoSided":mat.two_sided,
-        "metal":mat.metalness
+        "metal":mat.metalness, "metalFromAlpha":mat.metal_from_albedo_alpha
     }))
 }
 

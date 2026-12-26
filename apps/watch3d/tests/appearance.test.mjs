@@ -1,0 +1,121 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { Bone, BufferGeometry, Group, Matrix4, Skeleton, SkinnedMesh } from 'three/webgpu';
+import { LookSlot, gloveLook, weaponLook } from '../src/renderer/viewmodel/appearance.ts';
+import { AppearanceMesh } from '../src/renderer/viewmodel/appearanceMesh.ts';
+
+test('the picked-up weapon and the current wearer have independent cache identities', () => {
+  const p = { team: 'CT', weaponDefIndex: 7, paintKit: 282, paintSeed: 583, paintWear: .28, characterDefIndex: 5037,
+    gloves: { defIndex: 5034, paintKit: 10063, seed: 587, wear: .139 },
+    stickers: [{ id: 60, slot: 2, schemaSlot: 5, scale: 1, offsetX: -.025, offsetY: .04, rotation: 80, wear: .2 }] };
+  const dropped = { ...p, team: 'T', characterDefIndex: 5036, gloves: undefined };
+  assert.equal(weaponLook(p), weaponLook(dropped));
+  assert.equal(gloveLook(dropped), undefined);
+  assert.deepEqual(JSON.parse(gloveLook(p)), {kind:'gloves', item:5034, agent:5037, paint:{kit:10063, seed:587, wear:.139}});
+  assert.deepEqual(JSON.parse(weaponLook(p)).stickers, p.stickers);
+  assert.notEqual(weaponLook(p), weaponLook({ ...p, paintSeed: 130 }));
+  assert.notEqual(weaponLook(p), weaponLook({ ...p, stickers: [] }));
+  assert.equal(weaponLook({ weaponDefIndex: 7 }), undefined);
+  const charm = { id: 37, stickerId: 1771, seed: 3, anchor: [1, 0, -2] };
+  assert.deepEqual(JSON.parse(weaponLook({ weaponDefIndex: 7, charm })).charm, charm);
+  assert.equal(JSON.parse(weaponLook({ ...p, paintKit: 0 })).paint, undefined);
+});
+
+function appearance(bytes = 100) {
+  return { bytes, disposed: 0, attached: null,
+    attach(root) { this.attached = root; return true; },
+    detach() { this.attached = null; },
+    dispose() { this.disposed++; } };
+}
+
+test('same gloves follow different GLBs without restarting a pending composite', async () => {
+  const loads = [];
+  const slot = new LookSlot('Arms', (key,signal) => {
+    const req = Promise.withResolvers();
+    loads.push({ ...req, key, signal });
+    return req.promise;
+  });
+  const first = appearance(), next = appearance();
+  slot.update('a', { model: 1 });
+  slot.update('a');
+  slot.update('a', { model: 2 });
+  assert.equal(loads.length, 1);
+  assert.equal(loads[0].signal.aborted, false);
+  loads[0].resolve(first);
+  await Promise.resolve();
+  assert.equal(slot.update('a', { model: 2 }), true);
+  assert.equal(first.attached, 2);
+  assert.equal(slot.update('b', { model: 2 }), false);
+  assert.equal(first.attached, null);
+  slot.clear();
+  assert.equal(loads[1].signal.aborted, true);
+  loads[1].resolve(next);
+  await Promise.resolve();
+  assert.deepEqual([first.disposed,next.disposed], [1,1]);
+});
+
+test('weapon cache keeps the two most recent appearances within a 128 MiB budget', async () => {
+  const loaded = [];
+  const slot = new LookSlot('Weapon', async key => {
+    loaded.push(key);
+    return appearance(key === 'large' ? 128 * 1024 * 1024 : 10);
+  });
+  for (const key of ['a','b','a','c','a','large','a']) {
+    slot.update(key, { model: key });
+    await Promise.resolve();
+  }
+  assert.deepEqual(loaded, ['a','b','c','large','a']);
+  slot.clear();
+});
+
+function fixture() {
+  const header = JSON.stringify({
+    vertices:3, indices:3, bones:['ignored', 'grip'], tangents:false,
+    draws:[{first_index:0,index_count:3,material:0}],
+    materials:[{color:[1,1],normal:[1,1],orm:[1,1],tint:[1,1,1],opacity:1,cutoff:0,metal:0,
+      metalFromAlpha:true,transparent:false,twoSided:false}],
+  });
+  const size = (header.length + 3) & ~3;
+  const packet = new ArrayBuffer(4 + size + 40 * 3 + 12 + 12);
+  new DataView(packet).setUint32(0,size,true);
+  new Uint8Array(packet,4,size).set(new TextEncoder().encode(header.padEnd(size)));
+  const joints = 4 + size + 32 * 3;
+  new Uint8Array(packet,joints,12).set([1,0,0,0,1,0,0,0,1,0,0,0]);
+  new Uint8Array(packet,joints+12,12).set([255,0,0,0,255,0,0,0,255,0,0,0]);
+  new Uint32Array(packet,joints+24,3).set([0,1,2]);
+  return packet;
+}
+
+function animatedRig(name) {
+  const root = new Group(), base = new SkinnedMesh(new BufferGeometry()), bone = new Bone();
+  base.name = 'Weapon';
+  bone.name = name;
+  base.bind(new Skeleton([bone]), new Matrix4());
+  root.add(base);
+  return { root, base, bone };
+}
+
+test('a legacy body binds only to compatible GLB joints and owns its own resources', () => {
+  const look = new AppearanceMesh(fixture());
+  const a = animatedRig('wpn_grip'), b = animatedRig('wpn_grip'), c = animatedRig('wpn_other');
+  assert.equal(look.attach(a.root, 'Weapon'), true);
+  assert.equal(a.base.visible, false);
+  assert.equal(look.mesh.skeleton.bones[1], a.bone);
+  assert.equal(look.attach(c.root, 'Weapon'), false);
+  assert.ok(a.base.visible && c.base.visible);
+  assert.equal(look.attach(b.root, 'Weapon'), true);
+  assert.equal(look.mesh.skeleton.bones[1], b.bone);
+  const m = look.mesh.material[0];
+  assert.ok(m.metalnessNode);
+  assert.equal(m.map.colorSpace, 'srgb');
+  assert.equal(m.normalMap.colorSpace, '');
+  let released = 0;
+  for (const resource of [look.mesh.geometry, m, m.map, m.normalMap, m.aoMap]) {
+    resource.addEventListener('dispose', () => released++);
+  }
+  look.dispose();
+  assert.ok(b.base.visible);
+  assert.equal(b.base.skeleton.bones[0], b.bone);
+  assert.equal(released, 5);
+  assert.throws(() => new AppearanceMesh(fixture().slice(0,-1)));
+});

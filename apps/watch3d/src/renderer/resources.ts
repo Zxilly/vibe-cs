@@ -53,7 +53,9 @@ export function disposeTree(...roots: Object3D[]) {
     root.removeFromParent();
   }
   for (const resource of resources) {
-    if (resource instanceof Texture && resource.image instanceof ImageBitmap) resource.image.close();
+    if (resource instanceof Texture && typeof ImageBitmap !== 'undefined' && resource.image instanceof ImageBitmap) {
+      resource.image.close();
+    }
     resource.dispose();
   }
 }

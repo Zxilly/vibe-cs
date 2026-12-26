@@ -17,7 +17,9 @@ try {
   page.on('pageerror', error => errors.push(error.message));
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
   page.on('request', request => {
-    if (request.url().includes('/__watch3d-rigs/')) loads.push(request.url().split('/').at(-1));
+    if (request.url().includes('/__watch3d-rigs/') && !request.url().endsWith('/appearance')) {
+      loads.push(request.url().split('/').at(-1));
+    }
   });
   await page.route(root + 'rig-check', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }));
   await page.goto(root + 'rig-check');

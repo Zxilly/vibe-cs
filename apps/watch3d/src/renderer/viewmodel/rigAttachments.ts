@@ -67,7 +67,9 @@ export class RigAttachments {
   }
 
   update(effects: RigEffects, silenced: boolean, flash: Vector3) {
-    if (this.weapon) this.weapon.visible = !effects.hideItem;
+    const equipped = this.model.getObjectByName('EquippedWeapon');
+    if (this.weapon) this.weapon.visible = !equipped && !effects.hideItem;
+    if (equipped) equipped.visible = !effects.hideItem;
     // Suppressor vertices share a draw call with the barrel. Hiding the
     // joint's Object3D does not remove its contribution to the skin.
     if (this.suppressor) this.suppressor.bone.scale.setScalar(silenced ? 1 : .0001);

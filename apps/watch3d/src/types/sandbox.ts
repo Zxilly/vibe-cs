@@ -26,6 +26,20 @@ type RoundPhase =
   | 'over'
   | 'halftime';
 
+/** Recorded in the same time base as SandboxFrame.tick. */
+export interface SandboxWeaponAction {
+  kind: 'draw' | 'fire' | 'reload' | 'inspect';
+  startTick: number;
+  /** Weapon gameplay animation state, e.g. alternating shots with Dual Berettas. */
+  variant?: number;
+  /** Next allowed attack for a draw or reload, before interruptions. */
+  endTick?: number;
+  /** The magazine was inserted, but the reload has not necessarily completed. */
+  insertTick?: number;
+  /** First tick of the return to idle, e.g. putting away an inspected item. */
+  cancelTick?: number;
+}
+
 export interface SandboxPlayer {
   id: string;
   slot: number;
@@ -50,6 +64,9 @@ export interface SandboxPlayer {
   hasBomb: boolean;
   alive: boolean;
   activeWeapon: string;
+  weaponDefIndex?: number;
+  silenced?: boolean;
+  weaponAction?: SandboxWeaponAction;
   ammo?: number;
   /** Reserve as reported by the weapon, in magazines on current demos. */
   reserveAmmo?: number;

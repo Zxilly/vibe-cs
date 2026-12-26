@@ -1,5 +1,6 @@
 import { DemoReader, EntityMode, TeamNumber, entityIdFromHandle, type Player } from 'cs2parser/browser';
 import { SmokeInteractions } from './smokeInteractions.ts';
+import { WeaponActions } from './weaponActions.ts';
 import { GRENADE_TRAIL_SAMPLES } from '../types/sandbox.ts';
 import type {
   GrenadeType, MatchScore, SandboxBomb, SandboxFrame, SandboxGrenade, SandboxInferno,
@@ -112,7 +113,7 @@ export function createFrameReader(emit: (frame: SandboxFrame) => void): Reader {
   let kills: SandboxKillEvent[] = [];
   let traces: SandboxTracer[] = [];
   const interactions = new SmokeInteractions();
-  const firing = new Map<number, number>();
+  const weapons = new WeaponActions();
   const buttons = new Map<number, number>();
   const flashes = new Map<number, { onset: number; end: number; reported?: number }>();
   const projectiles = new Map<number, Projectile>();
@@ -164,7 +165,7 @@ export function createFrameReader(emit: (frame: SandboxFrame) => void): Reader {
     if (matches.length === 1) matches[0].impact = { x, y, z };
   });
   events.on('round_start', () => {
-    kills = []; traces = []; planter = undefined; flashes.clear(); firing.clear();
+    kills = []; traces = []; planter = undefined; flashes.clear(); weapons.startRound();
     interactions.clear();
   });
   events.on('hegrenade_detonate', ({ x, y, z }) => interactions.detonate(parser.currentTick, { x, y, z }));
@@ -176,7 +177,13 @@ export function createFrameReader(emit: (frame: SandboxFrame) => void): Reader {
     if (e.player) flashes.set(e.player.userSlot, { onset, end: onset + rate * e.blind_duration });
   });
   events.on('weapon_fire', e => {
-    if (e.player) firing.set(e.player.userSlot, parser.currentTick + rate * 0.1);
+    if (e.player) weapons.events.set(e.player.userSlot, { kind: 'fire', silenced: e.silenced });
+  });
+  events.on('weapon_reload', e => {
+    if (e.player) weapons.events.set(e.player.userSlot, { kind: 'reload' });
+  });
+  events.on('inspect_weapon', e => {
+    if (e.player) weapons.events.set(e.player.userSlot, { kind: 'inspect' });
   });
   events.on('player_death', e => {
     const victimTeam = side(e.player);
@@ -207,6 +214,7 @@ export function createFrameReader(emit: (frame: SandboxFrame) => void): Reader {
   parser.on('tickend', tick => {
     if (tick < 0) {
       buttons.clear();
+      weapons.clear();
       retired.clear();
       return;
     }
@@ -235,22 +243,36 @@ export function createFrameReader(emit: (frame: SandboxFrame) => void): Reader {
         flashes.set(slot, flash);
       }
       const steamId = p.steamId;
+      const id = steamId && steamId !== '0' ? steamId : `slot:${slot}`;
       const inventory = p.inventory;
       const active = inventory?.activeItem;
-      const weapon: Record<string, unknown> | undefined = active && /^(CWeapon|CAK47|CDEagle)/.test(active.className)
-        ? parser.entities[active.entityId]?.properties : undefined;
-      const ammo = weapon?.[`${active?.className}.m_iClip1`];
-      const reserve = weapon?.[`${active?.className}.m_pReserveAmmo`];
+      const weapon: Record<string, unknown> | undefined = active ? parser.entities[active.entityId]?.properties : undefined;
+      const gun = active && /^(CWeapon|CAK47|CDEagle)/.test(active.className);
+      const ammo = gun && weapon?.[`${active.className}.m_iClip1`];
+      const reserve = gun && weapon?.[`${active.className}.m_pReserveAmmo`];
+      const variant = weapon?.[`${active?.className}.m_iWeaponGameplayAnimState`];
+      const timestamp = weapon?.[`${active?.className}.m_flWeaponGameplayAnimStateTimestamp`];
+      const silencer = weapon?.[`${active?.className}.m_bSilencerOn`];
+      const event = weapons.events.get(slot);
+      const weaponAction = active && alive ? weapons.update(slot, {
+        owner: id, handle: active.handle, tick, rate, serverTick,
+        variant: typeof variant === 'number' ? variant : undefined,
+        timestamp: typeof timestamp === 'number' ? timestamp : undefined,
+        nextAttack: props?.['CCSPlayerPawn.CCSPlayer_WeaponServices.m_flNextAttack'],
+        reloading: weapon?.[`${active.className}.m_bInReload`] === true,
+      }) : weapons.drop(slot);
       const c4 = inventory?.items.find(item => item.className === 'CC4');
       const arming = c4 && parser.getEntity(c4.entityId, 'CC4')?.['CC4.m_bStartedArming'];
       players.push({
-        id: steamId && steamId !== '0' ? steamId : `slot:${slot}`, slot, steamId, name: p.name, team,
+        id, slot, steamId, name: p.name, team,
         position: pawn.position, ...pawn.eyeAngles, health: pawn.health, armor: pawn.armor,
         eyeHeight: props?.['CCSPlayerPawn.m_vecViewOffset.m_vecZ'],
         fov: props?.['CCSPlayerPawn.CCSPlayer_CameraServices.m_iFOV'] || undefined,
         buttons: buttons.get(slot),
         hasHelmet: pawn.hasHelmet, hasDefuser: pawn.hasDefuser, hasBomb: Boolean(c4), alive,
         activeWeapon: active?.name ?? '', money: p.money, kills: p.kills,
+        weaponDefIndex: active?.defindex, weaponAction,
+        silenced: typeof silencer === 'boolean' ? silencer : event?.kind === 'fire' ? event.silenced : undefined,
         ammo: typeof ammo === 'number' && ammo >= 0 ? ammo : undefined,
         reserveAmmo: reserve instanceof Int32Array && reserve[0] >= 0 ? reserve[0] : undefined,
         deaths: p.deaths, assists: p.assists, colorIndex: p.color,
@@ -260,11 +282,13 @@ export function createFrameReader(emit: (frame: SandboxFrame) => void): Reader {
           props?.['CCSPlayerPawn.CCSPlayer_MovementServices.m_bDucking'] ||
           props?.['CCSPlayerPawn.CCSPlayer_MovementServices.m_bDucked']),
         isPlanting: Boolean(arming || planter === slot), isDefusing: pawn.isDefusing,
-        isShooting: (firing.get(slot) ?? -1) >= tick,
+        isShooting: weaponAction?.kind === 'fire' && weaponAction.variant !== 200 &&
+          weaponAction.variant !== 201 && tick - weaponAction.startTick <= rate * 0.1,
       });
     }
 
     buttons.clear();
+    weapons.events.clear();
     const grenades: SandboxGrenade[] = [];
     const smokes: SandboxSmoke[] = [];
     for (const [index, g] of projectiles) {

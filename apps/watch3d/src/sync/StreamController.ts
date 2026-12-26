@@ -263,13 +263,11 @@ export function createWatch3DStreamController(
       if (!store().syncLocked) store().toggleSyncLock();
     },
     seekDemo(matchTimeSec: number) {
-      if (session.live && sync.locked && player.active) {
-        sync.locked = false;
-        if (store().syncLocked) store().toggleSyncLock();
-      }
+      if (session.live && player.active) sync.locked = false;
       const range = store().demoTimeline;
       requestedSec = undefined;
       const frame = sync.seek(session, matchTimeSec, vodClock(), range?.durationSec);
+      if (!sync.locked && store().syncLocked) store().toggleSyncLock();
       if (!frame && range) {
         requestedSec = matchTimeSec;
         jumpAfter = performance.now() + 120;

@@ -186,7 +186,7 @@ export function App() {
       const store = useWatchStore.getState();
       const digit = /^Digit\d$/.test(event.code);
       if (digit && event.shiftKey) return;
-      if (digit && store.povId && store.currentFrame && store.layout !== 'focus' && store.layout !== 'studio') {
+      if (digit && store.povId && store.currentFrame && store.layout !== 'focus') {
         const player = playerForNumber(store.currentFrame.players, Number(event.code.slice(-1)));
         if (player) store.setPov(player.id);
         return;

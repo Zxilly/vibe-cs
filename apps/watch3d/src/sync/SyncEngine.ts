@@ -128,11 +128,13 @@ export class SyncEngine {
     this.position = clamped;
     this.pending = !first || !last || clamped > last.matchTimeSec || clamped < first.matchTimeSec ? clamped : undefined;
     this.lastUpdate = performance.now();
-    if (!session.live && this.locked && video && Number.isFinite(video.duration)) {
-      const targetVideoSec = Math.max(0, Math.min(video.duration || Infinity, clamped - this.demoStart + this.offsetSec));
-      if (Math.abs(video.currentTime - targetVideoSec) > 0.15) {
-        video.currentTime = targetVideoSec;
-      }
+    if (!session.live && this.locked && video && Number.isFinite(video.duration) && video.duration > 0) {
+      const target = clamped - this.demoStart + this.offsetSec;
+      const bounded = Math.max(0, Math.min(video.duration, target));
+      // Allow rounding at either endpoint. Outside the recording, a locked
+      // clock would pull the Demo back to the nearest video frame.
+      if (Math.abs(target - bounded) > 1e-6) this.locked = false;
+      else if (video.currentTime !== bounded) video.currentTime = bounded;
     }
     if (this.pending !== undefined) return null;
     session.advance(clamped);

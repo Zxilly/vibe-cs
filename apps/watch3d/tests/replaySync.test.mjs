@@ -41,11 +41,47 @@ test('unlock, calibrate and lock allow either video or Demo to start first', () 
   sync.seek(session, 65, video);
   assert.equal(video.currentTime, 35);
   sync.seek(session, 600, video);
-  assert.equal(video.currentTime, 120);
+  assert.equal(video.currentTime, 35);
+  assert.equal(sync.locked, false);
+  assert.equal(sync.frame(session, performance.now(), false, video), 600);
   sync.offsetSec = 50;
+  sync.locked = true;
   video.currentTime = 25;
   video.paused = false;
   assert.equal(sync.frame(session, performance.now() + 100, true, video), 10);
+});
+
+test('explicit seeks follow sub-second steps and keep both ends of a video linked', () => {
+  const session = demo();
+  const sync = new SyncEngine();
+  const video = { currentTime: 15, duration: 120, paused: true };
+  sync.offsetSec = -20;
+  for (const target of [30, 30.05, 149.95, 150]) {
+    sync.seek(session, target, video);
+    assert.equal(sync.locked, true);
+    assert.equal(video.currentTime, target - 30);
+    assert.equal(sync.frame(session, performance.now(), false, video), target);
+  }
+  sync.seek(session, 29.95, video);
+  assert.equal(sync.locked, false);
+  assert.equal(video.currentTime, 120);
+  assert.equal(sync.frame(session, performance.now(), false, video), 29.95);
+});
+
+test('a requested round beyond a short VOD stays selected after a new packet is decoded', () => {
+  const session = demo();
+  const sync = new SyncEngine();
+  session.durationSec = 2000;
+  const video = { currentTime: 120, duration: 120, paused: true };
+  sync.offsetSec = 30;
+  assert.equal(sync.seek(session, 100, video), 100);
+  assert.equal(sync.locked, true);
+  assert.equal(sync.seek(session, 1300, video), null);
+  assert.equal(sync.locked, false);
+  session.timeline.first = { matchTimeSec: 1280 };
+  session.timeline.last = { matchTimeSec: 1340 };
+  assert.equal(sync.frame(session, performance.now(), false, video), 1300);
+  assert.equal(sync.range(session).pendingSec, undefined);
 });
 
 test('missing, unready and live clocks never poison demo positions or receive VOD seeks', () => {

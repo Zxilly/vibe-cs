@@ -1,15 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ControlDock } from './components/ControlDock';
 import { FloorPicker } from './components/FloorPicker';
+import { OnlinePlayer } from './components/OnlinePlayer';
+import type { EmbedClock } from './player/EmbedClock';
+import { PANEL_HASH } from './player/platform';
+import { listenToWatchPage } from './player/watchPage';
 import { TopBar } from './components/TopBar';
 import { ViewportStage } from './components/ViewportStage';
 import { ArenaScene } from './renderer/ArenaScene';
 import { useWatchStore } from './store/useWatchStore';
 import { createWatch3DStreamController } from './sync/StreamController';
 import { getWatch3DBridge } from './types/bridge';
-import type { CameraPreset } from './types/sandbox';
+import { CSTV_SOURCE_PRESETS, type CameraPreset } from './types/sandbox';
 
 type StreamController = ReturnType<typeof createWatch3DStreamController>;
+const hosted = window.parent !== window && window.parent === window.top && location.hash === PANEL_HASH;
 
 export function App() {
   const canvasContainerRef = useRef<HTMLDivElement>(null);
@@ -20,16 +25,11 @@ export function App() {
   const [rendererMounted, setRendererMounted] = useState(false);
   const [xr, setXR] = useState({ supported: false, presenting: false });
   const [xrPending, setXRPending] = useState(false);
+  const videoSource = useWatchStore(s => s.sources.video);
 
-  const connectStreams = useCallback(() => {
-    const controller = streamRef.current;
-    if (!controller) return;
-    const state = useWatchStore.getState();
-    state.setErrorMessage(null);
-    const tasks: Promise<void>[] = [];
-    if (state.roomId) tasks.push(controller.connectDouyu(state.roomId));
-    if (state.cstvPreset !== 'demo' && state.cstvUrl) tasks.push(controller.connectCstv(state.cstvUrl));
-    void Promise.allSettled(tasks);
+  const attachClock = useCallback((clock: EmbedClock | null) => {
+    streamRef.current?.attachEmbed(clock);
+    useWatchStore.getState().setClockReady(!!clock);
   }, []);
 
   const selectCameraPreset = useCallback((preset: CameraPreset) => {
@@ -38,9 +38,10 @@ export function App() {
   }, []);
 
   const resetCamera = useCallback(() => {
+    if (hosted) return selectCameraPreset('sandbox');
     useWatchStore.getState().setCameraPreset(null);
     rendererRef.current?.resetCamera();
-  }, []);
+  }, [selectCameraPreset]);
 
   const seekDemo = useCallback((matchTimeSec: number) => {
     const { demoTimeline, setDemoTimeline } = useWatchStore.getState();
@@ -76,8 +77,9 @@ export function App() {
     controller.setPlaying(initial.isPlaying);
     controller.setVideoDelaySec(initial.videoDelaySec);
     controller.setSyncLocked(initial.syncLocked);
-    if (initial.localDemoFile) void controller.loadLocalDemo(initial.localDemoFile);
-    if (initial.localVideoFile) void controller.loadLocalVideo(initial.localVideoFile);
+    controller.setOffsetSec(initial.offsetSec);
+    if (initial.sources.data) void controller.loadFrames(initial.sources.data);
+    if (initial.sources.video) void controller.loadVideo(initial.sources.video);
 
     const unsubscribe = useWatchStore.subscribe((state, prev) => {
       if (state.renderQuality !== prev.renderQuality) scene.setQuality(state.renderQuality);
@@ -96,15 +98,21 @@ export function App() {
       if (state.isPlaying !== prev.isPlaying) controller.setPlaying(state.isPlaying);
       if (state.videoDelaySec !== prev.videoDelaySec) controller.setVideoDelaySec(state.videoDelaySec);
       if (state.syncLocked !== prev.syncLocked) controller.setSyncLocked(state.syncLocked);
-      if (state.localDemoFile && state.localDemoFile !== prev.localDemoFile) {
-        void controller.loadLocalDemo(state.localDemoFile);
-      }
-      if (state.localVideoFile && state.localVideoFile !== prev.localVideoFile) {
-        void controller.loadLocalVideo(state.localVideoFile);
-      }
-      if (state.bridgeConnected && !autoConnectedRef.current) {
+      if (state.offsetSec !== prev.offsetSec) controller.setOffsetSec(state.offsetSec);
+      if (state.sources !== prev.sources) {
         autoConnectedRef.current = true;
-        connectStreams();
+        const { data, video } = state.sources;
+        if (data !== prev.sources.data || (data && !state.currentFrame && prev.errorMessage)) {
+          void controller.loadFrames(data);
+        }
+        if (video !== prev.sources.video) {
+          void controller.loadVideo(video);
+          if (video?.kind === 'online') selectCameraPreset(data ? 'sandbox' : 'stream');
+        }
+      }
+      if (!hosted && state.bridgeConnected && !autoConnectedRef.current) {
+        autoConnectedRef.current = true;
+        state.connect({ data: CSTV_SOURCE_PRESETS['singapore-a'].url, video: { kind: 'douyu', roomId: '6657' }, auto: false });
       }
     });
 
@@ -112,8 +120,10 @@ export function App() {
       const bridge = getWatch3DBridge();
       useWatchStore.getState().setBridgeStatus(Boolean(bridge), bridge?.version ?? null);
     };
-    syncBridge();
-    const timer = window.setInterval(syncBridge, 1500);
+    const stopListening = hosted ? listenToWatchPage(attachClock) : undefined;
+    if (hosted) selectCameraPreset('sandbox');
+    else syncBridge();
+    const timer = hosted ? undefined : window.setInterval(syncBridge, 1500);
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
@@ -134,11 +144,12 @@ export function App() {
       const store = useWatchStore.getState();
       switch (event.code) {
         case 'Space':
+          if ((hosted || store.sources.video?.kind === 'online') && !store.clockReady && !store.sources.data) return;
           event.preventDefault();
           store.togglePlaying();
           break;
         case 'Digit1':
-          selectCameraPreset('stream');
+          if (!hosted) selectCameraPreset('stream');
           break;
         case 'Digit2':
           selectCameraPreset('sandbox');
@@ -176,6 +187,7 @@ export function App() {
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.clearInterval(timer);
+      stopListening?.();
       unsubscribe();
       scene.dispose();
       controller.dispose();
@@ -183,7 +195,7 @@ export function App() {
       streamRef.current = null;
       setRendererMounted(false);
     };
-  }, [connectStreams, resetCamera, selectCameraPreset]);
+  }, [attachClock, resetCamera, selectCameraPreset]);
 
   async function toggleXR() {
     const renderer = rendererRef.current;
@@ -199,14 +211,18 @@ export function App() {
   }
 
   return (
-    <div className="relative h-full w-full overflow-hidden bg-[#05080f]">
+    <div data-watch-panel={hosted || undefined} className="relative h-full w-full overflow-hidden bg-[#05080f]">
       <ViewportStage
         canvasContainerRef={canvasContainerRef}
         videoRef={videoRef}
         rendererMounted={rendererMounted}
         onRetryMap={() => void rendererRef.current?.setMap(useWatchStore.getState().selectedMapId)}
       />
-      <TopBar onConnect={connectStreams} />
+      <TopBar hosted={hosted} />
+      {videoSource?.kind === 'online' && (
+        <OnlinePlayer key={videoSource.source.url} source={videoSource.source} onClock={attachClock}
+          onSelectPreset={selectCameraPreset} />
+      )}
       <FloorPicker />
       <ControlDock
         xr={xr}
@@ -215,6 +231,7 @@ export function App() {
         onSelectPreset={selectCameraPreset}
         onResetCamera={resetCamera}
         onSeekDemo={seekDemo}
+        onCalibrate={() => streamRef.current?.calibrate()}
       />
     </div>
   );

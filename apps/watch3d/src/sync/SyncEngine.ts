@@ -1,7 +1,11 @@
 import type { CstvSession } from '../cstv/CstvSession';
 
+type PlaybackClock = Pick<HTMLVideoElement, 'currentTime' | 'duration' | 'paused' | 'playbackRate'>;
+
 export class SyncEngine {
   delaySec = 0;
+  // Video time at the first Demo tick. Can be negative when the recording starts late.
+  offsetSec = 0;
   locked = true;
   private position?: number;
   private demoStart?: number;
@@ -35,22 +39,32 @@ export class SyncEngine {
     return true;
   }
 
-  frame(session: CstvSession, now: number, playing: boolean, video?: HTMLVideoElement) {
+  calibrate(video: PlaybackClock) {
+    if (this.position === undefined || this.demoStart === undefined || !Number.isFinite(video.currentTime)) return;
+    return Math.round((video.currentTime - (this.position - this.demoStart)) * 10) / 10;
+  }
+
+  // The platform's own seek bar can go further back than the rolling Demo
+  // window. Reparse only if the requested frame has actually been evicted.
+  needsRewind(session: CstvSession, video: PlaybackClock) {
+    const first = session.timeline.first;
+    if (!this.locked || session.live || !first || this.demoStart === undefined) return false;
+    const target = this.demoStart + Math.max(0, video.currentTime - this.offsetSec);
+    return target < first.matchTimeSec - 0.25;
+  }
+
+  frame(session: CstvSession, now: number, playing: boolean, video?: PlaybackClock) {
     const { first, last } = session.timeline;
     if (!first || !last) return null;
     const elapsed = playing && this.lastUpdate !== undefined ? Math.min((now - this.lastUpdate) / 1000, 0.1) : 0;
     this.lastUpdate = now;
     this.demoStart ??= first.matchTimeSec;
 
-    if (this.position === undefined) {
-      this.position = session.live ? Math.max(first.matchTimeSec, last.matchTimeSec - 4.5) : this.demoStart;
-    }
-
     // Desired sync target when locked to a video stream.
     let videoTarget: number | undefined;
-    if (this.locked && video) {
+    if (this.locked && video && Number.isFinite(video.currentTime)) {
       if (!session.live) {
-        videoTarget = this.demoStart + video.currentTime;
+        videoTarget = this.demoStart + video.currentTime - this.offsetSec;
       } else if (this.videoEpoch !== undefined) {
         const candidate = last.matchTimeSec + (this.videoEpoch + video.currentTime - last.serverTimeMs / 1000);
         // Only lock to video when it lies safely inside the CSTV buffer; if the live video
@@ -62,14 +76,17 @@ export class SyncEngine {
       }
     }
 
+    this.position ??= videoTarget ?? (session.live ? Math.max(first.matchTimeSec, last.matchTimeSec - 4.5) : this.demoStart);
     let rate = 1;
     if (videoTarget !== undefined) {
       const err = videoTarget - this.position;
-      if (Math.abs(err) > 1.5) {
+      const speed = video?.playbackRate ?? 1;
+      if (video?.paused || speed === 0 || videoTarget < this.demoStart || Math.abs(err) > 1.5) {
         this.position = videoTarget;
+        rate = 0;
       } else {
-        // Smooth PLL instead of raw video.currentTime (which updates in coarse ~20-50ms audio steps).
-        rate = Math.max(0.85, Math.min(1.15, 1 + err * 0.6));
+        // Smooth coarse clock samples around the actual playback speed.
+        rate = speed * Math.max(0.85, Math.min(1.15, 1 + err * 0.6));
       }
     } else if (session.live) {
       // Smooth adaptive jitter buffer targeting ~4.5s behind live edge so playhead never starves.
@@ -87,7 +104,7 @@ export class SyncEngine {
     return session.timeline.atTime(this.position);
   }
 
-  seek(session: CstvSession, matchTimeSec: number, video?: HTMLVideoElement) {
+  seek(session: CstvSession, matchTimeSec: number, video?: PlaybackClock) {
     const { first, last } = session.timeline;
     if (!first || !last) return null;
     const clamped = Math.max(first.matchTimeSec, Math.min(last.matchTimeSec, matchTimeSec));
@@ -95,7 +112,7 @@ export class SyncEngine {
     this.lastUpdate = performance.now();
     this.demoStart ??= first.matchTimeSec;
     if (!session.live && this.locked && video && Number.isFinite(video.duration)) {
-      const targetVideoSec = Math.max(0, Math.min(video.duration || Infinity, clamped - this.demoStart));
+      const targetVideoSec = Math.max(0, Math.min(video.duration || Infinity, clamped - this.demoStart + this.offsetSec));
       if (Math.abs(video.currentTime - targetVideoSec) > 0.15) {
         video.currentTime = targetVideoSec;
       }
@@ -109,6 +126,7 @@ export class SyncEngine {
     if (!first || !last) return null;
     return {
       startSec: first.matchTimeSec,
+      originSec: this.demoStart ?? first.matchTimeSec,
       endSec: last.matchTimeSec,
       currentSec: this.position ?? last.matchTimeSec,
       isLive: session.live,

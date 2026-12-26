@@ -1,4 +1,5 @@
 import { GM_xmlhttpRequest } from '$';
+import { BILIBILI_ROOM_API } from '../src/player/online';
 import type { BridgeStreamCallbacks, BridgeStreamHandle } from '../src/types/bridge';
 
 export const referer = 'https://www.douyu.com/';
@@ -19,7 +20,8 @@ function requestOptions(input: string, supplied?: Headers) {
     throw new Error('Expected an HTTP(S) URL without credentials');
   }
   const cdn = /(^|\.)(douyu(cdn2?|tv)?\.(cn|com)|akamaized\.net|fragnet\.net|alicdn\.com|myqcloud\.com|qcloudcdn\.com|volcvideo\.com|bytefcdn\.com|byteoversea\.com|wswebcdn\.com|cdn20\.com)$/.test(url.hostname);
-  if (!cdn && !allowed.has(url.origin)) {
+  const roomLookup = input.startsWith(BILIBILI_ROOM_API) && /^[1-9]\d{0,2}$/.test(input.slice(BILIBILI_ROOM_API.length));
+  if (!cdn && !roomLookup && !allowed.has(url.origin)) {
     if (!confirm(`Allow Watch3D to read ${url.origin} anonymously for this page?`)) {
       throw new Error('Stream origin not approved');
     }

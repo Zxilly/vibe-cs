@@ -40,6 +40,65 @@
   box-shadow: 0 20px 48px rgba(0, 0, 0, 0.65);
 }
 
+.watch-input {
+  width: 100%;
+  padding: 9px 11px;
+  border: 1px solid rgb(255 255 255 / 12%);
+  border-radius: 10px;
+  background: #24262a;
+  color: white;
+}
+
+.watch-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 5px 9px;
+  border-radius: 12px;
+  background: rgb(255 255 255 / 8%);
+  cursor: pointer;
+  font-size: 11px;
+}
+.watch-chip:hover { background: rgb(255 255 255 / 16%); }
+
+.watch-online {
+  position: fixed;
+  z-index: 12;
+  top: 20px;
+  right: 20px;
+  width: min(100vw - 24px, clamp(402px, 32vw, 620px));
+  overflow: hidden;
+  border-radius: 14px;
+  background: #141518;
+}
+.watch-online.expanded {
+  top: 47%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(100vw - 24px, (100dvh - 210px) * 16 / 9);
+}
+.watch-embed {
+  display: block;
+  background: black;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  min-height: min(200px, 50dvh);
+}
+.watch-embed[data-platform="twitch"] { min-height: min(300px, 61dvh); }
+@media (max-width: 720px) {
+  .watch-online:not(.expanded) { top: 64px; right: 12px; width: min(100vw - 24px, 402px); }
+  .watch-online:not(.expanded):has(~ .watch3d-floors) { top: 124px; }
+}
+@media (max-height: 510px) {
+  .watch-online, .watch-online.expanded {
+    width: min(100vw - 24px, max(320px, (100dvh - 160px) * 16 / 9));
+    top: 5px;
+    right: 8px;
+  }
+  .watch-online.expanded { transform: translateX(-50%); }
+}
+
 .watch3d-range {
   -webkit-appearance: none;
   appearance: none;
@@ -83,6 +142,15 @@
   background: rgb(14 17 22 / 90%);
   font-size: 12px;
   font-weight: 550;
+}
+
+@media (min-width: 721px) {
+  .watch-online:not(.expanded) ~ .watch3d-floors {
+    top: auto;
+    bottom: 144px;
+    transform: none;
+    grid-auto-flow: column;
+  }
 }
 
 .watch3d-floors button {
@@ -133,6 +201,7 @@
     grid-auto-flow: column;
   }
   header:has(> .pointer-events-none) ~ .watch3d-floors { top: 92px; }
+  [data-watch-panel] .watch3d-floors { top: var(--watch3d-floor-top, 112px); }
   .watch3d-floors button { min-width: 58px; }
 }
 

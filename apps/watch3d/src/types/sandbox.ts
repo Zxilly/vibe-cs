@@ -16,7 +16,7 @@ export type MapLoadProgress = { mapId: string; mapName: string } & ({
   percent: number;
 } | { phase: 'error'; emptyHost?: string });
 
-export type CstvSourcePreset = 'singapore-a' | 'singapore-b' | 'custom' | 'demo';
+export type CstvSourcePreset = 'singapore-a' | 'singapore-b' | 'custom' | 'demo' | 'none';
 
 type RoundPhase =
   | 'warmup'
@@ -243,7 +243,7 @@ export const ACTIVE_DUTY_MAPS = [
 ] as const;
 
 export const CSTV_SOURCE_PRESETS: Readonly<
-  Record<Exclude<CstvSourcePreset, 'custom' | 'demo'>, { label: string; url: string }>
+  Record<Exclude<CstvSourcePreset, 'custom' | 'demo' | 'none'>, { label: string; url: string }>
 > = {
   'singapore-a': {
     label: '新加坡 Major A',

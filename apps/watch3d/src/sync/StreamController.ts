@@ -1,7 +1,11 @@
 import { CstvSession } from '../cstv/CstvSession';
 import { DouyuPlayer } from '../player/DouyuPlayer';
-import { useWatchStore } from '../store/useWatchStore';
+import type { EmbedClock } from '../player/EmbedClock';
+import { autoVideo, matchDemo } from '../replays/index';
+import { savedPair } from '../replays/pairing';
+import { useWatchStore, type VideoSource } from '../store/useWatchStore';
 import { ACTIVE_DUTY_MAPS, type SandboxFrame } from '../types/sandbox';
+import { PlatformPlayback } from './PlatformPlayback';
 import { SyncEngine } from './SyncEngine';
 
 export function createWatch3DStreamController(
@@ -17,6 +21,30 @@ export function createWatch3DStreamController(
   let started = false, adjust = true;
   let lastFrame: SandboxFrame | null = null;
   let lastUiSyncMs = 0;
+  const platform = new PlatformPlayback();
+  let identified = false;
+
+  function vodClock() {
+    if (player.active && (!player.live || session.live)) return video;
+    return platform.vod;
+  }
+
+  function identifyDemo(frame: SandboxFrame) {
+    const { sources, connect } = store();
+    if (!sources.auto || sources.video?.kind === 'host' || !(sources.data instanceof File)) return;
+    const { ctName, tName, mapName } = frame.score;
+    if (!mapName || ctName === 'CT' || tName === 'T') return;
+    identified = true;
+    if (savedPair(sources.data)) return;
+    const matches = matchDemo(sources.data.name, frame.score);
+    const found = autoVideo(matches);
+    const current = sources.video?.kind === 'online' ? sources.video.source : null;
+    if (found?.url !== current?.url) {
+      connect({ ...sources, video: found && { kind: 'online', source: found } });
+    }
+    if (!found) store().setStatusMessage(matches.length > 1
+      ? '有多场相同对阵，请在回放索引中选择' : '未匹配到录像，可在信号源中手动关联');
+  }
 
   function report(error: unknown) {
     store().setErrorMessage(error instanceof Error ? error.message : String(error));
@@ -24,7 +52,7 @@ export function createWatch3DStreamController(
   const player = new DouyuPlayer(video, report);
   const session = new CstvSession(error => {
     if (error) report(error);
-    else store().setStatusMessage(session.live ? 'CSTV broadcast ended' : 'Demo decoded');
+    else store().setStatusMessage(session.live ? 'CSTV 直播已结束' : 'Demo 解码完成');
   });
 
   function playVideo() {
@@ -55,14 +83,23 @@ export function createWatch3DStreamController(
   }
 
   function update(now: number) {
+    platform.update(now);
     if (playing && player.live && !video.seeking && (adjust || sync.locked)) {
       if (sync.alignVideo(video, adjust)) {
         adjust = false;
         playVideo();
       } else pauseVideo();
     }
-    const frame = sync.frame(session, now, playing, player.active ? video : undefined);
+    const clock = vodClock();
+    const data = store().sources.data;
+    if (clock && data instanceof File && sync.needsRewind(session, clock)) {
+      store().setStatusMessage('正在重新解析早于缓存的 Demo 片段…');
+      void loadFrames(data);
+      return;
+    }
+    const frame = sync.frame(session, now, playing && (session.live || !platform.waiting), clock);
     if (frame !== lastFrame) {
+      if (!identified && !session.live && frame) identifyDemo(frame);
       const prev = lastFrame;
       lastFrame = frame;
       onSandboxFrame?.(frame);
@@ -87,6 +124,10 @@ export function createWatch3DStreamController(
         store().setCurrentFrame(frame);
         store().setDemoTimeline(sync.range(session));
       }
+    } else if (frame && now - lastUiSyncMs >= 250 && store().demoTimeline?.endSec !== session.timeline.last?.matchTimeSec) {
+      // A paused video pins the first frame while the decoder fills the range.
+      lastUiSyncMs = now;
+      store().setDemoTimeline(sync.range(session));
     }
   }
 
@@ -97,17 +138,22 @@ export function createWatch3DStreamController(
     return ++videoId;
   }
 
-  async function loadFrames(source: string | File) {
+  async function loadFrames(source: string | File | null) {
     const id = ++sessionId;
+    identified = false;
     sync.resetFrames();
     lastFrame = null;
     onSandboxFrame?.(null);
     store().setCurrentFrame(null);
     store().setDemoTimeline(null);
+    if (!source) {
+      session.dispose();
+      return;
+    }
     try {
       if (typeof source === 'string') await session.connect(source);
       else await session.loadLocalDemo(source);
-      if (id === sessionId) store().setStatusMessage(session.live ? 'CSTV connected' : 'Demo ready');
+      if (id === sessionId) store().setStatusMessage(session.live ? 'CSTV 已连接' : '');
     } catch (error) {
       if (id === sessionId) {
         session.dispose();
@@ -118,11 +164,22 @@ export function createWatch3DStreamController(
 
   return {
     update,
-    async connectDouyu(roomId: string) {
+    loadFrames,
+    async loadVideo(source: VideoSource | null) {
       const id = resetVideo();
+      platform.changeSource(source);
+      if (source?.kind === 'local') {
+        player.loadLocalVideo(source.file);
+        playVideo();
+        return;
+      }
+      if (source?.kind !== 'douyu') {
+        player.dispose();
+        return;
+      }
       try {
-        await player.connect(roomId);
-        if (id === videoId) store().setStatusMessage('Douyu connected');
+        await player.connect(source.roomId);
+        if (id === videoId) store().setStatusMessage('斗鱼已连接');
       } catch (error) {
         if (id === videoId) {
           player.dispose();
@@ -130,20 +187,18 @@ export function createWatch3DStreamController(
         }
       }
     },
-    connectCstv: loadFrames,
-    loadLocalDemo: loadFrames,
-    async loadLocalVideo(file: File) {
-      resetVideo();
-      player.loadLocalVideo(file);
-      playVideo();
+    attachEmbed(clock: EmbedClock | null) {
+      platform.attach(clock);
     },
     setPlaying(value: boolean) {
       playing = value;
+      platform.setPlaying(value);
       if (!playing) pauseVideo();
       else if (!player.live || !sync.locked && !adjust) playVideo();
       else adjust = true;
     },
     setVolume(volume: number, muted: boolean) {
+      platform.setVolume(volume, muted);
       video.volume = volume;
       video.muted = muted;
     },
@@ -151,13 +206,25 @@ export function createWatch3DStreamController(
       sync.delaySec = seconds;
       adjust = true;
     },
-    setSyncLocked(value: boolean) { sync.locked = value; },
+    setSyncLocked(value: boolean) {
+      sync.locked = value;
+      if (value) platform.update(performance.now());
+    },
+    setOffsetSec(value: number) { sync.offsetSec = value; },
+    calibrate() {
+      const clock = vodClock();
+      if (!clock || session.live) return;
+      const offset = sync.calibrate(clock);
+      if (offset === undefined) return;
+      store().setOffsetSec(offset);
+      if (!store().syncLocked) store().toggleSyncLock();
+    },
     seekDemo(matchTimeSec: number) {
       if (session.live && sync.locked && player.active) {
         sync.locked = false;
         if (store().syncLocked) store().toggleSyncLock();
       }
-      const frame = sync.seek(session, matchTimeSec, player.active ? video : undefined);
+      const frame = sync.seek(session, matchTimeSec, vodClock());
       if (frame) {
         lastFrame = frame;
         onSandboxFrame?.(frame);

@@ -1,12 +1,12 @@
 import { create } from 'zustand';
+import type { OnlineSource } from '../player/online.ts';
+import type { PageSource } from '../player/platform.ts';
 import type { FloorMode, MapFloor } from '../renderer/floors';
 import { DEFAULT_QUALITY } from '../renderer/quality.ts';
 import { roofView, type RoofMode } from '../renderer/roofMode.ts';
 import {
-  CSTV_SOURCE_PRESETS,
   INITIAL_MATCH_SCORE,
   type CameraPreset,
-  type CstvSourcePreset,
   type MapLoadProgress,
   type MatchScore,
   type RenderQuality,
@@ -15,15 +15,28 @@ import {
 
 interface DemoTimelineState {
   startSec: number;
+  originSec: number;
   endSec: number;
   currentSec: number;
   isLive: boolean;
 }
 
+export type VideoSource =
+  | { kind: 'online'; source: OnlineSource }
+  | { kind: 'host'; source: PageSource }
+  | { kind: 'douyu'; roomId: string }
+  | { kind: 'local'; file: File };
+
+export interface Sources {
+  data: string | File | null;
+  video: VideoSource | null;
+  auto: boolean;
+}
+
 interface WatchStoreState {
-  roomId: string;
-  cstvPreset: CstvSourcePreset;
-  cstvUrl: string;
+  sources: Sources;
+  clockReady: boolean;
+  offsetSec: number;
   selectedMapId: string;
   cameraPreset: CameraPreset | null;
   directorEnabled: boolean;
@@ -49,12 +62,9 @@ interface WatchStoreState {
   errorMessage: string | null;
   mapLoadProgress: MapLoadProgress | null;
   demoTimeline: DemoTimelineState | null;
-  localDemoFile: File | null;
-  localVideoFile: File | null;
-
-  setRoomId: (roomId: string) => void;
-  setCstvPreset: (preset: CstvSourcePreset) => void;
-  setCstvUrl: (url: string) => void;
+  connect: (sources: Sources, offset?: number) => void;
+  setClockReady: (ready: boolean) => void;
+  setOffsetSec: (seconds: number) => void;
   setSelectedMapId: (mapId: string) => void;
   setCameraPreset: (preset: CameraPreset | null) => void;
   setDirectorEnabled: (enabled: boolean) => void;
@@ -80,8 +90,6 @@ interface WatchStoreState {
   setErrorMessage: (message: string | null) => void;
   setMapLoadProgress: (progress: MapLoadProgress | null) => void;
   setDemoTimeline: (timeline: DemoTimelineState | null) => void;
-  setLocalDemoFile: (file: File | null) => void;
-  setLocalVideoFile: (file: File | null) => void;
 }
 
 const MIN_VIDEO_DELAY_SEC = 0;
@@ -97,9 +105,9 @@ function directorStatus(enabled: boolean, frame: SandboxFrame | null) {
 }
 
 export const useWatchStore = create<WatchStoreState>((set, get) => ({
-  roomId: '6657',
-  cstvPreset: 'singapore-a',
-  cstvUrl: CSTV_SOURCE_PRESETS['singapore-a'].url,
+  sources: { data: null, video: null, auto: false },
+  clockReady: false,
+  offsetSec: 0,
   selectedMapId: 'de_mirage',
   cameraPreset: null,
   directorEnabled: false,
@@ -125,29 +133,12 @@ export const useWatchStore = create<WatchStoreState>((set, get) => ({
   errorMessage: null,
   mapLoadProgress: null,
   demoTimeline: null,
-  localDemoFile: null,
-  localVideoFile: null,
-
-  setRoomId: (roomId) => set({ roomId }),
+  connect: (sources, offsetSec = sources.video?.kind === 'online' || sources.video?.kind === 'host'
+    ? sources.video.source.startSec : 0) =>
+    set({ sources, offsetSec, statusMessage: '', errorMessage: null }),
+  setClockReady: clockReady => set({ clockReady }),
+  setOffsetSec: offsetSec => set({ offsetSec }),
   setRenderQuality: (renderQuality) => set({ renderQuality }),
-
-  setCstvPreset: (preset) =>
-    set((state) => {
-      if (preset === 'singapore-a' || preset === 'singapore-b') {
-        return {
-          cstvPreset: preset,
-          cstvUrl: CSTV_SOURCE_PRESETS[preset].url,
-          errorMessage: null,
-        };
-      }
-      return {
-        cstvPreset: preset,
-        cstvUrl: preset === 'custom' ? state.cstvUrl : '',
-        errorMessage: null,
-      };
-    }),
-
-  setCstvUrl: (cstvUrl) => set({ cstvUrl }),
 
   setSelectedMapId: (selectedMapId) =>
     set(state => state.selectedMapId === selectedMapId ? state : {
@@ -219,27 +210,11 @@ export const useWatchStore = create<WatchStoreState>((set, get) => ({
     set((state) => ({
       currentFrame,
       directorStatus: directorStatus(state.directorEnabled, currentFrame),
-      matchScore: currentFrame ? currentFrame.score : state.matchScore,
+      matchScore: currentFrame ? currentFrame.score : INITIAL_MATCH_SCORE,
     })),
 
   setStatusMessage: (statusMessage) => set({ statusMessage }),
   setErrorMessage: (errorMessage) => set({ errorMessage }),
   setMapLoadProgress: (mapLoadProgress) => set({ mapLoadProgress }),
   setDemoTimeline: (demoTimeline) => set({ demoTimeline }),
-
-  setLocalDemoFile: (localDemoFile) =>
-    set({
-      localDemoFile,
-      statusMessage: localDemoFile
-        ? `已选择本地 Demo: ${localDemoFile.name}`
-        : '已清除本地 Demo',
-    }),
-
-  setLocalVideoFile: (localVideoFile) =>
-    set({
-      localVideoFile,
-      statusMessage: localVideoFile
-        ? `已选择本地视频: ${localVideoFile.name}`
-        : '已清除本地视频',
-    }),
 }));

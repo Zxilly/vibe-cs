@@ -15,6 +15,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { useWatchStore } from '../store/useWatchStore';
+import { savePair } from '../replays/pairing';
 import type { RoofMode } from '../renderer/roofMode';
 import type { CameraPreset, RenderQuality } from '../types/sandbox';
 
@@ -51,6 +52,7 @@ interface ControlDockProps {
   onSelectPreset: (preset: CameraPreset) => void;
   onResetCamera: () => void;
   onSeekDemo: (matchTimeSec: number) => void;
+  onCalibrate: () => void;
 }
 
 export function ControlDock({
@@ -60,6 +62,7 @@ export function ControlDock({
   onSelectPreset,
   onResetCamera,
   onSeekDemo,
+  onCalibrate,
 }: ControlDockProps) {
   const [popover, setPopover] = useState<PopoverKind>(null);
   const footerRef = useRef<HTMLElement>(null);
@@ -105,6 +108,14 @@ export function ControlDock({
   const volume = useWatchStore((s) => s.volume);
   const isMuted = useWatchStore((s) => s.isMuted);
   const demoTimeline = useWatchStore((s) => s.demoTimeline);
+  const { data, video } = useWatchStore(s => s.sources);
+  const clockReady = useWatchStore(s => s.clockReady);
+  const offset = useWatchStore(s => s.offsetSec);
+  const hosted = video?.kind === 'host';
+  const linked = (!hosted && video?.kind !== 'online') || clockReady;
+  const pairing = data instanceof File && (video?.kind === 'local'
+    || ((video?.kind === 'online' || hosted) && !video.source.live));
+  const delay = video?.kind === 'douyu' && !(data instanceof File);
 
   const togglePlaying = useWatchStore((s) => s.togglePlaying);
   const setVideoDelaySec = useWatchStore((s) => s.setVideoDelaySec);
@@ -121,7 +132,29 @@ export function ControlDock({
   return (
     <footer ref={footerRef} className="pointer-events-none fixed bottom-6 inset-x-2 md:inset-x-4 z-30 flex flex-col items-center gap-2.5">
       {/* Contextual YouTube-VR style floating popover above the transport pill */}
-      {popover === 'delay' && (
+      {popover === 'delay' && pairing && (
+        <div className="watch3d-popover pointer-events-auto flex max-w-full flex-col gap-2 rounded-2xl p-3 text-xs">
+          <div className="flex flex-wrap items-center justify-center gap-1.5">
+            <button type="button" className="watch-chip" aria-pressed={syncLocked} onClick={toggleSyncLock}>
+              {syncLocked ? <Lock size={12} /> : <Unlock size={12} />}{syncLocked ? '同步中' : '独立播放'}
+            </button>
+            <button type="button" className="watch-chip" disabled={!demoTimeline || !linked} onClick={onCalibrate}>对齐此刻</button>
+            <button type="button" className="watch-chip" onClick={() => useWatchStore.getState().setOffsetSec(offset - 1)}>−1s</button>
+            <span className="font-mono tabular-nums">{offset.toFixed(1)}s</span>
+            <button type="button" className="watch-chip" onClick={() => useWatchStore.getState().setOffsetSec(offset + 1)}>+1s</button>
+            {video.kind !== 'local' && <button type="button" className="watch-chip" onClick={() => {
+              if (video.source.live) return;
+              if (savePair(data, { source: video.source, offset })) {
+                useWatchStore.getState().setStatusMessage('已在此浏览器记住录像和偏移');
+              } else useWatchStore.getState().setErrorMessage('浏览器无法保存关联');
+            }}>记住关联</button>}
+          </div>
+          <p className="text-center text-[11px] text-white/60">{linked
+            ? '切到独立播放，将两边停在同一事件，点「对齐此刻」。偏移为视频时间减去 Demo 时间。'
+            : '等待播放器连接，可切到独立播放继续看 Demo。'}</p>
+        </div>
+      )}
+      {popover === 'delay' && delay && (
         <div className="pointer-events-auto watch3d-popover flex max-w-full flex-wrap justify-center items-center gap-2.5 rounded-2xl px-4 py-2 text-xs text-white/85 sm:rounded-full">
           <span className="font-mono text-[11px] text-white/70 tabular-nums">
             延迟 -{videoDelaySec.toFixed(0)}s
@@ -235,7 +268,7 @@ export function ControlDock({
         </div>
       )}
 
-      {popover === 'volume' && (
+      {popover === 'volume' && linked && !hosted && (
         <div className="pointer-events-auto watch3d-popover flex items-center gap-2.5 rounded-full px-4 py-2">
           <button
             type="button"
@@ -260,7 +293,7 @@ export function ControlDock({
 
       {/* Scrubbable Demo / CSTV Timeline Bar */}
       {demoTimeline && demoTimeline.endSec > demoTimeline.startSec + 0.5 && (() => {
-        const span = demoTimeline.endSec - demoTimeline.startSec;
+        const origin = demoTimeline.isLive ? demoTimeline.startSec : demoTimeline.originSec;
         const clamped = Math.max(demoTimeline.startSec, Math.min(demoTimeline.endSec, demoTimeline.currentSec));
         const behindLiveSec = Math.max(0, demoTimeline.endSec - clamped);
         const atLiveEdge = demoTimeline.isLive && behindLiveSec <= 5.5;
@@ -269,7 +302,7 @@ export function ControlDock({
             <span className="font-mono tabular-nums text-white/75 shrink-0 min-w-[40px]">
               {demoTimeline.isLive
                 ? (atLiveEdge ? 'LIVE' : `-${formatRoundClock(behindLiveSec)}`)
-                : formatRoundClock(clamped - demoTimeline.startSec)}
+                : formatRoundClock(clamped - origin)}
             </span>
             <input
               type="range"
@@ -282,7 +315,7 @@ export function ControlDock({
               className="watch3d-range flex-1"
             />
             <span className="font-mono tabular-nums text-white/50 shrink-0">
-              {formatRoundClock(span)}
+              {formatRoundClock(demoTimeline.endSec - origin)}
             </span>
             {demoTimeline.isLive && (
               <button
@@ -309,15 +342,16 @@ export function ControlDock({
         <button
           type="button"
           onClick={togglePlaying}
+          disabled={!linked && !data}
           aria-label={isPlaying ? '暂停' : '播放'}
-          title={isPlaying ? '暂停 (Space)' : '播放 (Space)'}
-          className="inline-flex max-md:-order-2 h-8 w-8 items-center justify-center rounded-full bg-white hover:bg-white/90 text-black transition-colors cursor-pointer shrink-0"
+          title={!linked && !data ? '请使用平台播放器的控制栏' : isPlaying ? '暂停 (Space)' : '播放 (Space)'}
+          className="inline-flex max-md:-order-2 h-8 w-8 items-center justify-center rounded-full bg-white hover:bg-white/90 text-black transition-colors cursor-pointer shrink-0 disabled:opacity-40"
         >
           {isPlaying ? <Pause className="h-3.5 w-3.5 fill-current" /> : <Play className="h-3.5 w-3.5 fill-current ml-0.5" />}
         </button>
 
         {/* Minimal inline match score */}
-        <div className="flex items-center justify-center gap-2 px-2.5 font-mono text-[12px] tabular-nums max-md:-order-2 max-md:basis-[calc(100%-112px)] max-md:min-w-0 max-md:gap-1 max-md:px-1">
+        {(!hosted || data) && <div className="flex items-center justify-center gap-2 px-2.5 font-mono text-[12px] tabular-nums max-md:-order-2 max-md:basis-[calc(100%-112px)] max-md:min-w-0 max-md:gap-1 max-md:px-1">
           <span className="inline-flex min-w-0 items-center gap-1.5 text-white/85">
             <span className="h-1.5 w-1.5 rounded-full bg-sky-400" />
             <span className="max-w-24 truncate font-sans font-medium">{matchScore.ctName}</span>
@@ -336,13 +370,14 @@ export function ControlDock({
           >
             R{matchScore.roundNumber} · {formatRoundClock(matchScore.roundTimeRemainingSec)}
           </span>
-        </div>
+        </div>}
 
         <span className="h-4 w-px bg-white/10 max-md:hidden" />
 
         {/* View Presets */}
         <div className="flex items-center gap-0.5 rounded-full bg-white/5 p-0.5 min-[360px]:max-md:[&>button]:px-2 max-[360px]:[&>button]:px-1">
           {CAMERA_PRESETS.map(({ id, label, keyHint }) => {
+            if (hosted && id === 'stream') return null;
             const active = !directorEnabled && cameraPreset === id;
             return (
               <button
@@ -372,7 +407,7 @@ export function ControlDock({
           </button>
         </div>
 
-        <span title={vrTitle}>
+        {!hosted && <span title={vrTitle}>
           <button
             type="button"
             aria-label={xr.presenting ? '退出 VR' : '进入 VR'}
@@ -386,12 +421,12 @@ export function ControlDock({
           >
             <RectangleGoggles className="h-4 w-4" /> VR
           </button>
-        </span>
+        </span>}
 
         <span className="h-4 w-px bg-white/10 max-md:hidden" />
 
         {/* Delay / Sync Popover Trigger */}
-        <button
+        {(delay || pairing) && <button
           type="button"
           onClick={() => togglePopover('delay')}
           aria-label="时移延迟与对齐"
@@ -401,8 +436,8 @@ export function ControlDock({
           }`}
         >
           <Clock className="h-3.5 w-3.5" />
-          -{videoDelaySec.toFixed(0)}s
-        </button>
+          {pairing ? (syncLocked ? '同步' : '对齐') : '-' + videoDelaySec.toFixed(0) + 's'}
+        </button>}
 
         {/* Display Options Popover Trigger */}
         <button
@@ -419,7 +454,7 @@ export function ControlDock({
         </button>
 
         {/* Volume Popover Trigger */}
-        <button
+        {linked && !hosted && <button
           type="button"
           onClick={() => togglePopover('volume')}
           aria-label="音量"
@@ -429,7 +464,7 @@ export function ControlDock({
           }`}
         >
           {isMuted || volume === 0 ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
-        </button>
+        </button>}
 
         {/* Reset Camera */}
         <button

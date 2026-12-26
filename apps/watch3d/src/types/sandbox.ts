@@ -84,6 +84,7 @@ export interface SandboxPlayer {
   placeName?: string;
   roundKills?: number;
   weaponDefIndex?: number;
+  paintKit?: number;
   viewmodel?: ViewmodelProfile;
   silenced?: boolean;
   weaponAction?: SandboxWeaponAction;

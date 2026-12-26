@@ -1,7 +1,7 @@
 import { DemoReader, EntityMode, TeamNumber, entityIdFromHandle, type Player } from 'cs2parser/browser';
 import { SmokeInteractions } from './smokeInteractions.ts';
 import { WeaponActions } from './weaponActions.ts';
-import { HudLoadouts, originalOwner } from './hud.ts';
+import { HudLoadouts, originalOwner, readPaintKit } from './hud.ts';
 import { GRENADE_TRAIL_SAMPLES } from '../types/sandbox.ts';
 import type {
   GrenadeType, MatchScore, SandboxBomb, SandboxFrame, SandboxGrenade, SandboxInferno,
@@ -279,6 +279,10 @@ export function createFrameReader(emit: (frame: SandboxFrame) => void): Reader {
       const silencer = weapon?.[`${active?.className}.m_bSilencerOn`];
       const high = weapon?.[`${active?.className}.m_OriginalOwnerXuidHigh`];
       const low = weapon?.[`${active?.className}.m_OriginalOwnerXuidLow`];
+      const paintKit = weapon && readPaintKit(
+        weapon[`${active?.className}.m_AttributeManager.m_Item.m_NetworkedDynamicAttributes.m_Attributes`],
+        weapon[`${active?.className}.m_nFallbackPaintKit`],
+      );
       let owner = ownership.get(slot);
       if (!owner || high !== owner.high || low !== owner.low) {
         owner = { high, low, id: originalOwner(high, low) };
@@ -302,7 +306,7 @@ export function createFrameReader(emit: (frame: SandboxFrame) => void): Reader {
         buttons: buttons.get(slot),
         hasHelmet: pawn.hasHelmet, hasDefuser: pawn.hasDefuser, hasBomb: Boolean(c4), alive,
         activeWeapon: active?.name ?? '', money: p.money, kills: p.kills,
-        weaponDefIndex: active?.defindex, weaponAction, viewmodel,
+        weaponDefIndex: active?.defindex, paintKit, weaponAction, viewmodel,
         loadout: alive && inventory ? loadouts.read(slot, inventory.items) : undefined,
         weaponOwner: owner.id && owner.id !== steamId ? controllers.find(c => c.steamId === owner.id)?.name : undefined,
         placeName: props?.['CCSPlayerPawn.m_szLastPlaceName'] || undefined,

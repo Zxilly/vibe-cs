@@ -168,11 +168,16 @@
 .rig-menu select { flex: 1; min-width: 0; background: #252935; border: 0; padding: 9px; color: white; }
 .rig-menu label { position: relative; cursor: pointer; }
 .rig-menu .watch-primary:focus-within { outline: 2px solid white; }
-.rig-menu input { position: absolute; inset: 0; width: 100%; cursor: pointer; opacity: 0; }
+.rig-menu input[type=file] { position: absolute; inset: 0; width: 100%; cursor: pointer; opacity: 0; }
+.rig-remember { display: flex; align-items: center; gap: 8px; color: var(--ink); }
+.rig-remember input { width: 16px; height: 16px; accent-color: var(--accent); }
+.rig-remember:has(:disabled) { opacity: .6; }
 .rig-menu strong { color: white; }
 .rig-menu [role=alert] { color: #ff9a82; }
 .rig-binding { border-top: 1px solid #ffffff20; padding-top: 8px; }
-.rig-binding span { flex: 1; min-width: 0; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.rig-binding > span { flex: 1; min-width: 0; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.rig-binding em { margin-inline: 6px 3px; font-size: 11px; font-style: normal; color: #9ed5bf; }
+.rig-binding [role=alert] { display: block; white-space: normal; }
 .rig-binding small { display: block; color: var(--accent); }
 .watch-primary { padding: 8px 16px; border-radius: 7px; background: var(--accent); color: #091b16; font-weight: 650; justify-content: center; }
 .watch-header .page-signal { margin: 10px var(--gap) 0; max-width: calc(100% - 2 * var(--gap)); }

@@ -225,7 +225,7 @@ msgstr "仍然关联"
 msgid "低"
 msgstr "低"
 
-#: src/components/RigMenu.tsx:84
+#: src/components/RigMenu.tsx:174
 msgid "使用待机动画"
 msgstr "使用待机动画"
 
@@ -312,7 +312,7 @@ msgstr "击杀 {kills}，助攻 {assists}，阵亡 {deaths}"
 msgid "切换到独立播放，将两边暂停在同一事件，再点「对齐此刻」。"
 msgstr "切换到独立播放，将两边暂停在同一事件，再点「对齐此刻」。"
 
-#: src/components/RigMenu.tsx:45
+#: src/components/RigMenu.tsx:99
 msgid "切枪"
 msgstr "切枪"
 
@@ -376,7 +376,7 @@ msgstr "双屏"
 msgid "反恐精英出生点"
 msgstr "反恐精英出生点"
 
-#: src/components/RigMenu.tsx:92
+#: src/components/RigMenu.tsx:194
 #: src/components/SourcePanel.tsx:102
 msgid "取消"
 msgstr "取消"
@@ -463,6 +463,10 @@ msgstr "在扩展程序设置里允许用户脚本，然后安装下方脚本。
 #: src/components/SourcePanel.tsx:287
 msgid "在此浏览器记住这个 Demo 和视频"
 msgstr "在此浏览器记住这个 Demo 和视频"
+
+#: src/components/RigMenu.tsx:186
+msgid "在此设备上记住"
+msgstr "在此设备上记住"
 
 #: src/components/TopBar.tsx:140
 msgid "在视频页直接打开沙盘，或让独立播放器与 Demo 同步。"
@@ -582,6 +586,10 @@ msgstr "屋顶"
 msgid "左手"
 msgstr "左手"
 
+#: src/components/RigMenu.tsx:216
+msgid "已保存"
+msgstr "已保存"
+
 #: src/components/ControlDock.tsx:118
 msgid "已在此浏览器记住录像和偏移"
 msgstr "已在此浏览器记住录像和偏移"
@@ -612,7 +620,11 @@ msgstr "已阵亡"
 msgid "平台"
 msgstr "平台"
 
-#: src/components/RigMenu.tsx:94
+#: src/components/RigMenu.tsx:191
+msgid "应用后将删除已保存的默认模型，本次选择仅在当前页面使用。"
+msgstr "应用后将删除已保存的默认模型，本次选择仅在当前页面使用。"
+
+#: src/components/RigMenu.tsx:196
 msgid "应用模型"
 msgstr "应用模型"
 
@@ -628,7 +640,7 @@ msgstr "开启剖切"
 msgid "开启导播时跟随目标所在楼层，关闭导播时显示全图"
 msgstr "开启导播时跟随目标所在楼层，关闭导播时显示全图"
 
-#: src/components/RigMenu.tsx:45
+#: src/components/RigMenu.tsx:99
 msgid "开火"
 msgstr "开火"
 
@@ -652,7 +664,7 @@ msgstr "当前进度之前暂无事件"
 msgid "影院"
 msgstr "影院"
 
-#: src/components/RigMenu.tsx:45
+#: src/components/RigMenu.tsx:99
 msgid "待机"
 msgstr "待机"
 
@@ -731,7 +743,7 @@ msgstr "拱门"
 msgid "按键"
 msgstr "按键"
 
-#: src/components/RigMenu.tsx:45
+#: src/components/RigMenu.tsx:99
 msgid "换弹"
 msgstr "换弹"
 
@@ -764,7 +776,7 @@ msgstr "放大视频"
 msgid "放大雷达"
 msgstr "放大雷达"
 
-#: src/components/RigMenu.tsx:39
+#: src/components/RigMenu.tsx:90
 msgid "文件超过 128 MiB。"
 msgstr "文件超过 128 MiB。"
 
@@ -806,15 +818,27 @@ msgstr "新加坡 Major A"
 msgid "新加坡 Major B"
 msgstr "新加坡 Major B"
 
+#: src/components/RigMenu.tsx:96
+msgid "无法保存模型，请检查存储权限和剩余空间，或取消勾选后重试。"
+msgstr "无法保存模型，请检查存储权限和剩余空间，或取消勾选后重试。"
+
 #: src/components/SourcePanel.tsx:280
 msgid "无法删除已保存的关联"
 msgstr "无法删除已保存的关联"
+
+#: src/components/RigMenu.tsx:97
+msgid "无法删除本地模型，请检查存储权限后重试。"
+msgstr "无法删除本地模型，请检查存储权限后重试。"
 
 #: src/components/AnalysisTools.tsx:139
 msgid "无法复制，请改用保存战术图"
 msgstr "无法复制，请改用保存战术图"
 
-#: src/components/RigMenu.tsx:41
+#: src/components/RigMenu.tsx:95
+msgid "无法读取本地模型，请重新选择 GLB。"
+msgstr "无法读取本地模型，请重新选择 GLB。"
+
+#: src/components/RigMenu.tsx:92
 msgid "无法读取此文件，请选择 GLB 2.0 模型。"
 msgstr "无法读取此文件，请选择 GLB 2.0 模型。"
 
@@ -823,7 +847,7 @@ msgstr "无法读取此文件，请选择 GLB 2.0 模型。"
 msgid "时移延迟与对齐"
 msgstr "时移延迟与对齐"
 
-#: src/components/RigMenu.tsx:117
+#: src/components/RigMenu.tsx:221
 msgid "映射动作"
 msgstr "映射动作"
 
@@ -896,7 +920,7 @@ msgstr "桥"
 msgid "梯子"
 msgstr "梯子"
 
-#: src/components/RigMenu.tsx:45
+#: src/components/RigMenu.tsx:99
 msgid "检视"
 msgstr "检视"
 
@@ -908,9 +932,13 @@ msgstr "楼上"
 msgid "楼梯"
 msgstr "楼梯"
 
-#: src/components/RigMenu.tsx:42
+#: src/components/RigMenu.tsx:93
 msgid "模型中没有可用的蒙皮或骨骼。"
 msgstr "模型中没有可用的蒙皮或骨骼。"
+
+#: src/components/RigMenu.tsx:189
+msgid "模型和动作映射保存在此浏览器，下次持有这把武器时自动载入。"
+msgstr "模型和动作映射保存在此浏览器，下次持有这把武器时自动载入。"
 
 #: src/components/SourcePanel.tsx:314
 msgid "正在使用原站播放器"
@@ -999,6 +1027,10 @@ msgstr "油猴桥接已连接"
 #: src/components/Callout.tsx:75
 msgid "洞穴"
 msgstr "洞穴"
+
+#: src/components/RigMenu.tsx:228
+msgid "浏览器存储不可用，模型仅在当前页面使用。"
+msgstr "浏览器存储不可用，模型仅在当前页面使用。"
 
 #: src/components/SourcePanel.tsx:172
 msgid "浏览器无法保存，请取消记住后重试"
@@ -1113,11 +1145,11 @@ msgstr "神殿"
 msgid "秘密通道"
 msgstr "秘密通道"
 
-#: src/components/RigMenu.tsx:120
+#: src/components/RigMenu.tsx:224
 msgid "移除模型"
 msgstr "移除模型"
 
-#: src/components/RigMenu.tsx:73
+#: src/components/RigMenu.tsx:163
 #: src/components/TopBar.tsx:101
 #: src/components/TopBar.tsx:102
 msgid "第一人称模型"
@@ -1149,7 +1181,7 @@ msgstr "等待选手数据"
 msgid "粘贴视频、直播链接或 BV 号"
 msgstr "粘贴视频、直播链接或 BV 号"
 
-#: src/components/RigMenu.tsx:99
+#: src/components/RigMenu.tsx:201
 msgid "绑定武器"
 msgstr "绑定武器"
 
@@ -1244,11 +1276,11 @@ msgstr "请使用完整房间号，或安装联动脚本解析短号。"
 msgid "请使用平台播放器的控制栏"
 msgstr "请使用平台播放器的控制栏"
 
-#: src/components/RigMenu.tsx:40
+#: src/components/RigMenu.tsx:91
 msgid "请把贴图和缓冲区嵌入 GLB 文件。"
 msgstr "请把贴图和缓冲区嵌入 GLB 文件。"
 
-#: src/components/RigMenu.tsx:43
+#: src/components/RigMenu.tsx:94
 msgid "请检查动画轨道，至少需要一个有名称的待机动作。"
 msgstr "请检查动画轨道，至少需要一个有名称的待机动作。"
 
@@ -1304,13 +1336,13 @@ msgstr "跟随选手"
 msgid "车库"
 msgstr "车库"
 
-#: src/components/RigMenu.tsx:103
-#: src/components/RigMenu.tsx:104
+#: src/components/RigMenu.tsx:205
+#: src/components/RigMenu.tsx:206
 msgid "载入 GLB"
 msgstr "载入 GLB"
 
-#: src/components/RigMenu.tsx:94
-#: src/components/RigMenu.tsx:103
+#: src/components/RigMenu.tsx:196
+#: src/components/RigMenu.tsx:205
 msgid "载入中"
 msgstr "载入中"
 
@@ -1374,11 +1406,11 @@ msgstr "选择 .dem"
 msgid "选择地图"
 msgstr "选择地图"
 
-#: src/components/RigMenu.tsx:97
-msgid "选择带手臂、武器和待机动画的蒙皮 GLB。文件仅在当前页面使用。"
-msgstr "选择带手臂、武器和待机动画的蒙皮 GLB。文件仅在当前页面使用。"
+#: src/components/RigMenu.tsx:199
+msgid "选择带手臂、武器和待机动画的蒙皮 GLB。默认仅在当前页面使用。"
+msgstr "选择带手臂、武器和待机动画的蒙皮 GLB。默认仅在当前页面使用。"
 
-#: src/components/RigMenu.tsx:84
+#: src/components/RigMenu.tsx:174
 msgid "选择待机动画"
 msgstr "选择待机动画"
 

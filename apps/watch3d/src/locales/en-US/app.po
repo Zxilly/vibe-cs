@@ -225,7 +225,7 @@ msgstr "Link anyway"
 msgid "低"
 msgstr "Low"
 
-#: src/components/RigMenu.tsx:84
+#: src/components/RigMenu.tsx:174
 msgid "使用待机动画"
 msgstr "Use idle"
 
@@ -312,7 +312,7 @@ msgstr "{kills} kills, {assists} assists, {deaths} deaths"
 msgid "切换到独立播放，将两边暂停在同一事件，再点「对齐此刻」。"
 msgstr "Turn off sync, pause both at the same event, then click Align now."
 
-#: src/components/RigMenu.tsx:45
+#: src/components/RigMenu.tsx:99
 msgid "切枪"
 msgstr "Draw"
 
@@ -376,7 +376,7 @@ msgstr "Side by side"
 msgid "反恐精英出生点"
 msgstr "CT Spawn"
 
-#: src/components/RigMenu.tsx:92
+#: src/components/RigMenu.tsx:194
 #: src/components/SourcePanel.tsx:102
 msgid "取消"
 msgstr "Cancel"
@@ -463,6 +463,10 @@ msgstr "Allow user scripts in the extension settings, then install the script be
 #: src/components/SourcePanel.tsx:287
 msgid "在此浏览器记住这个 Demo 和视频"
 msgstr "Remember this demo and video in this browser"
+
+#: src/components/RigMenu.tsx:186
+msgid "在此设备上记住"
+msgstr "Remember on this device"
 
 #: src/components/TopBar.tsx:140
 msgid "在视频页直接打开沙盘，或让独立播放器与 Demo 同步。"
@@ -582,6 +586,10 @@ msgstr "Roofs"
 msgid "左手"
 msgstr "Left"
 
+#: src/components/RigMenu.tsx:216
+msgid "已保存"
+msgstr "Saved"
+
 #: src/components/ControlDock.tsx:118
 msgid "已在此浏览器记住录像和偏移"
 msgstr "Video and offset saved in this browser"
@@ -612,7 +620,11 @@ msgstr "Dead"
 msgid "平台"
 msgstr "Deck"
 
-#: src/components/RigMenu.tsx:94
+#: src/components/RigMenu.tsx:191
+msgid "应用后将删除已保存的默认模型，本次选择仅在当前页面使用。"
+msgstr "Applying this change removes the saved default. This model will only be used in the current tab."
+
+#: src/components/RigMenu.tsx:196
 msgid "应用模型"
 msgstr "Apply model"
 
@@ -628,7 +640,7 @@ msgstr "Enable cutaway"
 msgid "开启导播时跟随目标所在楼层，关闭导播时显示全图"
 msgstr "Follow the target’s floor in Director mode, or show all floors when it’s off."
 
-#: src/components/RigMenu.tsx:45
+#: src/components/RigMenu.tsx:99
 msgid "开火"
 msgstr "Fire"
 
@@ -652,7 +664,7 @@ msgstr "No events yet at this point in the replay."
 msgid "影院"
 msgstr "Cinema"
 
-#: src/components/RigMenu.tsx:45
+#: src/components/RigMenu.tsx:99
 msgid "待机"
 msgstr "Idle"
 
@@ -731,7 +743,7 @@ msgstr "Arch"
 msgid "按键"
 msgstr "Inputs"
 
-#: src/components/RigMenu.tsx:45
+#: src/components/RigMenu.tsx:99
 msgid "换弹"
 msgstr "Reload"
 
@@ -764,7 +776,7 @@ msgstr "Enlarge video"
 msgid "放大雷达"
 msgstr "Expand radar"
 
-#: src/components/RigMenu.tsx:39
+#: src/components/RigMenu.tsx:90
 msgid "文件超过 128 MiB。"
 msgstr "The file exceeds 128 MiB."
 
@@ -806,15 +818,27 @@ msgstr "Singapore Major A"
 msgid "新加坡 Major B"
 msgstr "Singapore Major B"
 
+#: src/components/RigMenu.tsx:96
+msgid "无法保存模型，请检查存储权限和剩余空间，或取消勾选后重试。"
+msgstr "Could not save the model. Check storage permissions and free space, or uncheck the box and try again."
+
 #: src/components/SourcePanel.tsx:280
 msgid "无法删除已保存的关联"
 msgstr "Could not remove the saved link."
+
+#: src/components/RigMenu.tsx:97
+msgid "无法删除本地模型，请检查存储权限后重试。"
+msgstr "Could not remove the model. Check storage permissions and try again."
 
 #: src/components/AnalysisTools.tsx:139
 msgid "无法复制，请改用保存战术图"
 msgstr "Could not copy. Try saving the tactical map."
 
-#: src/components/RigMenu.tsx:41
+#: src/components/RigMenu.tsx:95
+msgid "无法读取本地模型，请重新选择 GLB。"
+msgstr "Could not read the local model. Select the GLB file again."
+
+#: src/components/RigMenu.tsx:92
 msgid "无法读取此文件，请选择 GLB 2.0 模型。"
 msgstr "Unable to read this file. Choose a GLB 2.0 model."
 
@@ -823,7 +847,7 @@ msgstr "Unable to read this file. Choose a GLB 2.0 model."
 msgid "时移延迟与对齐"
 msgstr "Delay and sync"
 
-#: src/components/RigMenu.tsx:117
+#: src/components/RigMenu.tsx:221
 msgid "映射动作"
 msgstr "Map actions"
 
@@ -896,7 +920,7 @@ msgstr "Bridge"
 msgid "梯子"
 msgstr "Ladder"
 
-#: src/components/RigMenu.tsx:45
+#: src/components/RigMenu.tsx:99
 msgid "检视"
 msgstr "Inspect"
 
@@ -908,9 +932,13 @@ msgstr "Upstairs"
 msgid "楼梯"
 msgstr "Stairs"
 
-#: src/components/RigMenu.tsx:42
+#: src/components/RigMenu.tsx:93
 msgid "模型中没有可用的蒙皮或骨骼。"
 msgstr "This model has no usable skinned mesh or skeleton."
+
+#: src/components/RigMenu.tsx:189
+msgid "模型和动作映射保存在此浏览器，下次持有这把武器时自动载入。"
+msgstr "This browser saves the model and animation assignments and loads them the next time you equip this weapon."
 
 #: src/components/SourcePanel.tsx:314
 msgid "正在使用原站播放器"
@@ -999,6 +1027,10 @@ msgstr "Bridge connected"
 #: src/components/Callout.tsx:75
 msgid "洞穴"
 msgstr "Cave"
+
+#: src/components/RigMenu.tsx:228
+msgid "浏览器存储不可用，模型仅在当前页面使用。"
+msgstr "Browser storage is unavailable. Models will only be used in the current tab."
 
 #: src/components/SourcePanel.tsx:172
 msgid "浏览器无法保存，请取消记住后重试"
@@ -1113,11 +1145,11 @@ msgstr "Temple"
 msgid "秘密通道"
 msgstr "Secret"
 
-#: src/components/RigMenu.tsx:120
+#: src/components/RigMenu.tsx:224
 msgid "移除模型"
 msgstr "Remove model"
 
-#: src/components/RigMenu.tsx:73
+#: src/components/RigMenu.tsx:163
 #: src/components/TopBar.tsx:101
 #: src/components/TopBar.tsx:102
 msgid "第一人称模型"
@@ -1149,7 +1181,7 @@ msgstr "Waiting for player data"
 msgid "粘贴视频、直播链接或 BV 号"
 msgstr "Paste a video or stream URL, or BV ID"
 
-#: src/components/RigMenu.tsx:99
+#: src/components/RigMenu.tsx:201
 msgid "绑定武器"
 msgstr "Weapon binding"
 
@@ -1244,11 +1276,11 @@ msgstr "Use the full room ID or install the bridge to resolve short IDs."
 msgid "请使用平台播放器的控制栏"
 msgstr "Use the original player controls"
 
-#: src/components/RigMenu.tsx:40
+#: src/components/RigMenu.tsx:91
 msgid "请把贴图和缓冲区嵌入 GLB 文件。"
 msgstr "Embed all textures and buffers in the GLB file."
 
-#: src/components/RigMenu.tsx:43
+#: src/components/RigMenu.tsx:94
 msgid "请检查动画轨道，至少需要一个有名称的待机动作。"
 msgstr "Check the animation tracks. Assign a named clip to idle."
 
@@ -1304,13 +1336,13 @@ msgstr "Follow player"
 msgid "车库"
 msgstr "Garage"
 
-#: src/components/RigMenu.tsx:103
-#: src/components/RigMenu.tsx:104
+#: src/components/RigMenu.tsx:205
+#: src/components/RigMenu.tsx:206
 msgid "载入 GLB"
 msgstr "Load GLB"
 
-#: src/components/RigMenu.tsx:94
-#: src/components/RigMenu.tsx:103
+#: src/components/RigMenu.tsx:196
+#: src/components/RigMenu.tsx:205
 msgid "载入中"
 msgstr "Loading"
 
@@ -1374,11 +1406,11 @@ msgstr "Choose .dem"
 msgid "选择地图"
 msgstr "Select map"
 
-#: src/components/RigMenu.tsx:97
-msgid "选择带手臂、武器和待机动画的蒙皮 GLB。文件仅在当前页面使用。"
-msgstr "Choose a skinned GLB with arms, a weapon and an idle clip. Your file stays in this tab."
+#: src/components/RigMenu.tsx:199
+msgid "选择带手臂、武器和待机动画的蒙皮 GLB。默认仅在当前页面使用。"
+msgstr "Choose a skinned GLB with arms, a weapon and an idle animation. By default, it stays in this tab."
 
-#: src/components/RigMenu.tsx:84
+#: src/components/RigMenu.tsx:174
 msgid "选择待机动画"
 msgstr "Choose idle clip"
 

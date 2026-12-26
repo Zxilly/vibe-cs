@@ -165,6 +165,12 @@ impl Cs2AssetStore {
             .ok_or_else(|| SourceAssetError::EntryNotFound("pak01_dir.vpk".to_owned()))
     }
 
+    /// Reads an arbitrary normalized virtual entry from the active actor source
+    /// (local VPK or browser worker reader).
+    pub fn read_actor_entry(&self, path: &str) -> Result<Vec<u8>> {
+        self.actor_package()?.read(path)
+    }
+
     /// The optional core package, inside the installation the user opened.
     pub fn engine_package_path(&self) -> Result<Option<PathBuf>> {
         let Some(game) = self.game_root() else {

@@ -23,10 +23,11 @@ pub(crate) use light::{
     read_vtex_volume,
 };
 pub(crate) use material::{
-    decode_model_rg, decode_vtex_atlas_chain, decode_vtex_linear_chain, mask_chain, material_chain,
+    decode_model_rg, decode_vtex_atlas_chain, decode_vtex_colour_bounded, decode_vtex_linear_chain,
+    mask_chain, material_chain, vtex_reflectivity,
 };
 pub use material::{decode_vtex_mask_chain, decode_vtex_mip_chain};
-pub use repack::repack_vtex;
+pub use repack::{repack_vtex, repack_vtex_with_webp};
 
 const EXTRA_ENTRY_LENGTH: usize = 12;
 const TEXTURE_HEADER_LENGTH: usize = 40;
@@ -114,6 +115,7 @@ enum MipCompression {
     None,
     Lz4,
     Zstd,
+    WebP,
 }
 
 #[derive(Debug, Clone, Copy)]

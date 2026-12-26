@@ -9,6 +9,7 @@ license.workspace = true
 bytemuck.workspace = true
 crc32fast = "1.5.3"
 flate2 = "1.1.10"
+image-webp = "0.2.4"
 lz4_flex.workspace = true
 # Without the default `simd` feature the crate compiles no unsafe code.
 meshoptimizer-rs = { version = "0.2.20", default-features = false, features = ["std"] }
@@ -25,6 +26,7 @@ zstd = "0.14.3"
 hex.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
+webp = "0.3.1"
 
 [lints]
 workspace = true

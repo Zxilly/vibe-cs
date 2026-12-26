@@ -11,7 +11,7 @@ use super::{
     surface_features,
 };
 use crate::{
-    AlphaMode, Encoding, NativeAlphaMode, NativeTexture, Result, decode_vtex_mip_chain,
+    AlphaMode, Encoding, NativeAlphaMode, NativeTexture, Result,
     material::{self, ResolvedMaterial},
     native_actors::{
         Source, VIEWMODEL_EDGE, model_invalid,
@@ -94,7 +94,7 @@ pub(super) fn material_of(
     let distance_contrast =
         if surface.shader == "csgo_character" && params.enabled("F_DISTANCE_CONTRAST_ADJUSTMENT") {
             let average_albedo = match &surface.color_texture {
-                Some(path) => decode_vtex_mip_chain(&source.read(path)?, 4)?.reflectivity,
+                Some(path) => crate::vtex::vtex_reflectivity(&source.read(path)?)?,
                 None => [1.0; 3],
             };
             let exposure = params.vector("g_fDistanceContrastExposure", [0.6])[0];

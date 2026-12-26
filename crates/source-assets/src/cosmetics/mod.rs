@@ -10,8 +10,8 @@ use crate::{
     decode_vtex_to_browser_image_with_limits,
 };
 
-use catalog::{build_catalog, resolve_path};
 pub(crate) use catalog::item_schema;
+use catalog::{build_catalog, resolve_path};
 pub(crate) use keyvalues::{KvValue, decode_catalog_text, parse_key_values};
 
 pub(crate) const ITEMS_GAME_PATH: &str = "scripts/items/items_game.txt";

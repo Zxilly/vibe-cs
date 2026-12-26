@@ -1,12 +1,12 @@
-//! Repacks compiled 2D `.vtex_c` textures to a bounded maximum dimension with
-//! Zstd-compressed mip payloads, preserving valid Source 2 resource framing.
+//! Repacks compiled 2D `.vtex_c` textures to a single bounded mip level with
+//! Zstd or WebP payload compression, preserving valid Source 2 resource framing.
 
 use crate::{Result, SourceAssetError};
 
 use super::{
     EXTRA_COMPRESSED_MIP_SIZE, EXTRA_ENTRY_LENGTH, EXTRA_METADATA, FLAG_CUBE_TEXTURE,
     FLAG_TEXTURE_ARRAY, FLAG_VOLUME_TEXTURE, FLAG_YCOCG_DXT5, Shape, TEXTURE_HEADER_LENGTH,
-    VtexDecodeLimits, VtexMip,
+    TextureMetadata, VtexDecodeLimits, VtexMip,
     browser::decode_material_pixels,
     header::{parse_resource, parse_texture_metadata, read_mip, validate_payload_length},
     material::bounded_level,
@@ -16,6 +16,7 @@ const RESOURCE_HEADER_LENGTH: usize = 16;
 const BLOCK_ENTRY_LENGTH: usize = 12;
 const RESOURCE_HEADER_VERSION: u16 = 12;
 const COMPRESSION_ZSTD: u32 = 2;
+const COMPRESSION_WEBP: u32 = 3;
 const FORMAT_RGBA8888: u8 = 4;
 const FORMAT_BC7: u8 = 20;
 const FORMAT_BC4: u8 = 27;
@@ -81,55 +82,141 @@ fn encode_bc4(width: u32, height: u32, pixels: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Trims upper mip levels larger than `max_edge` (downsampling single-mip BC7
-/// and BC4 textures when needed) and re-compresses kept mip payloads with Zstd
-/// inside a valid compiled `.vtex_c` container.
-///
-/// Non-flat textures (cube, volume, array, or sprite-sheet textures) are
-/// returned unchanged.
+fn select_level(texture: &TextureMetadata, max_edge: u32) -> u8 {
+    let mut selected: u8 = 0;
+    while selected + 1 < texture.mip_levels {
+        let cur_w = u32::from((texture.width >> selected).max(1));
+        let cur_h = u32::from((texture.height >> selected).max(1));
+        if cur_w.max(cur_h) <= max_edge {
+            break;
+        }
+        selected += 1;
+    }
+    selected
+}
+
+#[allow(clippy::too_many_arguments, reason = "compiled VTEX header fields")]
+fn write_single_mip_vtex(
+    texture: &TextureMetadata,
+    width: u16,
+    height: u16,
+    actual_width: u16,
+    actual_height: u16,
+    format: u8,
+    compression_flag: u32,
+    payload: &[u8],
+) -> Result<Vec<u8>> {
+    let need_metadata =
+        actual_width != width || actual_height != height || texture.motion_vector_distance != 0;
+    let extra_count: usize = if need_metadata { 2 } else { 1 };
+    let comp_payload_size = 12 + 4;
+    let meta_payload_size = if need_metadata { 8 } else { 0 };
+    let data_block_len = TEXTURE_HEADER_LENGTH
+        + extra_count * EXTRA_ENTRY_LENGTH
+        + comp_payload_size
+        + meta_payload_size;
+    let declared_size = RESOURCE_HEADER_LENGTH + BLOCK_ENTRY_LENGTH + data_block_len;
+    let total_size = declared_size + payload.len();
+
+    let overflow = || SourceAssetError::ArithmeticOverflow("repacked texture header");
+    let to_u32 = |value: usize| u32::try_from(value).map_err(|_| overflow());
+    let mip_len_i32 = |value: usize| i32::try_from(value).map_err(|_| overflow());
+
+    let mut out = Vec::with_capacity(total_size);
+    // Resource header (16 bytes)
+    out.extend_from_slice(&to_u32(declared_size)?.to_le_bytes());
+    out.extend_from_slice(&RESOURCE_HEADER_VERSION.to_le_bytes());
+    out.extend_from_slice(&1_u16.to_le_bytes());
+    out.extend_from_slice(&8_u32.to_le_bytes());
+    out.extend_from_slice(&1_u32.to_le_bytes());
+
+    // Block directory entry (12 bytes)
+    out.extend_from_slice(b"DATA");
+    out.extend_from_slice(&8_u32.to_le_bytes());
+    out.extend_from_slice(&to_u32(data_block_len)?.to_le_bytes());
+
+    // Texture header (40 bytes)
+    out.extend_from_slice(&1_u16.to_le_bytes());
+    out.extend_from_slice(&texture.flags.to_le_bytes());
+    for channel in texture.reflectivity {
+        out.extend_from_slice(&channel.to_bits().to_le_bytes());
+    }
+    out.extend_from_slice(&0_u32.to_le_bytes());
+    out.extend_from_slice(&width.to_le_bytes());
+    out.extend_from_slice(&height.to_le_bytes());
+    out.extend_from_slice(&texture.depth.to_le_bytes());
+    out.push(format);
+    out.push(1); // single mip level
+    out.extend_from_slice(&0_u32.to_le_bytes());
+    out.extend_from_slice(&8_u32.to_le_bytes());
+    out.extend_from_slice(&to_u32(extra_count)?.to_le_bytes());
+
+    let table_start = RESOURCE_HEADER_LENGTH + BLOCK_ENTRY_LENGTH + TEXTURE_HEADER_LENGTH;
+    let payloads_start = table_start + extra_count * EXTRA_ENTRY_LENGTH;
+
+    // Entry 0: EXTRA_COMPRESSED_MIP_SIZE
+    let entry0_rel_field = table_start + 4;
+    out.extend_from_slice(&EXTRA_COMPRESSED_MIP_SIZE.to_le_bytes());
+    out.extend_from_slice(&to_u32(payloads_start - entry0_rel_field)?.to_le_bytes());
+    out.extend_from_slice(&to_u32(comp_payload_size)?.to_le_bytes());
+
+    if need_metadata {
+        let entry1_rel_field = table_start + EXTRA_ENTRY_LENGTH + 4;
+        let meta_payload_offset = payloads_start + comp_payload_size;
+        out.extend_from_slice(&EXTRA_METADATA.to_le_bytes());
+        out.extend_from_slice(&to_u32(meta_payload_offset - entry1_rel_field)?.to_le_bytes());
+        out.extend_from_slice(&to_u32(meta_payload_size)?.to_le_bytes());
+    }
+
+    // Payload 0: EXTRA_COMPRESSED_MIP_SIZE
+    out.extend_from_slice(&compression_flag.to_le_bytes());
+    out.extend_from_slice(&8_u32.to_le_bytes());
+    out.extend_from_slice(&1_u32.to_le_bytes());
+    out.extend_from_slice(&mip_len_i32(payload.len())?.to_le_bytes());
+
+    if need_metadata {
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&actual_width.to_le_bytes());
+        out.extend_from_slice(&actual_height.to_le_bytes());
+        out.extend_from_slice(&texture.motion_vector_distance.cast_unsigned().to_le_bytes());
+    }
+
+    debug_assert_eq!(out.len(), declared_size);
+    out.extend_from_slice(payload);
+    Ok(out)
+}
+
+/// Repacks a 2D `.vtex_c` texture down to a single mip level capped at
+/// `max_edge`, preserving block formats (downsampling oversized single-mip
+/// BC7/BC4 textures) and compressing the payload with Zstd.
 pub fn repack_vtex(bytes: &[u8], max_edge: u32, zstd_level: i32) -> Result<Vec<u8>> {
     let limits = VtexDecodeLimits::default();
     let data_block = parse_resource(bytes, limits)?;
     let Ok(texture) = parse_texture_metadata(bytes, data_block, limits, Shape::Flat) else {
         return Ok(bytes.to_vec());
     };
-    let arrangement = texture.flags & (FLAG_CUBE_TEXTURE | FLAG_VOLUME_TEXTURE | FLAG_TEXTURE_ARRAY);
+    let arrangement =
+        texture.flags & (FLAG_CUBE_TEXTURE | FLAG_VOLUME_TEXTURE | FLAG_TEXTURE_ARRAY);
     if arrangement != 0 || texture.depth != 1 || texture.sprite_sheet.is_some() {
         return Ok(bytes.to_vec());
     }
     validate_payload_length(bytes.len(), &texture)?;
 
-    let mut drop_levels: u8 = 0;
-    while drop_levels + 1 < texture.mip_levels {
-        let cur_w = u32::from((texture.width >> drop_levels).max(1));
-        let cur_h = u32::from((texture.height >> drop_levels).max(1));
-        if cur_w.max(cur_h) <= max_edge {
-            break;
-        }
-        drop_levels += 1;
-    }
-
-    let mut new_mip_levels = texture.mip_levels - drop_levels;
-    let mut new_width = (texture.width >> drop_levels).max(1);
-    let mut new_height = (texture.height >> drop_levels).max(1);
-    let mut new_actual_width = (texture.actual_width >> drop_levels).max(1).min(new_width);
-    let mut new_actual_height = (texture.actual_height >> drop_levels)
-        .max(1)
-        .min(new_height);
+    let selected = select_level(&texture, max_edge);
+    let mut new_width = (texture.width >> selected).max(1);
+    let mut new_height = (texture.height >> selected).max(1);
+    let mut new_actual_width = (texture.actual_width >> selected).max(1).min(new_width);
+    let mut new_actual_height = (texture.actual_height >> selected).max(1).min(new_height);
     let mut new_format = texture.format;
-    let mut downsampled = false;
 
-    let mut stored_mips: Vec<Vec<u8>> = Vec::with_capacity(usize::from(new_mip_levels));
-    if new_mip_levels == 1
-        && u32::from(new_width.max(new_height)) > max_edge
+    let raw = read_mip(bytes, &texture, selected)?;
+    let mip_raw: Vec<u8> = if u32::from(new_width.max(new_height)) > max_edge
         && texture.flags & FLAG_YCOCG_DXT5 == 0
         && matches!(texture.format, FORMAT_BC7 | FORMAT_BC4)
     {
-        let raw = read_mip(bytes, &texture, drop_levels)?;
         let (src_w, src_h) = (u32::from(new_width), u32::from(new_height));
-        let packed_raw = if texture.format == FORMAT_BC7 {
-            let decoded =
-                decode_material_pixels(FORMAT_BC7, src_w as usize, src_h as usize, &raw)?;
+        if texture.format == FORMAT_BC7 {
+            let decoded = decode_material_pixels(FORMAT_BC7, src_w as usize, src_h as usize, &raw)?;
             let shrunk = bounded_level::<4>(
                 &VtexMip {
                     width: src_w,
@@ -165,124 +252,121 @@ pub fn repack_vtex(bytes: &[u8], max_edge: u32, zstd_level: i32) -> Result<Vec<u
             new_height = u16::try_from(shrunk.height)
                 .map_err(|_| SourceAssetError::ArithmeticOverflow("repacked height"))?;
             encode_bc4(shrunk.width, shrunk.height, &shrunk.data)
-        };
-        new_actual_width = new_actual_width.min(new_width);
-        new_actual_height = new_actual_height.min(new_height);
-        new_mip_levels = 1;
-        downsampled = true;
-        let compressed = zstd::bulk::compress(&packed_raw, zstd_level)
-            .map_err(|error| SourceAssetError::TextureDecompression(error.to_string()))?;
-        if compressed.len() < packed_raw.len() {
-            stored_mips.push(compressed);
-        } else {
-            stored_mips.push(packed_raw);
         }
     } else {
-        for new_level in 0..new_mip_levels {
-            let orig_level = new_level + drop_levels;
-            let raw = read_mip(bytes, &texture, orig_level)?;
-            let compressed = zstd::bulk::compress(&raw, zstd_level)
-                .map_err(|error| SourceAssetError::TextureDecompression(error.to_string()))?;
-            if compressed.len() < raw.len() {
-                stored_mips.push(compressed);
-            } else {
-                stored_mips.push(raw.into_owned());
-            }
-        }
-    }
+        raw.into_owned()
+    };
+    new_actual_width = new_actual_width.min(new_width);
+    new_actual_height = new_actual_height.min(new_height);
 
-    let need_metadata = new_actual_width != new_width
-        || new_actual_height != new_height
-        || texture.motion_vector_distance != 0;
-    let extra_count: usize = if need_metadata { 2 } else { 1 };
-    let comp_payload_size = 12 + usize::from(new_mip_levels) * 4;
-    let meta_payload_size = if need_metadata { 8 } else { 0 };
-    let data_block_len =
-        TEXTURE_HEADER_LENGTH + extra_count * EXTRA_ENTRY_LENGTH + comp_payload_size + meta_payload_size;
-    let declared_size = RESOURCE_HEADER_LENGTH + BLOCK_ENTRY_LENGTH + data_block_len;
-    let payload_bytes: usize = stored_mips.iter().map(Vec::len).sum();
-    let total_size = declared_size + payload_bytes;
+    let compressed = zstd::bulk::compress(&mip_raw, zstd_level)
+        .map_err(|error| SourceAssetError::TextureDecompression(error.to_string()))?;
+    let payload = if compressed.len() < mip_raw.len() {
+        &compressed
+    } else {
+        &mip_raw
+    };
 
-    if drop_levels == 0 && !downsampled && total_size >= bytes.len() {
+    write_single_mip_vtex(
+        &texture,
+        new_width,
+        new_height,
+        new_actual_width,
+        new_actual_height,
+        new_format,
+        COMPRESSION_ZSTD,
+        payload,
+    )
+}
+
+/// Repacks a colour-only 2D `.vtex_c` texture to a single bounded RGBA8 mip
+/// compressed with WebP (`compression_flag = 3`). Falls back to [`repack_vtex`]
+/// for non-colour formats, tiny textures, or whenever Zstd is smaller.
+pub fn repack_vtex_with_webp(
+    bytes: &[u8],
+    max_edge: u32,
+    zstd_level: i32,
+    encode_webp: impl FnOnce(u32, u32, &[u8], bool) -> Result<Vec<u8>>,
+) -> Result<Vec<u8>> {
+    let limits = VtexDecodeLimits::default();
+    let data_block = parse_resource(bytes, limits)?;
+    let Ok(texture) = parse_texture_metadata(bytes, data_block, limits, Shape::Flat) else {
         return Ok(bytes.to_vec());
+    };
+    let arrangement =
+        texture.flags & (FLAG_CUBE_TEXTURE | FLAG_VOLUME_TEXTURE | FLAG_TEXTURE_ARRAY);
+    if arrangement != 0
+        || texture.depth != 1
+        || texture.sprite_sheet.is_some()
+        || texture.flags & FLAG_YCOCG_DXT5 != 0
+        || !matches!(texture.format, 1 | 2 | 4 | 20 | 28)
+    {
+        return repack_vtex(bytes, max_edge, zstd_level);
+    }
+    validate_payload_length(bytes.len(), &texture)?;
+
+    let selected = select_level(&texture, max_edge);
+    let mut new_width = (texture.width >> selected).max(1);
+    let mut new_height = (texture.height >> selected).max(1);
+    if new_width.max(new_height) < 16 {
+        return repack_vtex(bytes, max_edge, zstd_level);
     }
 
-    let overflow = || SourceAssetError::ArithmeticOverflow("repacked texture header");
-    let to_u32 = |value: usize| u32::try_from(value).map_err(|_| overflow());
-    let mip_len_i32 = |value: usize| i32::try_from(value).map_err(|_| overflow());
-
-    let mut out = Vec::with_capacity(total_size);
-    // Resource header (16 bytes)
-    out.extend_from_slice(&to_u32(declared_size)?.to_le_bytes());
-    out.extend_from_slice(&RESOURCE_HEADER_VERSION.to_le_bytes());
-    out.extend_from_slice(&1_u16.to_le_bytes());
-    out.extend_from_slice(&8_u32.to_le_bytes()); // block directory starts at offset 16 (8 + 8)
-    out.extend_from_slice(&1_u32.to_le_bytes()); // 1 block: DATA
-
-    // Block directory entry (12 bytes at offset 16..28)
-    out.extend_from_slice(b"DATA");
-    out.extend_from_slice(&8_u32.to_le_bytes()); // DATA starts at offset 28 (20 + 8)
-    out.extend_from_slice(&to_u32(data_block_len)?.to_le_bytes());
-
-    // Texture header (40 bytes at offset 28..68)
-    out.extend_from_slice(&1_u16.to_le_bytes()); // metadata version
-    out.extend_from_slice(&texture.flags.to_le_bytes());
-    for channel in texture.reflectivity {
-        out.extend_from_slice(&channel.to_bits().to_le_bytes());
-    }
-    out.extend_from_slice(&0_u32.to_le_bytes());
-    out.extend_from_slice(&new_width.to_le_bytes());
-    out.extend_from_slice(&new_height.to_le_bytes());
-    out.extend_from_slice(&texture.depth.to_le_bytes());
-    out.push(new_format);
-    out.push(new_mip_levels);
-    out.extend_from_slice(&0_u32.to_le_bytes());
-    out.extend_from_slice(&8_u32.to_le_bytes()); // extra_offset = 8 -> table immediately follows header
-    out.extend_from_slice(&to_u32(extra_count)?.to_le_bytes());
-
-    // Extra-data table
-    let table_start = RESOURCE_HEADER_LENGTH + BLOCK_ENTRY_LENGTH + TEXTURE_HEADER_LENGTH;
-    let payloads_start = table_start + extra_count * EXTRA_ENTRY_LENGTH;
-
-    // Entry 0: EXTRA_COMPRESSED_MIP_SIZE
-    let entry0_rel_field = table_start + 4;
-    out.extend_from_slice(&EXTRA_COMPRESSED_MIP_SIZE.to_le_bytes());
-    out.extend_from_slice(&to_u32(payloads_start - entry0_rel_field)?.to_le_bytes());
-    out.extend_from_slice(&to_u32(comp_payload_size)?.to_le_bytes());
-
-    if need_metadata {
-        // Entry 1: EXTRA_METADATA
-        let entry1_rel_field = table_start + EXTRA_ENTRY_LENGTH + 4;
-        let meta_payload_offset = payloads_start + comp_payload_size;
-        out.extend_from_slice(&EXTRA_METADATA.to_le_bytes());
-        out.extend_from_slice(&to_u32(meta_payload_offset - entry1_rel_field)?.to_le_bytes());
-        out.extend_from_slice(&to_u32(meta_payload_size)?.to_le_bytes());
+    let raw = read_mip(bytes, &texture, selected)?;
+    let decoded = decode_material_pixels(
+        texture.format,
+        usize::from(new_width),
+        usize::from(new_height),
+        &raw,
+    )?;
+    let rgba = if u32::from(new_width.max(new_height)) > max_edge {
+        let shrunk = bounded_level::<4>(
+            &VtexMip {
+                width: u32::from(new_width),
+                height: u32::from(new_height),
+                data: decoded,
+            },
+            max_edge,
+        );
+        new_width = u16::try_from(shrunk.width)
+            .map_err(|_| SourceAssetError::ArithmeticOverflow("repacked width"))?;
+        new_height = u16::try_from(shrunk.height)
+            .map_err(|_| SourceAssetError::ArithmeticOverflow("repacked height"))?;
+        shrunk.data
+    } else {
+        decoded
+    };
+    let has_alpha = rgba.as_chunks::<4>().0.iter().any(|&[_, _, _, a]| a != 255);
+    let webp_bytes = encode_webp(
+        u32::from(new_width),
+        u32::from(new_height),
+        &rgba,
+        has_alpha,
+    )?;
+    if webp_bytes.len() >= rgba.len() {
+        return repack_vtex(bytes, max_edge, zstd_level);
     }
 
-    // Payload 0: EXTRA_COMPRESSED_MIP_SIZE
-    out.extend_from_slice(&COMPRESSION_ZSTD.to_le_bytes());
-    out.extend_from_slice(&8_u32.to_le_bytes()); // sizes immediately follow the 12-byte header
-    out.extend_from_slice(&u32::from(new_mip_levels).to_le_bytes());
-    for mip in &stored_mips {
-        out.extend_from_slice(&mip_len_i32(mip.len())?.to_le_bytes());
-    }
+    let new_actual_width = (texture.actual_width >> selected).max(1).min(new_width);
+    let new_actual_height = (texture.actual_height >> selected).max(1).min(new_height);
+    let webp_vtex = write_single_mip_vtex(
+        &texture,
+        new_width,
+        new_height,
+        new_actual_width,
+        new_actual_height,
+        FORMAT_RGBA8888,
+        COMPRESSION_WEBP,
+        &webp_bytes,
+    )?;
 
-    if need_metadata {
-        // Payload 1: EXTRA_METADATA
-        out.extend_from_slice(&0_u16.to_le_bytes());
-        out.extend_from_slice(&new_actual_width.to_le_bytes());
-        out.extend_from_slice(&new_actual_height.to_le_bytes());
-        out.extend_from_slice(&texture.motion_vector_distance.cast_unsigned().to_le_bytes());
-    }
-
-    debug_assert_eq!(out.len(), declared_size);
-
-    // Mip payloads, smallest level first
-    for mip in stored_mips.iter().rev() {
-        out.extend_from_slice(mip);
-    }
-
-    Ok(out)
+    // Keep whichever is smaller (rarely, tiny solid-colour textures compress better as BC7+Zstd).
+    let zstd_vtex = repack_vtex(bytes, max_edge, zstd_level)?;
+    Ok(if webp_vtex.len() < zstd_vtex.len() {
+        webp_vtex
+    } else {
+        zstd_vtex
+    })
 }
 
 #[cfg(test)]
@@ -351,9 +435,9 @@ mod tests {
             let w = usize::from((width >> level).max(1));
             let h = usize::from((height >> level).max(1));
             let mut data = vec![0_u8; w * h * 4];
-            for (idx, chunk) in data.chunks_exact_mut(4).enumerate() {
-                chunk[0] = ((idx + usize::from(level) * 31) % 256) as u8;
-                chunk[1] = ((idx * 3 + usize::from(level) * 17) % 256) as u8;
+            for (idx, chunk) in data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                chunk[0] = u8::try_from((idx + usize::from(level) * 31) % 256).unwrap();
+                chunk[1] = u8::try_from((idx * 3 + usize::from(level) * 17) % 256).unwrap();
                 chunk[2] = 128;
                 chunk[3] = 255;
             }
@@ -363,7 +447,7 @@ mod tests {
     }
 
     #[test]
-    fn repacks_and_trims_upper_mips_bit_for_bit() {
+    fn repacks_to_single_top_mip_bit_for_bit() {
         let original = make_rgba_vtex(64, 32, 6, None);
         let trimmed = repack_vtex(&original, 16, 3).unwrap();
         assert!(trimmed.len() < original.len());
@@ -373,9 +457,9 @@ mod tests {
         assert_eq!(orig_level, trimmed_level);
         assert_eq!((trimmed_level.width, trimmed_level.height), (16, 8));
 
-        let orig_chain = decode_vtex_mip_chain(&original, 16).unwrap();
         let trimmed_chain = decode_vtex_mip_chain(&trimmed, 16).unwrap();
-        assert_eq!(orig_chain, trimmed_chain);
+        assert_eq!(trimmed_chain.mips.len(), 1);
+        assert_eq!(trimmed_chain.mips[0].data, orig_level.data);
     }
 
     #[test]
@@ -387,22 +471,14 @@ mod tests {
         let meta = parse_texture_metadata(&trimmed, block, limits, Shape::Flat).unwrap();
         assert_eq!((meta.width, meta.height), (16, 8));
         assert_eq!((meta.actual_width, meta.actual_height), (15, 7));
-    }
-
-    #[test]
-    fn preserves_single_mip_rgba_texture_even_above_cap() {
-        let original = make_rgba_vtex(32, 32, 1, None);
-        let repacked = repack_vtex(&original, 8, 3).unwrap();
-        let orig_level = read_vtex_level(&original, 32).unwrap();
-        let new_level = read_vtex_level(&repacked, 32).unwrap();
-        assert_eq!(orig_level, new_level);
+        assert_eq!(meta.mip_levels, 1);
     }
 
     #[test]
     fn downsamples_single_mip_bc4_and_preserves_format() {
         let (w, h) = (16_u16, 16_u16);
         let pixels: Vec<u8> = (0..usize::from(w) * usize::from(h))
-            .map(|i| ((i * 7) % 256) as u8)
+            .map(|i| u8::try_from((i * 7) % 256).unwrap())
             .collect();
         let bc4 = encode_bc4(u32::from(w), u32::from(h), &pixels);
         let original = make_vtex(w, h, FORMAT_BC4, &[bc4], None);
@@ -411,12 +487,59 @@ mod tests {
         assert_eq!(level.format, FORMAT_BC4);
         assert_eq!((level.width, level.height), (8, 8));
         let mask_chain = decode_vtex_mask_chain(&shrunk, 8).unwrap();
-        assert_eq!(mask_chain[0].width, 8);
-        assert_eq!(mask_chain[0].height, 8);
-        // Original decoded -> box-filtered should closely match decoded BC4
         let orig_mask = decode_vtex_mask_chain(&original, 8).unwrap();
         for (a, b) in orig_mask[0].data.iter().zip(&mask_chain[0].data) {
             assert!(a.abs_diff(*b) <= 10, "diff too large: {a} vs {b}");
+        }
+    }
+
+    #[test]
+    fn webp_repack_round_trips_opaque_and_transparent_textures() {
+        let (w, h) = (64_u16, 64_u16);
+        for has_alpha in [false, true] {
+            let mut rgba = vec![0_u8; usize::from(w) * usize::from(h) * 4];
+            for y in 0..usize::from(h) {
+                for x in 0..usize::from(w) {
+                    let i = (y * usize::from(w) + x) * 4;
+                    rgba[i] = u8::try_from(x * 4).unwrap();
+                    rgba[i + 1] = u8::try_from(y * 4).unwrap();
+                    rgba[i + 2] = 160;
+                    rgba[i + 3] = if has_alpha {
+                        u8::try_from((x + y) * 2).unwrap()
+                    } else {
+                        255
+                    };
+                }
+            }
+            let original = make_vtex(w, h, FORMAT_RGBA8888, &[rgba.clone()], None);
+            let encoded = repack_vtex_with_webp(&original, 64, 3, |ew, eh, px, alpha| {
+                assert_eq!(alpha, has_alpha);
+                let out = if alpha {
+                    webp::Encoder::from_rgba(px, ew, eh).encode(90.0)
+                } else {
+                    let mut rgb = Vec::with_capacity((ew * eh * 3) as usize);
+                    for &[r, g, b, _] in px.as_chunks::<4>().0 {
+                        rgb.extend_from_slice(&[r, g, b]);
+                    }
+                    webp::Encoder::from_rgb(&rgb, ew, eh).encode(90.0)
+                };
+                Ok(out.to_vec())
+            })
+            .unwrap();
+            assert!(encoded.len() < original.len());
+            let decoded = read_vtex_level(&encoded, 64).unwrap();
+            assert_eq!((decoded.width, decoded.height), (64, 64));
+            assert_eq!(decoded.format, FORMAT_RGBA8888);
+            // Alpha channel must be preserved accurately (VP8L lossless alpha in libwebp)
+            for (orig, dec) in rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(decoded.data.as_chunks::<4>().0)
+            {
+                assert!(orig[3].abs_diff(dec[3]) <= 1, "alpha mismatch");
+                assert!(orig[0].abs_diff(dec[0]) <= 16, "r mismatch");
+            }
         }
     }
 }

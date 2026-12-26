@@ -149,6 +149,27 @@ impl ActorPackage {
                 let key = normalize_virtual_path(path, limits.max_path_length)?;
                 let bytes = read(&key)?;
                 enforce_limit("VPK entry", bytes.len() as u64, limits.max_entry_size)?;
+                if bytes.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
+                    use std::io::Read as _;
+                    let mut decoder =
+                        zstd::stream::Decoder::new(bytes.as_slice()).map_err(|error| {
+                            SourceAssetError::InvalidResource {
+                                offset: 0,
+                                message: format!("zstd header for {key}: {error}"),
+                            }
+                        })?;
+                    let mut out = Vec::new();
+                    decoder
+                        .by_ref()
+                        .take(limits.max_entry_size + 1)
+                        .read_to_end(&mut out)
+                        .map_err(|error| SourceAssetError::InvalidResource {
+                            offset: 0,
+                            message: format!("zstd payload for {key}: {error}"),
+                        })?;
+                    enforce_limit("VPK entry", out.len() as u64, limits.max_entry_size)?;
+                    return Ok(out);
+                }
                 Ok(bytes)
             }
         }

@@ -155,7 +155,7 @@ pub(super) fn parse_texture_metadata(
                     }
                     require_range_with_end(bytes, payload, 12, data.end)?;
                     let compression_flag = read_u32(bytes, payload)?;
-                    if compression_flag > 2 {
+                    if compression_flag > 3 {
                         return Err(invalid_texture(
                             payload,
                             format!("invalid compressed-mip flag {compression_flag}"),
@@ -193,6 +193,7 @@ pub(super) fn parse_texture_metadata(
                     compression = match compression_flag {
                         1 => MipCompression::Lz4,
                         2 => MipCompression::Zstd,
+                        3 => MipCompression::WebP,
                         _ => MipCompression::None,
                     };
                     compressed_mips = Some(sizes);
@@ -336,15 +337,50 @@ pub(super) fn unpack_mip<'a>(
     let stored_size = stored.len();
     if texture.compression != MipCompression::None && stored_size < raw_size {
         let decompression = |error: String| SourceAssetError::TextureDecompression(error);
-        let output = if texture.compression == MipCompression::Zstd {
-            zstd::bulk::decompress(&stored, raw_size)
-                .map_err(|error| decompression(error.to_string()))?
-        } else {
-            let mut output = vec![0_u8; raw_size];
-            let written = lz4_flex::block::decompress_into(&stored, &mut output)
-                .map_err(|error| decompression(error.to_string()))?;
-            output.truncate(written);
-            output
+        let output = match texture.compression {
+            MipCompression::WebP => {
+                let mut decoder = image_webp::WebPDecoder::new(std::io::Cursor::new(&*stored))
+                    .map_err(|error| decompression(error.to_string()))?;
+                let (width, height) = decoder.dimensions();
+                let (expected_w, expected_h) = level_size(texture, level);
+                if width != expected_w || height != expected_h {
+                    return Err(decompression(format!(
+                        "webp dimensions {width}x{height} do not match {expected_w}x{expected_h}"
+                    )));
+                }
+                if decoder.has_alpha() {
+                    let mut out = vec![0_u8; raw_size];
+                    decoder
+                        .read_image(&mut out)
+                        .map_err(|error| decompression(error.to_string()))?;
+                    out
+                } else {
+                    let rgb_len = checked_mul(
+                        checked_mul(width as usize, height as usize, "webp pixels")?,
+                        3,
+                        "webp rgb bytes",
+                    )?;
+                    let mut rgb = vec![0_u8; rgb_len];
+                    decoder
+                        .read_image(&mut rgb)
+                        .map_err(|error| decompression(error.to_string()))?;
+                    let mut rgba = Vec::with_capacity(raw_size);
+                    for &[r, g, b] in rgb.as_chunks::<3>().0 {
+                        rgba.extend_from_slice(&[r, g, b, 255]);
+                    }
+                    rgba
+                }
+            }
+            MipCompression::Zstd => zstd::bulk::decompress(&stored, raw_size)
+                .map_err(|error| decompression(error.to_string()))?,
+            MipCompression::Lz4 => {
+                let mut output = vec![0_u8; raw_size];
+                let written = lz4_flex::block::decompress_into(&stored, &mut output)
+                    .map_err(|error| decompression(error.to_string()))?;
+                output.truncate(written);
+                output
+            }
+            MipCompression::None => unreachable!(),
         };
         if output.len() != raw_size {
             return Err(decompression(format!(

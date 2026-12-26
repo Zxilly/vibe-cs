@@ -1,4 +1,5 @@
-//! Compose one POV appearance in the replay worker from numeric economy data.
+//! Compose one first-person or third-person appearance in the replay worker
+//! from numeric economy data.
 #[path = "../../source-assets/examples/support/actor_texture.rs"]
 mod actor_texture;
 mod surface;
@@ -7,14 +8,29 @@ mod wasm;
 
 use serde::Deserialize;
 use serde_json::json;
+use std::cell::RefCell;
 use vibe_cs_source_assets::{
     CharmSpec, Cs2AssetStore, GloveSpec, NativeActorBone, NativeSkinnedModel, PaintSpec,
-    StickerSlotSpec,
+    StickerSlotSpec, WORLD_POSE_PATH, Watch3dWorldPose, WorldBakedGeometry,
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const MAX_REQUEST: usize = 4096;
 const MAX_OUTPUT: usize = 192 * 1024 * 1024;
+
+thread_local! {
+    static WORLD_POSE: RefCell<Option<Watch3dWorldPose>> = const { RefCell::new(None) };
+}
+
+fn load_world_pose(store: &Cs2AssetStore) -> Result<Watch3dWorldPose> {
+    if let Some(pose) = WORLD_POSE.with_borrow(Clone::clone) {
+        return Ok(pose);
+    }
+    let bytes = store.read_actor_entry(WORLD_POSE_PATH)?;
+    let pose: Watch3dWorldPose = serde_json::from_slice(&bytes)?;
+    WORLD_POSE.set(Some(pose.clone()));
+    Ok(pose)
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -96,6 +112,13 @@ impl Charm {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorldGlove {
+    item: u16,
+    paint: Paint,
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 enum Request {
     Weapon {
@@ -108,6 +131,15 @@ enum Request {
         item: u16,
         agent: u16,
         paint: Paint,
+    },
+    WorldAgent {
+        agent: u16,
+        glove: Option<WorldGlove>,
+    },
+    WorldWeapon {
+        item: u16,
+        paint: Option<Paint>,
+        stickers: Vec<Sticker>,
     },
 }
 
@@ -134,8 +166,6 @@ impl Request {
                         true,
                     )
                 };
-                // An unavailable accessory or unsupported display-case material
-                // must not cost the viewer the weapon finish and its stickers.
                 if charm.is_some()
                     && let Ok(equipped) = load(charm)
                 {
@@ -153,6 +183,33 @@ impl Request {
                     false,
                 )
             }
+            Self::WorldAgent { agent, glove } => {
+                let pose = load_world_pose(store)?;
+                let glove = glove
+                    .map(|g| {
+                        Ok::<_, Box<dyn std::error::Error>>(GloveSpec {
+                            item_def: g.item,
+                            paint: g.paint.checked()?,
+                        })
+                    })
+                    .transpose()?;
+                let model = store.load_native_agent(agent, None, glove, false)?;
+                let baked = pose.bake_agent(&model);
+                prepare_world(model, baked, false)
+            }
+            Self::WorldWeapon {
+                item,
+                paint,
+                stickers,
+            } => {
+                let pose = load_world_pose(store)?;
+                let paint = paint.map(Paint::checked).transpose()?;
+                let stickers = slots(stickers)?;
+                let model = store
+                    .load_native_weapon(item, paint, stickers, false, None, None, false, None)?;
+                let baked = pose.bake_weapon(&model, item);
+                prepare_world(model, baked, true)
+            }
         }
     }
 }
@@ -161,10 +218,13 @@ struct Appearance {
     model: NativeSkinnedModel,
     meta: Vec<u8>,
     pixels: Vec<Vec<u8>>,
+    skinned: bool,
 }
 
-// The VPK assembler puts joint1 at the recorded anchor on the selected
-// receiver. Keep this extra joint separate from the GLB's animated parent.
+fn source_to_gltf([x, y, z]: [f32; 3]) -> [f32; 3] {
+    [x, z, -y]
+}
+
 fn charm_mount(bones: &[NativeActorBone]) -> Result<Option<serde_json::Value>> {
     let Some((index, bone)) = bones
         .iter()
@@ -190,9 +250,6 @@ fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-// Source marks appended accessories with zero tangents to select derivative
-// shading. Three selects the tangent path for the entire geometry, so derive
-// the missing frames from the UV gradients and leave authored frames alone.
 fn fill_tangents(
     positions: &[[f32; 3]],
     normals: &[[f32; 3]],
@@ -261,9 +318,6 @@ fn fill_tangents(
     }
 }
 
-// Legacy skins can switch the entire body, including its UVs. Gloves also
-// change the topology. Stream the matching vertex layout in Source bind
-// space; the browser supplies the skeleton and animation from its GLB.
 fn prepare(mut model: NativeSkinnedModel, is_weapon: bool) -> Result<Appearance> {
     let count = model.positions.len();
     let tangents = model.tangents.len() == count;
@@ -302,10 +356,46 @@ fn prepare(mut model: NativeSkinnedModel, is_weapon: bool) -> Result<Appearance>
         model,
         meta,
         pixels,
+        skinned: true,
     })
 }
 
-/// Produce an `AppearanceMesh` buffer for a weapon or pair of gloves.
+fn prepare_world(
+    mut model: NativeSkinnedModel,
+    baked: WorldBakedGeometry,
+    is_weapon: bool,
+) -> Result<Appearance> {
+    let count = baked.positions.len();
+    if count == 0 || baked.normals.len() != count || model.uvs.len() != count {
+        return Err("inconsistent world vertex streams".into());
+    }
+    model.positions = baked.positions.into_iter().map(source_to_gltf).collect();
+    model.normals = baked.normals.into_iter().map(source_to_gltf).collect();
+    model.tangents.clear();
+    let mut pixels = Vec::new();
+    let materials = surface::materials(&mut model, &mut pixels, is_weapon)?;
+    let header = json!({
+        "vertices": count, "indices": model.indices.len(), "tangents": false,
+        "world": {
+            "min": baked.min,
+            "max": baked.max,
+            "dimensions": baked.dimensions,
+            "hand": baked.hand,
+        },
+        "draws": model.draws, "materials": materials
+    });
+    let mut meta = serde_json::to_vec(&header)?;
+    meta.resize(meta.len().next_multiple_of(4), b' ');
+    Ok(Appearance {
+        model,
+        meta,
+        pixels,
+        skinned: false,
+    })
+}
+
+/// Produce an `AppearanceMesh` or static `WorldMesh` buffer for a weapon,
+/// pair of gloves, or third-person agent/weapon.
 ///
 /// # Errors
 /// Returns an error for invalid requests or unavailable item resources.
@@ -317,9 +407,8 @@ pub fn compose(store: &Cs2AssetStore, request: &[u8]) -> Result<Vec<u8>> {
         mut model,
         meta,
         pixels,
+        skinned,
     } = serde_json::from_slice::<Request>(request)?.render(store)?;
-    // The RGBA pixels now own the decoded material channels. Drop the source
-    // mips before allocating a contiguous result in the worker's linear memory.
     model.textures.clear();
     let length = u32::try_from(meta.len())?.to_le_bytes();
     let streams: [&[u8]; 9] = [
@@ -327,14 +416,22 @@ pub fn compose(store: &Cs2AssetStore, request: &[u8]) -> Result<Vec<u8>> {
         &meta,
         bytemuck::cast_slice(&model.positions),
         bytemuck::cast_slice(&model.normals),
-        if model.tangents.len() == model.positions.len() {
+        if skinned && model.tangents.len() == model.positions.len() {
             bytemuck::cast_slice(&model.tangents)
         } else {
             &[]
         },
         bytemuck::cast_slice(&model.uvs),
-        bytemuck::cast_slice(&model.joints),
-        bytemuck::cast_slice(&model.weights),
+        if skinned {
+            bytemuck::cast_slice(&model.joints)
+        } else {
+            &[]
+        },
+        if skinned {
+            bytemuck::cast_slice(&model.weights)
+        } else {
+            &[]
+        },
         bytemuck::cast_slice(&model.indices),
     ];
     let size =
@@ -413,6 +510,31 @@ mod tests {
     }
 
     #[test]
+    fn parses_world_agent_and_world_weapon_requests() {
+        let agent = serde_json::from_value::<Request>(json!({
+            "kind": "worldagent",
+            "agent": 5105,
+            "glove": { "item": 5030, "paint": { "kit": 10048, "seed": 123, "wear": 0.15 } }
+        }))
+        .unwrap();
+        assert!(matches!(
+            agent,
+            Request::WorldAgent {
+                agent: 5105,
+                glove: Some(_)
+            }
+        ));
+        let weapon = serde_json::from_value::<Request>(json!({
+            "kind": "worldweapon",
+            "item": 7,
+            "paint": { "kit": 282, "seed": 583, "wear": 0.25 },
+            "stickers": []
+        }))
+        .unwrap();
+        assert!(matches!(weapon, Request::WorldWeapon { item: 7, .. }));
+    }
+
+    #[test]
     fn accessory_preserves_its_own_pivot_relative_to_the_receiver() {
         let joint = |name: &str, parent| NativeActorBone {
             name: name.to_owned(),
@@ -434,6 +556,7 @@ mod tests {
         assert!(charm_mount(&rig[..2]).unwrap().is_none());
         assert!(charm_mount(&[joint("vibe_charm_swing", None)]).is_err());
     }
+
     #[test]
     fn preserves_projection_anchor_and_draw_order() {
         let sticker = json!({"id":60, "slot":3,"schemaSlot":6,"offsetX":0.15,"offsetY":0.2,"wear":0.1,"rotation":-90,"scale":1});
@@ -446,6 +569,7 @@ mod tests {
             assert!(slots(serde_json::from_value(s).unwrap()).is_err());
         }
     }
+
     #[test]
     fn rejects_file_paths_and_out_of_range_wear() {
         assert!(

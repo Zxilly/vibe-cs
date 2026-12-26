@@ -4,14 +4,13 @@ use std::collections::HashMap;
 
 use super::mesh::native_texture;
 use crate::{
-    Encoding, Kv3Value, NativeTexture, Result, SourceAssetError, decode_vtex_mask_chain,
-    decode_vtex_mip_chain, material,
+    Encoding, Kv3Value, NativeTexture, Result, SourceAssetError, decode_vtex_mask_chain, material,
     native_actors::{
         Source, model_invalid,
         skins::SurfaceParams,
         types::{NativeEyeballParams, NativeIronsightOpacity, NativeSkinScattering},
     },
-    vtex::{TextureUse, decode_model_rg, decode_vtex_linear_chain},
+    vtex::{TextureUse, decode_model_rg, decode_vtex_colour_bounded, decode_vtex_linear_chain},
 };
 
 /// The alpha test reference of materials that do not set one.
@@ -27,7 +26,7 @@ pub(super) enum TextureRole {
 impl TextureRole {
     pub(super) fn read(self, bytes: &[u8], edge: u32) -> Result<NativeTexture> {
         let chain = match self {
-            Self::Colour => decode_vtex_mip_chain(bytes, edge)?,
+            Self::Colour => decode_vtex_colour_bounded(bytes, edge)?,
             Self::Normal => decode_model_rg(bytes, edge, TextureUse::NormalRoughness)?,
             Self::Occlusion => match decode_vtex_linear_chain(bytes, edge) {
                 Err(SourceAssetError::UnsupportedCompiledTextureFormat(_)) => {

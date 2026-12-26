@@ -31,6 +31,51 @@ pub fn decode_vtex_mip_chain(bytes: &[u8], max_edge: u32) -> Result<VtexMipChain
     )
 }
 
+/// Reads a colour texture chain up to `max_edge`, box-filtering down when a
+/// repacked single-mip texture has no smaller stored level.
+pub(crate) fn decode_vtex_colour_bounded(bytes: &[u8], max_edge: u32) -> Result<VtexMipChain> {
+    match decode_vtex_mip_chain(bytes, max_edge) {
+        Err(SourceAssetError::LimitExceeded {
+            kind: "smallest stored texture mip edge",
+            ..
+        }) => {
+            let limits = VtexDecodeLimits::default();
+            let data = parse_resource(bytes, limits)?;
+            let texture = parse_texture_metadata(bytes, data, limits, Shape::Flat)?;
+            let (width, height) = level_size(&texture, texture.mip_levels - 1);
+            let stored = read_mip(bytes, &texture, texture.mip_levels - 1)?;
+            let mut pixels =
+                decode_material_pixels(texture.format, width as usize, height as usize, &stored)?;
+            if texture.flags & FLAG_YCOCG_DXT5 != 0 {
+                ycocg_to_rgb(&mut pixels);
+            }
+            Ok(VtexMipChain {
+                encoding: VtexEncoding::Rgba8,
+                mips: filtered_levels::<4>(
+                    &VtexMip {
+                        width,
+                        height,
+                        data: pixels,
+                    },
+                    max_edge,
+                ),
+                reflectivity: texture.reflectivity,
+                linear: texture.flags & FLAG_LINEAR_API_TEXTURE != 0,
+            })
+        }
+        other => other,
+    }
+}
+
+/// Reads the linear average colour (`reflectivity`) from the `.vtex_c` header
+/// without decoding any pixel payloads.
+pub(crate) fn vtex_reflectivity(bytes: &[u8]) -> Result<[f32; 3]> {
+    let limits = VtexDecodeLimits::default();
+    let data = parse_resource(bytes, limits)?;
+    let texture = parse_texture_metadata(bytes, data, limits, Shape::Flat)?;
+    Ok(texture.reflectivity)
+}
+
 /// [`decode_vtex_mip_chain`] for the atlas of a material that steps through it
 /// on its own grid, which may carry a sprite sheet. The sheet is not read.
 pub(crate) fn decode_vtex_atlas_chain(bytes: &[u8], max_edge: u32) -> Result<VtexMipChain> {

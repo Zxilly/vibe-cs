@@ -1,4 +1,5 @@
 import type { ClipNames } from './LocalRig';
+import type { RigEntry, RigFile } from './rigManifest';
 
 export interface SavedRig {
   key: string;
@@ -43,9 +44,33 @@ async function access<T>(
   }
 }
 
-export async function listSavedRigs(): Promise<SavedRig[]> {
-  const request = await access('readonly', bindings => bindings.getAll());
-  return request.result;
+export async function listSavedRigs(): Promise<{ bindings: SavedRig[]; pack?: RigEntry[] }> {
+  const { bindings, pack } = await access('readonly', (bindings, files) => ({
+    bindings: bindings.getAll(), pack: files.get('pack'),
+  }));
+  return { bindings: bindings.result, pack: pack.result };
+}
+
+// Keep folder files separate from per-weapon overrides. A single transaction
+// copies File handles directly, so a quota failure leaves the old pack intact.
+export function replaceSavedPack(entries?: RigFile[]) {
+  return access('readwrite', (_, files) => {
+    files.delete(IDBKeyRange.bound('pack', 'pack/\uffff'));
+    if (!entries) return;
+    files.put(entries.map(({ key, filename, bytes }) => ({ key, filename, bytes })), 'pack');
+    for (const { key, file } of entries) files.put(file, 'pack/' + key);
+  });
+}
+
+export async function readPackFile(key: string): Promise<File> {
+  const { pack, file } = await access('readonly', (_, files) => ({
+    pack: files.get('pack'), file: files.get('pack/' + key),
+  }));
+  const entry = pack.result?.find((e: RigEntry) => e.key === key);
+  if (!(file.result instanceof File) || file.result.name !== entry?.filename || file.result.size !== entry.bytes) {
+    throw new Error('Missing local pack model');
+  }
+  return file.result;
 }
 
 export async function readSavedRig(key: string): Promise<SavedRig & { file: File }> {

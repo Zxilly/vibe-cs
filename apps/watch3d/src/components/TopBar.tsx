@@ -6,7 +6,8 @@ import {
 } from 'lucide-react';
 import { PageSignal, SourcePanel } from './SourcePanel';
 import { useMenu } from './useMenu';
-import { RigMenu, type RigChange } from './RigMenu';
+import { RigMenu } from './RigMenu';
+import type { RigSelection } from '../renderer/viewmodel/RigSelection';
 import { useWatchStore, type VideoLayout } from '../store/useWatchStore';
 import { useLanguage } from '../i18n/language';
 import { BRIDGE_LATEST_VERSION, BRIDGE_USERSCRIPT_PATH } from '../types/bridge';
@@ -60,8 +61,8 @@ function Fullscreen() {
   );
 }
 
-export function TopBar({ hosted, onLayout, onRig }: {
-  hosted: boolean; onLayout: (layout: VideoLayout) => void; onRig: RigChange;
+export function TopBar({ hosted, onLayout, rigs }: {
+  hosted: boolean; onLayout: (layout: VideoLayout) => void; rigs: RigSelection;
 }) {
   const { t } = useLingui();
   const { language, setLanguage, locale } = useLanguage();
@@ -114,7 +115,7 @@ export function TopBar({ hosted, onLayout, onRig }: {
         </button>
         {!hosted && <Fullscreen />}
       </div>
-      <RigMenu open={pov && menu === 'rig'} onRig={onRig} />
+      <RigMenu open={pov && menu === 'rig'} rigs={rigs} />
       {menu === 'source' && <div className="watch-source">
         <SourcePanel key={video?.kind === 'host' ? video.source.url : ''} close={close} />
       </div>}

@@ -15,6 +15,7 @@ import { listenToWatchPage } from './player/watchPage';
 import { TopBar } from './components/TopBar';
 import { ViewportStage } from './components/ViewportStage';
 import { ArenaScene } from './renderer/ArenaScene';
+import { RigSelection } from './renderer/viewmodel/RigSelection';
 import { useWatchStore } from './store/useWatchStore';
 import { createWatch3DStreamController } from './sync/StreamController';
 import { getWatch3DBridge } from './types/bridge';
@@ -30,6 +31,7 @@ export function App() {
   const streamRef = useRef<StreamController | null>(null);
   const autoConnectedRef = useRef(false);
   const [timeline, setTimeline] = useState<StreamController['timeline'] | null>(null);
+  const [rigs] = useState(() => new RigSelection());
   const [xr, setXR] = useState({ supported: false, presenting: false });
   const [xrPending, setXRPending] = useState(false);
   const [clean, setClean] = useState(false);
@@ -88,7 +90,7 @@ export function App() {
       onFloors: floors => useWatchStore.getState().setFloors(floors),
       onRadar: setRadar,
       onActiveFloor: index => useWatchStore.getState().setActiveFloor(index),
-    });
+    }, rigs);
     const controller = createWatch3DStreamController(video, (frame) => scene.pushFrame(frame));
     rendererRef.current = scene;
     streamRef.current = controller;
@@ -260,7 +262,7 @@ export function App() {
       streamRef.current = null;
       setTimeline(null);
     };
-  }, [attachClock, resetCamera, selectCameraPreset, toggleClean]);
+  }, [attachClock, resetCamera, rigs, selectCameraPreset, toggleClean]);
 
   async function toggleXR() {
     const renderer = rendererRef.current;
@@ -297,10 +299,7 @@ export function App() {
         {pov && radar && <Radar surface={radar} />}
         {pov && timeline && <PlayerHud timeline={timeline} />}
       </ViewportStage>
-      <TopBar hosted={hosted} onLayout={changeLayout} onRig={(key, rig) => {
-        if (rendererRef.current) rendererRef.current.setLocalRig(key, rig);
-        else rig?.dispose();
-      }} />
+      <TopBar hosted={hosted} onLayout={changeLayout} rigs={rigs} />
       <Broadcast videoRef={videoRef} onClock={attachClock} onLayout={changeLayout} />
       {!pov && <FloorPicker />}
       <ControlDock

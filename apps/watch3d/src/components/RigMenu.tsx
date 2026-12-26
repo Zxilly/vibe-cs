@@ -1,18 +1,24 @@
-import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useLingui } from '@lingui/react/macro';
-import { FileBox, Pencil, Trash2 } from 'lucide-react';
+import { FileBox, FolderOpen, Pencil, Trash2 } from 'lucide-react';
 import { EXPORTED_WEAPONS, itemKey } from '../renderer/itemKey';
 import { weaponName } from '../renderer/weaponName';
 import {
   inspectRigClips, LocalRigError, loadLocalRig, type LocalRig, type RigAction,
 } from '../renderer/viewmodel/LocalRig';
 import { useWatchStore } from '../store/useWatchStore';
-import { forgetRig, listSavedRigs, readSavedRig, saveRig, type SavedRig } from '../renderer/viewmodel/rigStorage';
+import { indexRigFolder, type RigEntry, type RigFile } from '../renderer/viewmodel/rigManifest';
+import { defaultRigIndex } from '../renderer/viewmodel/rigPack';
+import type { RigSelection } from '../renderer/viewmodel/RigSelection';
+import {
+  forgetRig, listSavedRigs, readPackFile, readSavedRig, replaceSavedPack, saveRig, type SavedRig,
+} from '../renderer/viewmodel/rigStorage';
 
-export type RigChange = (key: string, rig: LocalRig | null) => void;
 type Binding = SavedRig & { remembered: boolean; file?: File; failed?: boolean };
 type Draft = { key: string; file: File; remembered: boolean } & Awaited<ReturnType<typeof inspectRigClips>>;
-type RigError = LocalRigError['code'] | 'save' | 'read' | 'remove';
+type Pack = { entries: (RigEntry & { file?: File })[]; remembered: boolean };
+type PackDraft = { entries: RigFile[]; remembered: boolean };
+type RigError = LocalRigError['code'] | 'save' | 'read' | 'remove' | 'folder';
 
 const actions: RigAction[] = ['idle', 'fire', 'reload', 'draw', 'inspect'];
 const weapons = [...EXPORTED_WEAPONS].sort((a, b) => weaponName(a).localeCompare(weaponName(b)));
@@ -24,10 +30,13 @@ function loadBoundRig(file: File, names: SavedRig['names']) {
   return loadLocalRig(file, mapping);
 }
 
-export function RigMenu({ open, onRig }: { open: boolean; onRig: RigChange }) {
+export function RigMenu({ open, rigs }: { open: boolean; rigs: RigSelection }) {
   const { t } = useLingui();
   const [bindings, setBindings] = useState<Binding[]>([]);
-  const [draft, setDraft] = useState<Draft>();
+  const [draft, setDraft] = useState<Draft | PackDraft>();
+  const [pack, setPack] = useState<Pack>();
+  const [defaults, setDefaults] = useState<RigEntry[]>([]);
+  const [failedFile, setFailedFile] = useState('');
   const [storage, setStorage] = useState<'pending' | 'ready' | 'unavailable'>('pending');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<RigError>();
@@ -41,19 +50,28 @@ export function RigMenu({ open, onRig }: { open: boolean; onRig: RigChange }) {
   });
   const needed = open || !!active;
   useEffect(() => {
+    if (!open || pack) return;
+    let cancelled = false;
+    void defaultRigIndex()?.then(index => {
+      if (!cancelled) setDefaults([...index.values()]);
+    }).catch(() => { if (!cancelled) setError('folder'); });
+    return () => { cancelled = true; };
+  }, [open, pack]);
+
+  useEffect(() => {
     if (!needed || storage !== 'pending') return;
     let cancelled = false;
-    void listSavedRigs().then(saved => {
+    void listSavedRigs().then(({ bindings, pack }) => {
       if (cancelled) return;
-      setBindings(saved.filter(b => EXPORTED_WEAPONS.has(b.key) && typeof b.filename === 'string'
+      setBindings(bindings.filter(b => EXPORTED_WEAPONS.has(b.key) && typeof b.filename === 'string'
         && typeof b.names?.idle === 'string').map(b => ({ ...b, remembered: true })));
+      if (pack) setPack({ entries: pack, remembered: true });
       setStorage('ready');
     }).catch(() => { if (!cancelled) setStorage('unavailable'); });
     return () => { cancelled = true; };
   }, [needed, storage]);
 
   const current = bindings.find(b => b.key === active);
-  const restore = useEffectEvent(onRig);
   useEffect(() => {
     if (!current || current.file || current.failed) return;
     const { key } = current;
@@ -64,13 +82,36 @@ export function RigMenu({ open, onRig }: { open: boolean; onRig: RigChange }) {
       if (stale()) return;
       const rig = await loadBoundRig(saved.file, saved.names);
       if (stale()) return rig.dispose();
-      restore(key, rig);
+      rigs.set(key, rig);
       setBindings(list => list.map(b => b === current ? { ...saved, remembered: true } : b));
     }).catch(() => {
       if (!stale()) setBindings(list => list.map(b => b === current ? { ...b, failed: true } : b));
     });
     return () => { cancelled = true; };
-  }, [current]);
+  }, [current, rigs]);
+
+  useEffect(() => {
+    if (!pack) return;
+    const files = new Map(pack.entries.map(entry => [entry.key, entry]));
+    // Local folder and development-server files share the renderer's
+    // selection, cancellation and two-weapon memory budget.
+    rigs.setFolder((key, signal) => {
+      const entry = files.get(key);
+      if (!entry) return;
+      const file = entry.file ? Promise.resolve(entry.file) : readPackFile(key);
+      return file.then(file => {
+        signal.throwIfAborted();
+        return loadLocalRig(file);
+      }).then(rig => {
+        if (!signal.aborted) setFailedFile(name => name === entry.filename ? '' : name);
+        return rig;
+      }).catch(error => {
+        if (!signal.aborted) setFailedFile(entry.filename);
+        throw error;
+      });
+    });
+    return () => rigs.setFolder();
+  }, [pack, rigs]);
 
   useEffect(() => {
     if (!open) {
@@ -95,15 +136,19 @@ export function RigMenu({ open, onRig }: { open: boolean; onRig: RigChange }) {
     read: t`无法读取本地模型，请重新选择 GLB。`,
     save: t`无法保存模型，请检查存储权限和剩余空间，或取消勾选后重试。`,
     remove: t`无法删除本地模型，请检查存储权限后重试。`,
+    folder: t`请检查文件夹根目录中的 manifest.json 和对应的 GLB 文件是否完整。`,
   };
   const labels = { idle: t`待机`, fire: t`开火`, reload: t`换弹`, draw: t`切枪`, inspect: t`检视` };
 
-  async function edit(source: File | Binding) {
+  async function edit(source: File | Binding | File[]) {
     const id = ++ticket.current;
     setBusy(true);
     setError(undefined);
     try {
-      if (source instanceof File) {
+      if (Array.isArray(source)) {
+        const entries = await indexRigFolder(source);
+        if (id === ticket.current) setDraft({ entries, remembered: false });
+      } else if (source instanceof File) {
         const mapping = await inspectRigClips(source);
         if (id === ticket.current) setDraft({ key: weapon, file: source, remembered: false, ...mapping });
       } else {
@@ -113,7 +158,23 @@ export function RigMenu({ open, onRig }: { open: boolean; onRig: RigChange }) {
         if (id === ticket.current) setDraft({ key, file, names, clips, remembered });
       }
     } catch (e) {
-      if (id === ticket.current) setError(e instanceof LocalRigError ? e.code : 'read');
+      if (id === ticket.current) setError(e instanceof LocalRigError ? e.code : Array.isArray(source) ? 'folder' : 'read');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function changePack(next?: PackDraft) {
+    setBusy(true);
+    setError(undefined);
+    try {
+      if (next?.remembered) await replaceSavedPack(next.entries);
+      else if (pack?.remembered) await replaceSavedPack();
+      setPack(next);
+      setFailedFile('');
+      setDraft(undefined);
+    } catch {
+      setError(next?.remembered ? 'save' : 'remove');
     } finally {
       setBusy(false);
     }
@@ -133,7 +194,7 @@ export function RigMenu({ open, onRig }: { open: boolean; onRig: RigChange }) {
       if (remembered) await saveRig(info, file);
       else if (bindings.some(b => b.key === key && b.remembered)) await forgetRig(key);
       if (restoring.current?.key === key) restoring.current = null;
-      onRig(key, rig);
+      rigs.set(key, rig);
       setBindings(list => [{ ...info, file, remembered }, ...list.filter(b => b.key !== key)]);
       setDraft(undefined);
     } catch (e) {
@@ -150,7 +211,7 @@ export function RigMenu({ open, onRig }: { open: boolean; onRig: RigChange }) {
     try {
       if (remembered) await forgetRig(key);
       if (restoring.current?.key === key) restoring.current = null;
-      onRig(key, null);
+      rigs.set(key, null);
       setBindings(list => list.filter(b => b.key !== key));
     } catch {
       setError('remove');
@@ -159,24 +220,34 @@ export function RigMenu({ open, onRig }: { open: boolean; onRig: RigChange }) {
     }
   }
 
+  const packDraft = draft && 'entries' in draft;
+  const summary = (entries: RigEntry[]) => {
+    const size = entries.reduce((sum, entry) => sum + entry.bytes, 0) / 1024 / 1024;
+    return t`武器` + ' × ' + entries.length + ' · ' + size.toFixed(1) + ' MiB';
+  };
   return <aside className="watch-menu rig-menu">
     <strong>{t`第一人称模型`}</strong>
     {draft ? <>
-      <p className="rig-file"><strong>{weaponName(draft.key)}</strong> {draft.file.name}</p>
-      {actions.map(action => {
-        const value = draft.names[action] ?? '';
-        return <label className="rig-take" key={action}>
-          {labels[action]}
-          <select disabled={busy} value={value} onChange={e => {
-            setDraft({ ...draft, names: { ...draft.names, [action]: e.target.value } });
-            setError(undefined);
-          }}>
-            <option value="">{action === 'idle' ? t`选择待机动画` : t`使用待机动画`}</option>
-            {draft.clips.map(name => <option value={name} key={name}
-              disabled={name !== value && Object.values(draft.names).includes(name)}>{name}</option>)}
-          </select>
-        </label>;
-      })}
+      {packDraft ? <>
+        <strong>{summary(draft.entries)}</strong>
+        <p>{t`持有武器时自动载入并匹配动作。单独绑定的模型优先。`}</p>
+      </> : <>
+        <p className="rig-file"><strong>{weaponName(draft.key)}</strong> {draft.file.name}</p>
+        {actions.map(action => {
+          const value = draft.names[action] ?? '';
+          return <label className="rig-take" key={action}>
+            {labels[action]}
+            <select disabled={busy} value={value} onChange={e => {
+              setDraft({ ...draft, names: { ...draft.names, [action]: e.target.value } });
+              setError(undefined);
+            }}>
+              <option value="">{action === 'idle' ? t`选择待机动画` : t`使用待机动画`}</option>
+              {draft.clips.map(name => <option value={name} key={name}
+                disabled={name !== value && Object.values(draft.names).includes(name)}>{name}</option>)}
+            </select>
+          </label>;
+        })}
+      </>}
       <label className="rig-remember">
         <input type="checkbox" disabled={busy || storage !== 'ready'} checked={draft.remembered}
           onChange={e => {
@@ -185,17 +256,40 @@ export function RigMenu({ open, onRig }: { open: boolean; onRig: RigChange }) {
           }} />
         {t`在此设备上记住`}
       </label>
-      {draft.remembered
+      {packDraft ? <>
+        {draft.remembered
+          ? <p>{t`整个模型包将保存在此浏览器，下次自动载入。`}</p>
+          : pack?.remembered && <p>{t`应用后将删除已保存的模型包，本次选择仅在当前页面使用。`}</p>}
+      </> : draft.remembered
         ? <p>{t`模型和动作映射保存在此浏览器，下次持有这把武器时自动载入。`}</p>
         : bindings.some(b => b.key === draft.key && b.remembered) &&
           <p>{t`应用后将删除已保存的默认模型，本次选择仅在当前页面使用。`}</p>}
       <div className="rig-actions">
         <button type="button" className="watch-action" disabled={busy}
           onClick={() => { setDraft(undefined); setError(undefined); }}>{t`取消`}</button>
-        <button type="button" className="watch-primary" disabled={busy || !draft.names.idle}
-          onClick={() => void apply(draft)}>{busy ? t`载入中` : t`应用模型`}</button>
+        <button type="button" className="watch-primary" disabled={busy || (!packDraft && !draft.names.idle)}
+          onClick={() => void (packDraft ? changePack(draft) : apply(draft))}>
+          {busy ? t`载入中` : packDraft ? t`应用模型包` : t`应用模型`}
+        </button>
       </div>
     </> : <>
+      <div className="rig-pack">
+        <label className="watch-action">
+          <FolderOpen size={16} />{pack ? t`更换文件夹` : t`选择模型文件夹`}
+          <input type="file" multiple {...{ webkitdirectory: '' }} disabled={busy || storage === 'pending'}
+            aria-label={t`选择模型文件夹`} onChange={e => {
+              if (e.target.files?.length) void edit([...e.target.files]);
+              e.target.value = '';
+            }} />
+        </label>
+        {pack && <button type="button" className="watch-action" disabled={busy}
+          onClick={() => void changePack()}><Trash2 size={15} />{t`卸载模型包`}</button>}
+        {pack && <small data-saved={pack.remembered || undefined}>
+          {summary(pack.entries)}{pack.remembered && ' · ' + t`已保存`}
+        </small>}
+        {!pack && defaults.length > 0 && <small>{t`本机模型包`} · {summary(defaults)}</small>}
+        {failedFile && <span role="alert">{failedFile} · {errors.read}</span>}
+      </div>
       <p>{t`选择带手臂、武器和待机动画的蒙皮 GLB。默认仅在当前页面使用。`}</p>
       <div>
         <select value={weapon} disabled={busy} aria-label={t`绑定武器`} onChange={e => setWeapon(e.target.value)}>

@@ -7,11 +7,13 @@ import type { SandboxFrame, SandboxPlayer, WeaponView } from '../../types/sandbo
 import { setWeaponCamera } from './camera.ts';
 import type { ActorAssets } from '../Operator';
 import { itemKey } from '../itemKey.ts';
-import { paintedTexture } from '../resources';
+import { paintedTexture } from '../resources.ts';
 import { ViewHands } from './hands.ts';
-import { sampleMotion, type WeaponMotion } from './motion.ts';
+import { sampleEffects, sampleMotion, type WeaponMotion } from './motion.ts';
 import { weaponMicrotexture, WeaponRig } from './weaponRig.ts';
 import type { LocalRig } from './LocalRig';
+import type { RigSelection } from './RigSelection.ts';
+import { RigAttachments } from './rigAttachments.ts';
 
 type Loadout = { right: WeaponRig; left?: WeaponRig };
 
@@ -62,7 +64,9 @@ export class ViewModel {
   readonly scene = new Scene();
   readonly camera = new PerspectiveCamera(60, 1, .01, 3);
   private readonly standard = new Group();
-  private readonly local = new Map<string, LocalRig>();
+  private readonly skin = new Group();
+  private readonly local: RigSelection;
+  private readonly attachments = new WeakMap<LocalRig, RigAttachments>();
   private readonly right = new Group();
   private readonly left = new Group();
   private readonly ejection = new Group();
@@ -77,14 +81,15 @@ export class ViewModel {
   private readonly fireLight = new PointLight(0xffa258, 0, .92);
   private readonly cases: Mesh[] = [];
 
-  constructor() {
+  constructor(rigs: RigSelection) {
+    this.local = rigs;
     const key = new DirectionalLight(0xffedda, 2.9);
     key.position.set(-4, 6, -1);
     const edge = new DirectionalLight(0xc3d7ff, 2.05);
     edge.position.set(4, 2, -5);
     this.scene.add(new HemisphereLight(0xe4eeff, 0xc2a487, 1.43), key, edge,
-      this.standard, this.fireLight);
-    this.standard.add(this.right, this.left, this.flash);
+      this.standard, this.skin, this.fireLight, this.flash);
+    this.standard.add(this.right, this.left);
     this.left.scale.x = -1;
     // A rolled rim, extractor groove, shoulder and open case mouth.
     const profile = [[0, -16], [4.9, -16], [5, -15], [4, -14.9], [4, -14], [5, -13.5],
@@ -94,42 +99,40 @@ export class ViewModel {
     for (let i = 0; i < 10; i++) {
       const casing = new Mesh(shell, brass);
       this.cases.push(casing);
-      this.standard.add(casing);
+      this.scene.add(casing);
     }
-  }
-
-  setLocalRig(key: string, rig: LocalRig | null) {
-    this.local.get(key)?.dispose();
-    if (!rig) {
-      this.local.delete(key);
-      return;
-    }
-    this.local.set(key, rig);
-    rig.model.visible = false;
-    this.scene.add(rig.model);
   }
 
   clearLocalRigs() {
-    for (const rig of this.local.values()) rig.dispose();
     this.local.clear();
   }
 
   update(assets: ActorAssets, aspect: number, frame: SandboxFrame, p: SandboxPlayer,
     view: Exclude<WeaponView, 'hidden'>, timeline?: FrameTimeline) {
     const key = itemKey(p.activeWeapon, p.weaponDefIndex);
+    const rig = this.local.select(key);
+    // Never flash a different set of arms during a first-time GLB decode.
+    if (!rig && this.local.loading) return false;
     // Entering a POV mid-scope skips the third-person actor. Start its
     // weapon request now so the first unscoped shot can show the bolt cycle.
     if (p.isScoped) {
-      if (!this.local.has(key)) assets.get(key);
+      if (!rig) assets.get(key);
       return false;
     }
     this.scene.scale.x = setWeaponCamera(this.camera, aspect, view, p.viewmodel);
-    const rig = this.local.get(key);
     this.standard.visible = !rig;
-    for (const entry of this.local.values()) entry.model.visible = entry === rig;
+    if (this.skin.children[0] !== rig?.model) {
+      this.skin.clear();
+      if (rig) this.skin.add(rig.model);
+    }
     if (rig) {
-      this.fireLight.intensity = 0;
-      rig.pose(frame, p);
+      let sockets = this.attachments.get(rig);
+      if (!sockets) {
+        sockets = new RigAttachments(key, rig);
+        this.attachments.set(rig, sockets);
+      }
+      rig.pose(frame, p, timeline);
+      this.effects(sockets, sampleEffects(frame, p, timeline), frame, p);
       return true;
     }
     let loadout = this.cache.get(key);
@@ -180,14 +183,20 @@ export class ViewModel {
     return true;
   }
 
-  private effects(rig: WeaponRig, m: WeaponMotion, frame: SandboxFrame, p: SandboxPlayer, timeline?: FrameTimeline) {
-    const grip = m.leftFire ? this.left : this.right;
-    this.flash.visible = m.flash > 0;
-    this.fireLight.intensity = m.flash * .49;
-    if (this.flash.visible) {
+  private effects(rig: WeaponRig | RigAttachments, m: WeaponMotion, frame: SandboxFrame, p: SandboxPlayer,
+    timeline?: FrameTimeline) {
+    const imported = rig instanceof RigAttachments;
+    const armed = !imported || rig.update(m, p.silenced ?? true, this.flash.position);
+    const pistol = imported ? rig.pistol : rig.kind === 'pistol';
+    this.flash.visible = armed && m.flash > 0;
+    this.fireLight.intensity = armed ? m.flash * .49 : 0;
+    if (this.flash.visible && !imported) {
+      const grip = m.leftFire ? this.left : this.right;
       this.flash.position.copy(rig.muzzle);
       this.flash.position.z -= .036;
       this.flash.position.applyQuaternion(grip.quaternion).add(grip.position);
+    }
+    if (this.flash.visible) {
       this.fireLight.position.copy(this.flash.position);
       // Light scatters back over the front sight from the expanding gas,
       // above and beside the bore rather than behind the muzzle cap.
@@ -198,24 +207,28 @@ export class ViewModel {
       this.flash.material.opacity = m.flash;
     }
     for (const [i, casing] of this.cases.entries()) {
-      const shot = m.shots[i];
+      const shot = armed && m.shots[i];
       casing.visible = !!shot;
       if (!shot) continue;
       const { age, seed, left } = shot;
       // Anchor at ejection, so a shell in flight does not follow a reload.
-      const launch = timeline?.atTime(frame.matchTimeSec - age);
-      const owner = launch?.players.find(v => v.id === p.id);
       const side = left ? -1 : 1;
       const variation = Math.sin(seed * 42.13);
-      const wrist = this.ejection;
-      place(wrist, rig, launch && owner ? sampleMotion(launch, owner) : m, side, true);
-      casing.position.copy(rig.port);
-      casing.position.x *= side;
-      casing.position.applyQuaternion(wrist.quaternion).add(wrist.position);
+      if (imported) {
+        casing.position.copy(rig.port(left));
+      } else {
+        const launch = timeline?.atTime(frame.matchTimeSec - age);
+        const owner = launch?.players.find(v => v.id === p.id);
+        const wrist = this.ejection;
+        place(wrist, rig, launch && owner ? sampleMotion(launch, owner) : m, side, true);
+        casing.position.copy(rig.port);
+        casing.position.x *= side;
+        casing.position.applyQuaternion(wrist.quaternion).add(wrist.position);
+      }
       casing.position.x += side * age * (1.52 + .29 * variation);
-      casing.position.y += age * ((rig.kind === 'rifle' ? 1.42 : 1.24) + .37 * variation - age * 4.905);
+      casing.position.y += age * ((pistol ? 1.24 : 1.42) + .37 * variation - age * 4.905);
       casing.position.z += age * (.16 + .34 * variation);
-      casing.scale.y = rig.kind === 'pistol' ? .65 : 1.28;
+      casing.scale.y = pistol ? .65 : 1.28;
       casing.rotation.set(1.3 + age * 34, age * 18, variation + age * 22);
     }
   }

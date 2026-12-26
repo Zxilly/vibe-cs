@@ -46,7 +46,7 @@ try {
   await button('放大雷达').click();
   await button('缩小雷达').click();
   await button('第一人称模型').click();
-  const attach = async file => page.locator('.rig-menu input[type=file]').setInputFiles({
+  const attach = async file => page.locator('.rig-menu input[type=file]:not([webkitdirectory])').setInputFiles({
     name: file.name, mimeType: 'model/gltf-binary', buffer: Buffer.from(await file.arrayBuffer()),
   });
   await attach(skinnedGlb());

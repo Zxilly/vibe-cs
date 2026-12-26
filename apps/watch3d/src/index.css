@@ -162,6 +162,11 @@
   line-height: 1.55;
 }
 .rig-menu > div { display: flex; align-items: center; gap: 10px; }
+.rig-menu > .rig-pack { flex-wrap: wrap; gap: 5px; border-bottom: 1px solid #ffffff20; padding-bottom: 10px; }
+.rig-pack label.watch-action { background: #ffffff0d; color: var(--accent); }
+.rig-pack label.watch-action:focus-within { outline: 2px solid white; }
+.rig-pack small { flex-basis: 100%; }
+.rig-pack small[data-saved] { color: #9ed5bf; }
 .rig-file { overflow-wrap: anywhere; }
 .rig-take { display: grid; grid-template-columns: 62px 1fr; align-items: center; }
 .rig-actions { justify-content: flex-end; margin-top: 4px; }

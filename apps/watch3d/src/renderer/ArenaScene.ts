@@ -15,7 +15,7 @@ import { roofView, type RoofMode } from './roofMode';
 import { CameraRig } from './CameraRig';
 import { PlayerPov } from './playerPov';
 import { ViewModel } from './viewmodel/ViewModel';
-import type { LocalRig } from './viewmodel/LocalRig';
+import type { RigSelection } from './viewmodel/RigSelection';
 import { contactVisibility } from './contactVisibility';
 import { DirectorTracker, type DirectorShot } from './DirectorTracker';
 import { WebXRBridge } from './WebXRBridge';
@@ -50,7 +50,7 @@ export class ArenaScene {
   private readonly post: RenderPipeline;
   private readonly scenePass: ReturnType<typeof pass>;
   private readonly actorPass: ReturnType<typeof pass>;
-  private readonly viewModel = new ViewModel();
+  private readonly viewModel: ViewModel;
   private weaponView: WeaponView = 'player';
   private readonly weaponPass: ReturnType<typeof pass>;
   private readonly actorMask = new MeshBasicNodeMaterial();
@@ -89,7 +89,9 @@ export class ArenaScene {
   private ready = false;
   private disposed = false;
 
-  constructor(container: HTMLElement, video: HTMLVideoElement, private readonly events: ArenaSceneEvents) {
+  constructor(container: HTMLElement, video: HTMLVideoElement, private readonly events: ArenaSceneEvents,
+    rigs: RigSelection) {
+    this.viewModel = new ViewModel(rigs);
     this.sandbox = new MapSandbox(this.mobile ? 8 : 16, events.onMapLoadProgress, () => {
       if (!this.disposed) this.key.shadow.needsUpdate = true;
     }, floors => {
@@ -480,10 +482,6 @@ export class ArenaScene {
     this.focusCut = view.focus;
     this.sandbox.setRoofCut(view.cut, view.underpass);
     this.key.shadow.needsUpdate = true;
-  }
-
-  setLocalRig(key: string, rig: LocalRig | null) {
-    this.viewModel.setLocalRig(key, rig);
   }
 
   setTacticalVisibility(opts: { showLabels: boolean; showSightlines: boolean; weaponView: WeaponView }) {

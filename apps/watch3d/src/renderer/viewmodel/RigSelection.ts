@@ -27,6 +27,8 @@ export class RigSelection {
     void localAppearance()?.then(available => { this.native = available; });
   }
 
+  get charm() { return this.finish.charm; }
+
   private read(key: string, signal: AbortSignal) {
     return this.folder?.(key, signal) ?? this.load(key, signal);
   }

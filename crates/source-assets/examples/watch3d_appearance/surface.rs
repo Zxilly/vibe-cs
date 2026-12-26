@@ -28,8 +28,15 @@ fn normal([red, green, _, _]: [u8; 4]) -> [u8; 4] {
     ]
 }
 
-fn orm([r, g, b, _]: [u8; 4], [min, max]: [f32; 2]) -> [u8; 4] {
-    [b, r, byte(min + (max - min) * (f32::from(g) / 255.)), 255]
+fn orm([r, g, b, coverage]: [u8; 4], [min, max]: [f32; 2]) -> [u8; 4] {
+    // The paint compositor removes exposed substrate and sticker coverage
+    // from A. Character surfaces instead use A as the textile blend.
+    [
+        b,
+        r,
+        byte(min + (max - min) * (f32::from(g) / 255.)),
+        coverage,
+    ]
 }
 
 type Image = (u32, u32, Vec<u8>);
@@ -146,10 +153,43 @@ fn finishes(
     Ok(json!({"data":data, "colors":colors, "layers":layers}))
 }
 
-pub(super) fn material(
+// Accessory parts can repeat the same complete material with distinct
+// texture indices. Share only byte-identical draws, including finish metadata.
+pub(super) fn materials(
+    model: &mut NativeSkinnedModel,
+    pixels: &mut Vec<Vec<u8>>,
+    is_weapon: bool,
+) -> Result<Vec<Value>> {
+    let mut surfaces = Vec::new();
+    let mut ranges = Vec::<std::ops::Range<usize>>::new();
+    let mut remap = Vec::with_capacity(model.materials.len());
+    for mat in &model.materials {
+        let start = pixels.len();
+        let meta = material(mat, model, pixels, is_weapon)?;
+        let duplicate = surfaces
+            .iter()
+            .zip(&ranges)
+            .position(|(other, range)| *other == meta && pixels[range.clone()] == pixels[start..]);
+        if let Some(index) = duplicate {
+            remap.push(index);
+            pixels.truncate(start);
+        } else {
+            remap.push(surfaces.len());
+            surfaces.push(meta);
+            ranges.push(start..pixels.len());
+        }
+    }
+    for draw in &mut model.draws {
+        draw.material = remap[draw.material];
+    }
+    Ok(surfaces)
+}
+
+fn material(
     mat: &NativeActorMaterial,
     model: &NativeSkinnedModel,
     pixels: &mut Vec<Vec<u8>>,
+    is_weapon: bool,
 ) -> Result<Value> {
     let mut layer = |index: Option<usize>,
                      edge,
@@ -164,19 +204,24 @@ pub(super) fn material(
         Ok(Some([width, height]))
     };
     let opaque = mat.alpha_mode == NativeAlphaMode::Opaque && !mat.metal_from_albedo_alpha;
-    // Retain full-resolution decal artwork. Use the filtered surface and
-    // normal mip for lighting to bound the two-weapon switch cache.
+    // Keep the decal's normal and surface boundaries at the same resolution
+    // as its artwork. A softer packed mask leaks the base paint into the foil.
+    let finish_edge = if mat.sticker_finishes.is_empty() {
+        1024
+    } else {
+        2048
+    };
     let color = layer(mat.albedo, 2048, &|[r, g, b, a]| {
         [r, g, b, if opaque { 255 } else { a }]
     })?;
-    let normals = layer(mat.normal, 1024, &normal)?;
+    let normals = layer(mat.normal, finish_edge, &normal)?;
     let packed = if let Some(surface) = mat.roughness_metalness {
-        layer(Some(surface), 1024, &|pixel| {
+        layer(Some(surface), finish_edge, &|pixel| {
             orm(pixel, mat.metalness_range)
         })?
     } else if mat.normal_roughness_in_blue {
         layer(mat.normal, 1024, &|[_, _, rough, _]| {
-            [255, rough, byte(mat.metalness), 255]
+            [255, rough, byte(mat.metalness), 0]
         })?
     } else {
         None
@@ -186,7 +231,11 @@ pub(super) fn material(
         "finish": finishes(mat, model, pixels)?,
         "tint":mat.linear_tint, "opacity":mat.tint[3], "cutoff":if mat.alpha_cutout {mat.alpha_cutoff} else {0.},
         "transparent":mat.alpha_mode==NativeAlphaMode::Blend, "twoSided":mat.two_sided,
-        "metal":mat.metalness, "metalFromAlpha":mat.metal_from_albedo_alpha
+        "metal":mat.metalness, "metalFromAlpha":mat.metal_from_albedo_alpha,
+        "weaponBias": (is_weapon && !mat.normal_roughness_in_blue).then_some(mat.metalness_transition_bias),
+        "pearlescence":mat.pearlescent_scale,
+        "sheen":(!is_weapon && mat.roughness_metalness.is_some())
+            .then_some(mat.cloth_sheen.unwrap_or([1., 1., 1., 0.667])),
     }))
 }
 
@@ -196,7 +245,8 @@ mod tests {
     #[test]
     fn converts_source_normals_and_packed_channels() {
         assert_eq!(normal([128, 128, 0, 0]), [128, 128, 255, 255]);
-        assert_eq!(orm([37, 255, 78, 10], [0.1, 0.8]), [78, 37, 204, 255]);
+        assert_eq!(orm([37, 255, 78, 10], [0.1, 0.8]), [78, 37, 204, 10]);
+        assert_eq!(orm([49, 0, 87, 0], [0., 1.]), [87, 49, 0, 0]);
     }
 
     #[test]

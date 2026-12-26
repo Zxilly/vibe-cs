@@ -2,7 +2,7 @@ import {
   type DataTexture, LinearFilter, type MeshStandardNodeMaterial, type Node, SRGBColorSpace, Vector3,
 } from 'three/webgpu';
 import {
-  TBNViewMatrix, abs, clamp, dot, float, floor, fract, length, materialColor, max, min, mix, normalView,
+  TBNViewMatrix, abs, clamp, dFdx, dFdy, dot, float, floor, fract, length, materialColor, max, min, mix, normalView,
   normalize, positionViewDirection, pow, reflect, sin, smoothstep, sqrt, texture, uniform, uv, vec2, vec3,
 } from 'three/tsl';
 
@@ -73,18 +73,30 @@ export function finishMaterial({ finish }: FinishSurface, read: (size: Size | nu
   const colorAt = sampler(finish.colors, colors);
   let holo: Node<'vec3'> | undefined;
   let glitter: Node<'vec3'> | undefined;
+  // Integrate the projected colour and its coverage before unpremultiplying.
+  // Take two taps along the major axis of the half-pixel native footprint.
+  // Differentiate before fract() so UV seams don't cover the whole sheet.
+  const dx = dFdx(uv()), dy = dFdy(uv());
+  const axis = dot(dx, dx).greaterThan(dot(dy, dy)).select(dx, dy);
   for (const layer of finish.layers) {
     const [left, top, width, height] = layer.crop;
     const [, , w, h] = finish.data.tiles[layer.mask];
     const local = fract(uv()).mul(vec2(width, height)).sub(vec2(left, top)).div(vec2(w, h));
-    const mask = maskAt(layer.mask, local);
+    const step = axis.mul(vec2(width / w, height / h)).mul(.125);
+    const mask = maskAt(layer.mask, local.sub(step)).add(maskAt(layer.mask, local.add(step))).mul(.5);
     if (layer.kind === 'holo') {
       const point = maskAt(layer.mask, local, true);
       const weight = point.r.greaterThan(0).select(point.a.div(max(point.r, 1e-6)), 1);
       const projection = mix(point.rgb, mask.rgb, weight);
       const st = projection.gb.div(max(projection.r, 1e-6));
       const shift = dot(positionViewDirection, normalView).add(dot(positionViewDirection, sun));
-      const color = colorAt(layer.color, vec2(fract(st.x.add(shift)), layer.clamp ? st.y : fract(st.y)));
+      // Spectrum X is periodic. Filter across the tile's own seam instead
+      // of clamping a half texel or blending into a neighbouring sticker.
+      const u = fract(st.x.add(shift)), v = layer.clamp ? st.y : fract(st.y);
+      const center = colorAt(layer.color, vec2(u, v));
+      const opposite = colorAt(layer.color, vec2(u.oneMinus(), v));
+      const gap = min(u, u.oneMinus()).mul(finish.colors.tiles[layer.color][2]);
+      const color = mix(center, opposite, max(float(.5).sub(gap), 0));
       const inverse = Math.abs(layer.factor) > 1e-6 ? 1 / layer.factor : 0;
       const spectrum = clamp(fit(color.rgb, layer.levels, layer.boost, inverse), 0, 1).mul(projection.r);
       holo = holo ? holo.add(spectrum) : spectrum;

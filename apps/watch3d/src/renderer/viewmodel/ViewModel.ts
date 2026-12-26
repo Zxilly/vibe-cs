@@ -3,7 +3,7 @@ import {
   MeshStandardMaterial, PerspectiveCamera, PointLight, Quaternion, Scene, Sprite, SpriteMaterial, Vector2,
 } from 'three';
 import type { FrameTimeline } from '../../cstv/FrameTimeline';
-import type { SandboxFrame, SandboxPlayer, WeaponView } from '../../types/sandbox';
+import type { MapLighting, SandboxFrame, SandboxPlayer, WeaponView } from '../../types/sandbox';
 import { setWeaponCamera } from './camera.ts';
 import { category, itemKey } from '../itemKey.ts';
 import { disposeTree, paintedTexture } from '../resources.ts';
@@ -11,6 +11,7 @@ import { sampleEffects, type RigEffects } from './rigEffects.ts';
 import type { LocalRig } from './LocalRig';
 import type { RigSelection } from './RigSelection.ts';
 import { stickerSunView } from './stickerFinish.ts';
+import { sunRoughness } from './equipmentLighting.ts';
 import { RigAttachments } from './rigAttachments.ts';
 
 function muzzleFlash() {
@@ -49,6 +50,7 @@ export class ViewModel {
   private readonly fireLight = new PointLight(0xffa258, 0, .92);
   private readonly cases: Mesh[] = [];
   private readonly sunlight = new DirectionalLight(0xffedda, 2.9);
+  private readonly sky = new HemisphereLight(0xe4eeff, 0xc2a487, 1.43);
   private readonly toView = new Quaternion();
 
   constructor(rigs: RigSelection) {
@@ -57,7 +59,7 @@ export class ViewModel {
     key.position.set(-4, 6, -1);
     const edge = new DirectionalLight(0xc3d7ff, 1.75);
     edge.position.set(4, 2, -5);
-    this.scene.add(new HemisphereLight(0xe4eeff, 0xc2a487, 1.43), key, edge,
+    this.scene.add(this.sky, key, edge,
       this.skin, this.fireLight, this.flash);
     // A rolled rim, extractor groove, shoulder and open case mouth.
     const profile = [[0, -16], [4.9, -16], [5, -15], [4, -14.9], [4, -14], [5, -13.5],
@@ -73,12 +75,26 @@ export class ViewModel {
 
   // The viewmodel stays in camera space. Transform the map light and the
   // reflection probe as the player turns without moving the animated hands.
-  lightFromMap(camera: PerspectiveCamera, sun: DirectionalLight, scene: Scene) {
+  lightFromMap(camera: PerspectiveCamera, sun: DirectionalLight, scene: Scene, light?: MapLighting) {
     this.toView.copy(camera.quaternion).invert();
     this.sunlight.position.copy(sun.position).normalize().applyQuaternion(this.toView);
     stickerSunView.copy(this.sunlight.position);
     this.sunlight.color.copy(sun.color);
     this.sunlight.intensity = Math.min(sun.intensity * .46, 5);
+    sunRoughness.value = light?.sunShadow.min_roughness ?? 0;
+    this.sky.position.set(0, 1, 0).applyQuaternion(this.toView);
+    if (light) {
+      // Use the map's sky and ground chromaticities. Their raw irradiance
+      // belongs to the HDR world pass, while the viewmodel is composed later.
+      this.sky.color.fromArray(light.skyColor);
+      this.sky.groundColor.fromArray(light.groundColor);
+      const max = Math.max(...light.skyColor, ...light.groundColor, .001);
+      this.sky.color.multiplyScalar(1 / max);
+      this.sky.groundColor.multiplyScalar(1 / max);
+    } else {
+      this.sky.color.set(0xe4eeff);
+      this.sky.groundColor.set(0xc2a487);
+    }
     this.scene.environment = scene.environment;
     this.scene.environmentRotation.setFromQuaternion(this.toView);
   }
@@ -112,6 +128,7 @@ export class ViewModel {
       this.attachments.set(rig, sockets);
     }
     rig.pose(frame, p, timeline);
+    this.local.charm?.pose(frame, p, this.toView, timeline);
     this.effects(sockets, sampleEffects(frame, p, timeline), p);
     return true;
   }

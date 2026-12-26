@@ -5,14 +5,17 @@ import {
 import { disposeTree } from '../resources.ts';
 import { materialColor, texture as sample } from 'three/tsl';
 import { finishMaterial, type FinishSurface } from './stickerFinish.ts';
+import { equipmentLighting, type FinishLighting } from './equipmentLighting.ts';
+import { CharmSwing, type CharmMount } from './charmSwing.ts';
 
 type Size = [number, number] | null;
-type Surface = FinishSurface & {
+type Surface = FinishSurface & FinishLighting & {
   color: Size; normal: Size; orm: Size; tint: [number, number, number]; metal: number;
   opacity: number; cutoff: number; transparent: boolean; twoSided: boolean; metalFromAlpha: boolean;
 };
 type Header = {
   vertices: number; indices: number; tangents: boolean; bones: string[];
+  charm: CharmMount | null;
   draws: { first_index: number; index_count: number; material: number }[];
   materials: Surface[];
 };
@@ -23,6 +26,8 @@ export class AppearanceMesh {
   readonly mesh: SkinnedMesh<BufferGeometry, MeshStandardNodeMaterial[]>;
   readonly bytes: number;
   private readonly joints: (string | undefined)[];
+  private readonly mount: CharmMount | null;
+  charm?: CharmSwing;
   private original?: Object3D;
 
   constructor(buffer: ArrayBuffer) {
@@ -60,6 +65,14 @@ export class AppearanceMesh {
       } else joints[i] = 0;
     }
     this.joints = bones.map((name, i) => used.has(i) ? name : undefined);
+    this.mount = header.charm;
+    if (this.mount) {
+      const { index, parent } = this.mount;
+      if (!bones[parent] || parent >= index || !used.has(index)) throw new Error('Invalid charm mount');
+      // Resolve the parent in the GLB. The charm itself belongs to this
+      // appearance only and replaces this slot when the skeleton is bound.
+      this.joints[index] = bones[parent];
+    }
     geometry.setAttribute('skinIndex', new BufferAttribute(joints, 4));
     geometry.setAttribute('skinWeight', new BufferAttribute(weights, 4, true));
     geometry.setIndex(new BufferAttribute(new Uint32Array(buffer, take(indices * 4), indices), 1));
@@ -88,7 +101,7 @@ export class AppearanceMesh {
       const orm = texture(m.orm);
       const material = new MeshStandardNodeMaterial({
         map, normalMap, aoMap: orm, metalnessMap: orm, roughnessMap: orm,
-        metalness: orm ? 1 : m.metal, roughness: orm ? 1 : .68,
+        metalness: orm ? 1 : m.metal, roughness: orm ? 1 : .75,
         transparent: m.transparent, depthWrite: !m.transparent,
         alphaTest: m.cutoff, opacity: m.opacity, side: m.twoSided ? DoubleSide : FrontSide,
       });
@@ -97,7 +110,9 @@ export class AppearanceMesh {
         material.metalnessNode = sample(map).a;
         material.colorNode = materialColor.rgb;
       }
-      return finishMaterial(m, texture, material);
+      finishMaterial(m, texture, material);
+      equipmentLighting(material, m);
+      return material;
     });
     if (offset !== buffer.byteLength) throw new Error('Unexpected appearance data');
     this.mesh = new SkinnedMesh(geometry, materials);
@@ -117,6 +132,7 @@ export class AppearanceMesh {
     const palette = this.joints.map(name => name ? index.get(prefix + name) ?? -1 : 0);
     if (palette.includes(-1)) return false;
     const skeleton = new Skeleton(palette.map(i => source.bones[i]), palette.map(i => source.boneInverses[i]));
+    if (this.mount) this.charm = new CharmSwing(skeleton, this.mount);
     this.mesh.bind(skeleton, base.bindMatrix);
     this.mesh.name = 'Equipped' + part;
     this.original = original;
@@ -129,6 +145,8 @@ export class AppearanceMesh {
     if (!this.original) return;
     this.original.visible = true;
     this.original = undefined;
+    this.charm?.bone.removeFromParent();
+    this.charm = undefined;
     this.mesh.removeFromParent();
     this.mesh.skeleton.dispose();
     this.mesh.skeleton.bones = [];

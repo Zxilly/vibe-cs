@@ -126,9 +126,12 @@ impl Request {
                 let paint = paint.map(Paint::checked).transpose()?;
                 let stickers = slots(stickers)?;
                 let load = |attachment| {
-                    prepare(store.load_native_weapon(
-                        item, paint, stickers, false, None, attachment, true, None,
-                    )?)
+                    prepare(
+                        store.load_native_weapon(
+                            item, paint, stickers, false, None, attachment, true, None,
+                        )?,
+                        true,
+                    )
                 };
                 // An unavailable accessory or unsupported display-case material
                 // must not cost the viewer the weapon finish and its stickers.
@@ -144,7 +147,10 @@ impl Request {
                     item_def: item,
                     paint: paint.checked()?,
                 };
-                prepare(store.load_native_agent(agent, None, Some(glove), true)?)
+                prepare(
+                    store.load_native_agent(agent, None, Some(glove), true)?,
+                    false,
+                )
             }
         }
     }
@@ -156,23 +162,23 @@ struct Appearance {
     pixels: Vec<Vec<u8>>,
 }
 
-// The native assembler already puts the accessory at its recorded bind-space
-// mount. The GLB has no accessory swing track, so follow its actual parent.
-fn palette(bones: &[NativeActorBone]) -> Result<Vec<&str>> {
-    bones
+// The VPK assembler puts joint1 at the recorded anchor on the selected
+// receiver. Keep this extra joint separate from the GLB's animated parent.
+fn charm_mount(bones: &[NativeActorBone]) -> Result<Option<serde_json::Value>> {
+    let Some((index, bone)) = bones
         .iter()
-        .map(|bone| {
-            if bone.name == "vibe_charm_swing" {
-                let parent = bone
-                    .parent
-                    .and_then(|i| bones.get(i))
-                    .ok_or("missing charm mount")?;
-                Ok(parent.name.as_str())
-            } else {
-                Ok(bone.name.as_str())
-            }
-        })
-        .collect()
+        .enumerate()
+        .find(|(_, bone)| bone.name == "vibe_charm_swing")
+    else {
+        return Ok(None);
+    };
+    let parent = bone
+        .parent
+        .filter(|&i| i < index)
+        .ok_or("missing charm mount")?;
+    Ok(Some(
+        json!({ "index": index, "parent": parent, "bind": bone.bind }),
+    ))
 }
 
 fn cross([ax, ay, az]: [f32; 3], [bx, by, bz]: [f32; 3]) -> [f32; 3] {
@@ -257,7 +263,7 @@ fn fill_tangents(
 // Legacy skins can switch the entire body, including its UVs. Gloves also
 // change the topology. Stream the matching vertex layout in Source bind
 // space; the browser supplies the skeleton and animation from its GLB.
-fn prepare(mut model: NativeSkinnedModel) -> Result<Appearance> {
+fn prepare(mut model: NativeSkinnedModel, is_weapon: bool) -> Result<Appearance> {
     let count = model.positions.len();
     let tangents = model.tangents.len() == count;
     if count == 0
@@ -282,14 +288,11 @@ fn prepare(mut model: NativeSkinnedModel) -> Result<Appearance> {
         );
     }
     let mut pixels = Vec::new();
-    let materials = model
-        .materials
-        .iter()
-        .map(|m| surface::material(m, &model, &mut pixels))
-        .collect::<Result<Vec<_>>>()?;
+    let materials = surface::materials(&mut model, &mut pixels, is_weapon)?;
     let header = json!({
         "vertices": count, "indices": model.indices.len(), "tangents": tangents,
-        "bones": palette(&model.bones)?,
+        "bones": model.bones.iter().map(|bone| &bone.name).collect::<Vec<_>>(),
+        "charm": charm_mount(&model.bones)?,
         "draws": model.draws, "materials": materials
     });
     let mut meta = serde_json::to_vec(&header)?;
@@ -400,22 +403,26 @@ mod tests {
     }
 
     #[test]
-    fn accessory_shares_only_its_parent_joint() {
+    fn accessory_preserves_its_own_pivot_relative_to_the_receiver() {
         let joint = |name: &str, parent| NativeActorBone {
             name: name.to_owned(),
             parent,
             bind: Default::default(),
         };
-        let rig = [
+        let mut rig = [
             joint("weapon", None),
             joint("weapon_offset", Some(0)),
             joint("vibe_charm_swing", Some(1)),
         ];
+        rig[2].bind.translation = [4., 0.75, -1.75];
         assert_eq!(
-            palette(&rig).unwrap(),
-            ["weapon", "weapon_offset", "weapon_offset"]
+            charm_mount(&rig).unwrap(),
+            Some(json!({
+                "index": 2, "parent": 1, "bind": rig[2].bind
+            }))
         );
-        assert!(palette(&[joint("vibe_charm_swing", None)]).is_err());
+        assert!(charm_mount(&rig[..2]).unwrap().is_none());
+        assert!(charm_mount(&[joint("vibe_charm_swing", None)]).is_err());
     }
     #[test]
     fn preserves_projection_anchor_and_draw_order() {

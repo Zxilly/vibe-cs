@@ -90,9 +90,9 @@ test('preparing a future appearance keeps the active body and reuses the in-flig
   slot.clear();
 });
 
-function fixture() {
+function fixture(charm = null) {
   const header = JSON.stringify({
-    vertices:3, indices:3, bones:['ignored', 'grip'], tangents:false,
+    vertices:3, indices:3, bones:charm ? ['grip', 'vibe_charm_swing'] : ['ignored', 'grip'], charm, tangents:false,
     draws:[{first_index:0,index_count:3,material:0}],
     materials:[{color:[1,1],normal:[1,1],orm:[1,1],tint:[1,1,1],opacity:1,cutoff:0,metal:0,
       metalFromAlpha:true,transparent:false,twoSided:false}],
@@ -116,6 +116,23 @@ function animatedRig(name) {
   root.add(base);
   return { root, base, bone };
 }
+
+test('a cached charm binds to the receiver even when the receiver has no weighted vertices', () => {
+  const mount = { index: 1, parent: 0, bind: { translation: [3, 1, -2], rotation: [0, 0, 0, 1], scale: 1 } };
+  const look = new AppearanceMesh(fixture(mount));
+  const first = animatedRig('wpn_grip'), next = animatedRig('wpn_grip');
+  assert.ok(look.attach(first.root, 'Weapon'));
+  const pivot = look.charm.bone;
+  assert.equal(pivot.parent, first.bone);
+  assert.equal(look.mesh.skeleton.bones[1], pivot);
+  assert.deepEqual(pivot.position.toArray(), mount.bind.translation);
+  assert.ok(look.attach(next.root, 'Weapon'));
+  assert.equal(pivot.parent, null);
+  assert.equal(look.charm.bone.parent, next.bone);
+  look.dispose();
+  assert.equal(next.bone.children.length, 0);
+  assert.throws(() => new AppearanceMesh(fixture({ ...mount, parent: 1 })), /Invalid charm mount/);
+});
 
 test('a legacy body binds only to compatible GLB joints and owns its own resources', () => {
   const look = new AppearanceMesh(fixture());

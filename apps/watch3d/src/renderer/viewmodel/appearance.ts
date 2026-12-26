@@ -65,6 +65,8 @@ export class LookSlot {
     this.read = read;
   }
 
+  get charm() { return this.current?.charm; }
+
   private cancel(key?: string) {
     if (!key) return;
     this.pending.get(key)?.abort();

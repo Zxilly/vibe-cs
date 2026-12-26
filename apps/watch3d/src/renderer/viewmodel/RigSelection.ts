@@ -1,4 +1,6 @@
 import type { LocalRig } from './LocalRig';
+import type { TeamSide } from '../../types/sandbox';
+import { ArmSkin } from './armSkin.ts';
 import { fetchDefaultRig } from './rigPack.ts';
 
 /** Manual imports belong to the user until removed. The local pack, on the
@@ -10,6 +12,7 @@ export class RigSelection {
   private pending?: AbortController;
   private readonly load: typeof fetchDefaultRig;
   private folder?: (key: string, signal: AbortSignal) => Promise<LocalRig> | undefined;
+  private readonly arms = new ArmSkin((key, signal) => this.read(key, signal));
 
   constructor(load = fetchDefaultRig) {
     this.load = load;
@@ -17,8 +20,13 @@ export class RigSelection {
 
   get loading() { return this.pending !== undefined; }
 
+  private read(key: string, signal: AbortSignal) {
+    return this.folder?.(key, signal) ?? this.load(key, signal);
+  }
+
   setFolder(folder?: RigSelection['folder']) {
     this.cancel();
+    this.arms.clear();
     for (const rig of this.recent.values()) rig.dispose();
     this.recent.clear();
     this.folder = folder;
@@ -29,13 +37,24 @@ export class RigSelection {
     this.manual.get(key)?.dispose();
     this.manual.delete(key);
     if (rig) {
-      this.recent.get(key)?.dispose();
+      const cached = this.recent.get(key);
+      if (cached) {
+        this.arms.release(cached);
+        cached.dispose();
+      }
       this.recent.delete(key);
       this.manual.set(key, rig);
     }
   }
 
-  select(key: string): LocalRig | undefined {
+  select(key: string, team?: TeamSide): LocalRig | undefined {
+    const rig = this.choose(key);
+    // A standalone import is the user's complete rig and stays untouched.
+    this.arms.update(this.manual.has(key) ? undefined : rig, team);
+    return rig;
+  }
+
+  private choose(key: string): LocalRig | undefined {
     const manual = this.manual.get(key);
     const cached = this.recent.get(key);
     // Polling the same paused frame must neither refetch nor retry a miss.
@@ -49,7 +68,7 @@ export class RigSelection {
       return cached;
     }
     const { signal } = this.pending = new AbortController();
-    const request = this.folder?.(key, signal) ?? this.load(key, signal);
+    const request = this.read(key, signal);
     if (!request) {
       this.pending = undefined;
       return;
@@ -64,6 +83,7 @@ export class RigSelection {
       if (this.recent.size > 2) {
         const [oldest, oldRig] = this.recent.entries().next().value!;
         this.recent.delete(oldest);
+        this.arms.release(oldRig);
         oldRig.dispose();
       }
     }).catch(error => {

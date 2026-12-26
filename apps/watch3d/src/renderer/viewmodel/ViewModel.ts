@@ -110,7 +110,7 @@ export class ViewModel {
   update(assets: ActorAssets, aspect: number, frame: SandboxFrame, p: SandboxPlayer,
     view: Exclude<WeaponView, 'hidden'>, timeline?: FrameTimeline) {
     const key = itemKey(p.activeWeapon, p.weaponDefIndex);
-    const rig = this.local.select(key);
+    const rig = this.local.select(key, p.team);
     // Never flash a different set of arms during a first-time GLB decode.
     if (!rig && this.local.loading) return false;
     // Entering a POV mid-scope skips the third-person actor. Start its

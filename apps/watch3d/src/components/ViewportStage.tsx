@@ -22,9 +22,10 @@ export function ViewportStage({
   const { t } = useLingui();
   const selectedMapId = useWatchStore((s) => s.selectedMapId);
   const mapLoadProgress = useWatchStore((s) => s.mapLoadProgress);
+  const pov = useWatchStore(s => !!s.povId);
 
   return (
-    <main className="watch-stage">
+    <main className="watch-stage" data-pov={pov || undefined}>
       {/* Fullscreen Three.js / WebGL mount point */}
       <div ref={canvasContainerRef} className="h-full w-full" />
       {children}

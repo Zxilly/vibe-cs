@@ -53,7 +53,7 @@
   overflow: hidden;
   user-select: none;
 }
-.watch3d-glass, .watch-menu, .watch-transport, .watch-notice, .watch-broadcast {
+.watch3d-glass, .watch-menu, .watch-notice, .watch-broadcast {
   border: var(--rule);
   background: rgb(17 23 27 / 96%);
   backdrop-filter: blur(22px);
@@ -70,8 +70,8 @@
   pointer-events: none;
 }
 .watch-bar, .watch-brand, .watch-action, .watch-icon, .watch-segment, .watch-segment button,
-.watch-notice, .broadcast-bar, .broadcast-bar a, .broadcast-match, .watch-primary, .watch-transport,
-.dock-tools, .step-buttons, .watch-score, .watch-progress, .dock-row, .dock-dialog button, .volume-control {
+.watch-notice, .broadcast-bar, .broadcast-bar a, .broadcast-match, .watch-primary,
+.dock-row, .dock-dialog button {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -100,7 +100,7 @@
 .watch-action, .watch-segment button, .dock-dialog button { padding: 0 11px; }
 .watch-action svg:last-child:not(:only-child) { color: #8a9aa3; }
 .watch-action:not(:disabled):hover, .watch-icon:not(:disabled):hover, .watch-segment button:hover,
-.watch-bar [aria-expanded="true"], .dock-tools [aria-expanded="true"], .dock-dialog button:hover {
+.watch-bar [aria-expanded="true"], .dock-dialog button:hover {
   color: white;
   background: #ffffff10;
 }
@@ -234,63 +234,6 @@ html:has([data-watch-panel]), body:has([data-watch-panel]),
 [data-view="pip"] .broadcast-event, [data-view="focus"] .broadcast-match { display: none; }
 [data-platform="twitch"] .broadcast-content { min-height: min(300px, 45dvh); }
 
-/* Transport */
-.watch-footer {
-  position: absolute;
-  z-index: 25;
-  pointer-events: none;
-  bottom: var(--gap);
-  inset-inline: var(--gap);
-  display: flex;
-  align-items: center;
-  flex-direction: column;
-  gap: 10px;
-}
-.watch-footer > * { pointer-events: auto; }
-.watch-transport {
-  padding: 10px 14px;
-  max-width: 100%;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 10px 14px;
-  font-variant-numeric: tabular-nums;
-}
-.watch-footer:has(.watch-progress) .watch-transport { width: 100%; justify-content: space-between; }
-.watch-play { background: var(--accent); width: 38px; height: 38px; color: #081e18; display: grid; place-items: center; border-radius: 50%; }
-.watch-play svg { fill: currentColor; }
-.watch-play:not(:disabled):hover { background: #a0ffdf; }
-.step-buttons, .dock-tools { gap: 3px; }
-.dock-tools { padding-left: 10px; border-left: var(--rule); }
-.watch-score { gap: 11px; font-size: 14px; font-weight: 600; }
-.watch-score span { max-width: 10vw; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.watch-score b { font-size: 17px; color: #68aaff; }
-.watch-score b + i + b { color: #ffb64b; }
-.watch-score i, .watch-score small { font-style: normal; color: var(--muted); font-weight: 500; }
-.watch-score [data-planted="true"] { color: #ff877f; }
-.watch-progress { width: 100%; padding-inline: 3px; gap: 14px; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.watch-progress input { flex: 1; min-width: 50px; height: 4px; appearance: none; background: linear-gradient(var(--accent),var(--accent)) no-repeat #58636a; border-radius: 6px; }
-.watch-progress input::-webkit-slider-thumb { appearance: none; width: 12px; height: 12px; border-radius: 50%; background: white; }
-.watch-progress button { color: var(--accent); }
-.watch-progress [data-edge="true"] { color: #ff877f; }
-.watch-footer input { accent-color: var(--accent); cursor: pointer; }
-.watch-menu.dock-dialog {
-  top: auto;
-  right: 0;
-  bottom: calc(100% + 10px);
-  max-width: 100%;
-  max-height: calc(100dvh - 210px);
-  width: 365px;
-  padding: 14px;
-  display: flex;
-  gap: 12px;
-  flex-direction: column;
-  color: var(--muted);
-}
-.dock-row { justify-content: space-between; flex-wrap: wrap; }
-.dock-dialog button { background: #ffffff07; padding: 0 9px; }
-.dock-dialog p { font-size: 12px; }
-.watch-menu.volume-control { flex-direction: row; width: 234px; }
-.volume-control input { min-width: 0; flex: 1; }
 .watch3d-floors {
   position: fixed;
   z-index: 15;
@@ -374,29 +317,18 @@ html:has([data-watch-panel]), body:has([data-watch-panel]),
 @media (max-width: 1060px) {
   .watch-brand { margin-right: 0; padding-right: 12px; }
   .watch-bar { gap: 4px; }
-  .layout-switch span, .locale-switch span, .bridge-trigger span, .step-buttons { display: none; }
-  .watch-bar button, .camera-switch button { padding-inline: 8px; }
-  .dock-tools .watch-action span { display: none; }
-  .watch-transport { padding: 7px 10px; gap: 6px; }
-  .watch-score { gap: 7px; font-size: 12px; }
+  .layout-switch span, .locale-switch span, .bridge-trigger span { display: none; }
+  .watch-bar button { padding-inline: 8px; }
 }
 @media (max-width: 800px) {
   .watch-app { --bar: 48px; }
   .watch-brand strong, .map-switch svg, .locale-switch svg:last-child { display: none; }
   .watch-bar { padding-inline: 10px; }
   .watch-brand { padding-right: 7px; }
-  .watch-footer:has(.watch-progress) .watch-transport { justify-content: center; }
-  .watch-score { flex: 1 1 calc(100% - 66px); justify-content: center; }
-  .watch-score span { max-width: 20vw; }
-  .watch-app:has(.watch-progress) { --bottom: 150px; }
-  .watch-play { width: 32px; height: 32px; }
   .watch-action, .watch-icon { gap: 4px; padding-inline: 5px; min-width: 28px; }
-  .dock-tools { padding-left: 5px; }
-  .watch-transport { font-size: 12px; gap: 5px; padding: 6px; }
-  .camera-switch button { padding-inline: 6px; }
   .watch-broadcast .broadcast-event { display: none; }
 }
-@media (max-width: 780px) and (orientation: portrait), (max-width: 580px) {
+@media (max-width: 780px) and (orientation: portrait) and (min-height: 540px) {
   .watch-app:is([data-view="split"],[data-view="pip"]) {
     --side: 0px;
     --video: min(100vw - 24px, 56dvh);
@@ -416,19 +348,55 @@ html:has([data-watch-panel]), body:has([data-watch-panel]),
   .watch-bar .layout-switch { margin-inline: auto; }
   .watch-spacer:has(+ .layout-switch) { flex: 0; }
   .watch-app:not([data-view="map"]) .watch-bar { gap: 2px; }
-  .camera-switch button { padding-inline: 4px; }
-  .dock-tools { gap: 0; border: none; padding: 0; }
-  .watch-transport { padding: 4px; }
-  .watch-menu.dock-dialog { padding: 9px; }
+}
+@media (max-width: 580px) and (max-height: 539px) {
+  .watch-bar .source-switch { font-size: 0; gap: 0; }
+  .watch-bar .source-switch svg:last-child, .watch-brand, .watch-bar .map-switch,
+  .watch-broadcast .broadcast-status { display: none; }
+  .watch-bar .layout-switch { margin-inline: auto; }
+  .watch-bar { gap: 2px; }
 }
 @media (max-height: 530px) {
   .watch-app { --bar: 42px; --gap: 8px; --bottom: 64px; }
   .watch-app:has(.watch-progress) { --bottom: 102px; }
   .watch-broadcast .broadcast-match { display: none; }
-  .watch-bar .watch-segment button, .camera-switch button { height: 26px; }
-  .watch-app[data-view="split"] { --video: min(44vw, max(230px, (100dvh - var(--bar) - var(--bottom) - 55px) * 16 / 9)); }
+  .watch-bar .watch-segment button { height: 26px; }
+  .watch-app[data-view="split"] { --video: min(44vw, max(160px, (100dvh - var(--bar) - var(--bottom) - 48px) * 16 / 9)); }
   .watch-app[data-view="pip"] { --video: min(34vw, 300px); }
-  .watch-transport { padding-block: 4px; }
-  .watch-progress { gap: 6px; }
-  .watch-footer { gap: 4px; }
+}
+
+/* Keep the centre of the observer view free of page chrome. */
+.watch-app[data-pov]:not([data-watch-panel]) .watch-bar {
+  background: linear-gradient(#0c111bd4, #0c111b88 65%, transparent);
+  border: 0;
+  text-shadow: 0 1px 3px #050913;
+}
+[data-pov] .watch-bar :is(.watch-icon,.watch-action) { color: white; }
+[data-pov] .watch-bar .watch-action:disabled { opacity: 1; }
+[data-pov] .watch-bar .watch-brand { margin-right: 0; padding-right: 6px; border: 0; }
+[data-pov] .watch-bar :is(.watch-brand strong, .bridge-trigger span, .locale-switch span, .locale-switch svg:last-child) { display: none; }
+[data-pov] .analysis-tools > :not(.watch-score) {
+  background: #111620b8;
+  backdrop-filter: blur(16px);
+  color: white;
+  --muted: #e2e7ef;
+}
+@media (min-width: 900px) {
+  .watch-app[data-pov][data-view="map"]:not([data-watch-panel]) .watch-bar {
+    background: none;
+    pointer-events: none;
+  }
+  [data-pov][data-view="map"] .watch-bar button { pointer-events: auto; }
+  [data-pov][data-view="map"]:not([data-watch-panel]) .watch-bar::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background: linear-gradient(#0c111be6, #0c111b88 65%, transparent);
+    mask-image: linear-gradient(90deg, black 29%, transparent 35% 65%, black 71%);
+  }
+  .watch-app[data-pov][data-view="map"]:not([data-clean],[data-watch-panel]) .watch-score {
+    top: calc(10px - var(--tools-top));
+  }
+  .watch-stage[data-pov] .tactical-search { width: min(250px,29%); }
 }

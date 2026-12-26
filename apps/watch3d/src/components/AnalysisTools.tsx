@@ -4,6 +4,7 @@ import { Camera, Copy, Crosshair, FileUp, MoveRight, PanelTopClose, PanelTopOpen
 import { recentMoments, searchAnalysis } from '../cstv/moments';
 import type { FrameTimeline } from '../cstv/FrameTimeline';
 import { useWatchStore } from '../store/useWatchStore';
+import { timecode } from '../sync/timecode';
 import type { SandboxFrame } from '../types/sandbox';
 import '../analysis.css';
 
@@ -32,7 +33,7 @@ function PlayerSearch({ frame, timeline, seek }: Pick<AnalysisProps, 'timeline' 
   useEffect(() => {
     const focus = (e: KeyboardEvent) => {
       if (e.key !== '/' || e.ctrlKey || e.altKey || e.metaKey || e.defaultPrevented ||
-          (e.target instanceof HTMLElement && (e.target.matches('input, textarea, select') || e.target.isContentEditable))) return;
+          (e.target instanceof HTMLElement && (e.target.matches('input:not([type=range]), textarea, select') || e.target.isContentEditable))) return;
       if (!input.current?.checkVisibility({ visibilityProperty: true })) return;
       e.preventDefault();
       input.current.focus();
@@ -140,7 +141,30 @@ function Snapshot({ snapshot }: Pick<AnalysisProps, 'snapshot'>) {
   </div>;
 }
 
-function Legend({ frame }: { frame: SandboxFrame }) {
+function MatchScore({ frame }: { frame: SandboxFrame }) {
+  const { t } = useLingui();
+  const { score, players } = frame;
+  const team = (side: 'CT' | 'T', name: string, points: number) => (
+    <div className="score-team" data-side={side}>
+      <span title={name}>{name}</span>
+      <div className="tactical-counts" aria-label={t`存活人数`} title={t`存活人数`}>
+        {players.filter(p => p.team === side).map(p =>
+          <i key={p.id} data-alive={p.alive} title={p.name} />)}
+      </div>
+      <b>{points}</b>
+    </div>
+  );
+  return <div className="watch-score">
+    {team('CT', score.ctName, score.ctScore)}
+    <strong data-planted={score.roundPhase === 'bomb_planted'}>
+      <small>R{score.roundNumber}</small>
+      {timecode(frame.bomb?.fuseTimeRemainingSec ?? score.roundTimeRemainingSec)}
+    </strong>
+    {team('T', score.tName, score.tScore)}
+  </div>;
+}
+
+function Legend() {
   const { t } = useLingui();
   const trails = useWatchStore(s => s.showTrails);
   const utility = useWatchStore(s => s.showUtility);
@@ -154,11 +178,6 @@ function Legend({ frame }: { frame: SandboxFrame }) {
     [Tag, t`姓名`, t`选手姓名`, names, toggleLabels],
   ] as const;
   return <div className="tactical-legend" role="group" aria-label={t`战术图层`}>
-    <div className="tactical-counts" title={t`存活人数`}>
-      {(['CT', 'T'] as const).map(team => <span key={team}>
-        <i data-team={team} />{team} <b>{frame.players.filter(p => p.team === team && p.alive).length}</b>
-      </span>)}
-    </div>
     {layers.map(([Icon, label, title, enabled, toggle]) =>
       <button type="button" key={title} aria-pressed={enabled} aria-label={title} title={title} onClick={toggle}>
         <Icon size={15} /><span>{label}</span>
@@ -172,12 +191,14 @@ export function AnalysisTools({ timeline, seek, snapshot, clean, toggleClean }: 
   const empty = useWatchStore(s => !s.sources.data && !s.sources.video);
   const stream = useWatchStore(s => s.cameraPreset === 'stream');
   const studio = useWatchStore(s => s.layout === 'studio');
+  const pov = useWatchStore(s => !!s.povId);
   if (stream) return null;
   const label = clean ? t`退出专注模式` : t`专注模式`;
   return <div className="analysis-tools">
     {frame ? <>
       <PlayerSearch frame={frame} timeline={timeline} seek={seek} />
-      <Legend frame={frame} />
+      <MatchScore frame={frame} />
+      {!pov && <Legend />}
     </> : empty && <label className="open-demo">
       <FileUp size={15} />{t`打开本地 Demo`}
       <input className="sr-only" type="file" accept=".dem" onChange={e => {

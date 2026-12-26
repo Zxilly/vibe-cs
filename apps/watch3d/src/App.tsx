@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ControlDock } from './components/ControlDock';
+import { PlayerHud } from './components/PlayerHud';
+import { InputHud } from './components/InputHud';
 import { AnalysisTools } from './components/AnalysisTools';
 import { CutHeight } from './components/CutHeight';
 import { FloorPicker } from './components/FloorPicker';
@@ -31,6 +33,7 @@ export function App() {
   const toggleClean = useCallback(() => setClean(value => !value), []);
   const videoSource = useWatchStore(s => s.sources.video);
   const layout = useWatchStore(s => s.layout);
+  const pov = useWatchStore(s => !!s.povId);
   const hasVideo = videoSource && videoSource.kind !== 'host';
   const view = hasVideo ? layout : 'map';
 
@@ -60,8 +63,6 @@ export function App() {
   }, [resetCamera, selectCameraPreset]);
 
   const seekDemo = useCallback((matchTimeSec: number) => {
-    const { demoTimeline, setDemoTimeline } = useWatchStore.getState();
-    if (demoTimeline) setDemoTimeline({ ...demoTimeline, currentSec: matchTimeSec });
     streamRef.current?.seekDemo(matchTimeSec);
   }, []);
 
@@ -93,6 +94,7 @@ export function App() {
     if (initial.cameraPreset) scene.setCameraPreset(initial.cameraPreset);
     void scene.setMap(initial.selectedMapId);
     scene.setDirectorMode(initial.directorEnabled);
+    scene.setPov(initial.povId);
     scene.setRoofCut(initial.roofMode, initial.revealLower);
     scene.setCutHeight(initial.cutHeight);
     scene.setAnalysis(initial.selectedPlayerId, initial.showTrails, initial.showUtility);
@@ -108,6 +110,10 @@ export function App() {
     const unsubscribe = useWatchStore.subscribe((state, prev) => {
       if (state.renderQuality !== prev.renderQuality) scene.setQuality(state.renderQuality);
       if (state.selectedMapId !== prev.selectedMapId) void scene.setMap(state.selectedMapId);
+      if (state.povId !== prev.povId) {
+        scene.setPov(state.povId);
+        if (!state.povId && state.cameraPreset === 'sandbox') scene.setCameraPreset('sandbox');
+      }
       if (state.directorEnabled !== prev.directorEnabled) scene.setDirectorMode(state.directorEnabled);
       if (state.floorMode !== prev.floorMode) scene.setFloorMode(state.floorMode);
       if (state.cutHeight !== prev.cutHeight) scene.setCutHeight(state.cutHeight);
@@ -125,6 +131,7 @@ export function App() {
         controller.setVolume(state.volume, state.isMuted);
       }
       if (state.isPlaying !== prev.isPlaying) controller.setPlaying(state.isPlaying);
+      if (state.playbackRate !== prev.playbackRate) controller.setPlaybackRate(state.playbackRate);
       if (state.videoDelaySec !== prev.videoDelaySec) controller.setVideoDelaySec(state.videoDelaySec);
       if (state.syncLocked !== prev.syncLocked) controller.setSyncLocked(state.syncLocked);
       if (state.offsetSec !== prev.offsetSec) controller.setOffsetSec(state.offsetSec);
@@ -159,7 +166,7 @@ export function App() {
       const target = event.target as HTMLElement | null;
       if (
         target
-        && (target.tagName === 'INPUT'
+        && (target.matches('input:not([type=range])')
           || target.tagName === 'TEXTAREA'
           || target.tagName === 'SELECT'
           || target.isContentEditable)
@@ -171,7 +178,7 @@ export function App() {
       }
 
       const store = useWatchStore.getState();
-      if (store.layout === 'focus' && ['Escape', 'Digit2', 'Digit3', 'Digit4', 'KeyR'].includes(event.code)) {
+      if (store.layout === 'focus' && ['Escape', 'Digit2', 'Digit3', 'Digit4', 'KeyV', 'KeyR'].includes(event.code)) {
         store.setLayout('split');
       }
       switch (event.code) {
@@ -182,6 +189,7 @@ export function App() {
           setClean(false);
           break;
         case 'Space':
+          if (event.repeat) return;
           if ((hosted || store.sources.video?.kind === 'online') && !store.clockReady && !store.sources.data) return;
           event.preventDefault();
           store.togglePlaying();
@@ -198,6 +206,9 @@ export function App() {
           break;
         case 'Digit4':
           selectCameraPreset('overhead');
+          break;
+        case 'KeyV':
+          if (!event.repeat && !scene.isXRPresenting) store.togglePov();
           break;
         case 'BracketLeft':
         case 'BracketRight': {
@@ -241,6 +252,7 @@ export function App() {
     if (!renderer || xrPending) return;
     setXRPending(true);
     try {
+      useWatchStore.getState().setPov(null);
       await (renderer.isXRPresenting ? renderer.exitXR() : renderer.enterXR());
     } catch (error) {
       useWatchStore.getState().setErrorMessage(`WebXR: ${error instanceof Error ? error.message : String(error)}`);
@@ -251,6 +263,7 @@ export function App() {
 
   return (
     <div data-watch-panel={hosted || undefined} data-view={view} className="watch-app"
+      data-pov={pov || undefined}
       data-clean={clean && view !== 'focus' && view !== 'studio' || undefined}>
       <ViewportStage
         canvasContainerRef={canvasContainerRef}
@@ -260,12 +273,15 @@ export function App() {
         {timeline && <AnalysisTools timeline={timeline} seek={seekDemo}
           clean={clean} toggleClean={toggleClean}
           snapshot={() => rendererRef.current?.snapshot() ?? null} />}
-        <CutHeight />
+        {!pov && <CutHeight />}
+        {!clean && <InputHud />}
+        {pov && <PlayerHud />}
       </ViewportStage>
       <TopBar hosted={hosted} onLayout={changeLayout} />
       <Broadcast videoRef={videoRef} onClock={attachClock} onLayout={changeLayout} />
-      <FloorPicker />
+      {!pov && <FloorPicker />}
       <ControlDock
+        timeline={timeline}
         xr={xr}
         xrPending={xrPending}
         onToggleXR={toggleXR}

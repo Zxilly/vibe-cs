@@ -1,19 +1,20 @@
+import { useState } from 'react';
 import { useLingui } from '@lingui/react/macro';
 import {
   Clock3, Eye, Layers, Link2, Link2Off, Pause, Play, RectangleGoggles, RotateCcw, SlidersHorizontal,
-  StepBack, StepForward, Tag, Volume2, VolumeX,
+  ChevronDown, Keyboard, ListVideo, RotateCw, Tag, Volume2, VolumeX,
 } from 'lucide-react';
 import { useWatchStore } from '../store/useWatchStore';
 import { savePair } from '../replays/pairing';
 import type { CameraPreset } from '../types/sandbox';
 import { useMenu } from './useMenu';
-
-function timecode(seconds: number) {
-  const value = Math.max(0, Math.floor(seconds));
-  return Math.floor(value / 60) + ':' + String(value % 60).padStart(2, '0');
-}
+import type { FrameTimeline } from '../cstv/FrameTimeline';
+import { timecode } from '../sync/timecode';
+import { ReplayEvents, useReplayEvents } from './ReplayEvents';
+import '../transport.css';
 
 interface ControlDockProps {
+  timeline: FrameTimeline | null;
   xr: { supported: boolean; presenting: boolean };
   xrPending: boolean;
   onToggleXR: () => void;
@@ -27,6 +28,7 @@ function DisplaySettings() {
   const { t } = useLingui();
   const labels = useWatchStore(s => s.showLabels);
   const sightlines = useWatchStore(s => s.showSightlines);
+  const inputs = useWatchStore(s => s.showInputs);
   const lower = useWatchStore(s => s.revealLower);
   const roof = useWatchStore(s => s.roofMode);
   const quality = useWatchStore(s => s.renderQuality);
@@ -41,6 +43,7 @@ function DisplaySettings() {
       <div className="dock-row">
         <button type="button" aria-pressed={labels} onClick={toggleLabels}><Tag size={15} />{t`标签`}</button>
         <button type="button" aria-pressed={sightlines} onClick={toggleSightlines}><Eye size={15} />{t`视线`}</button>
+        <button type="button" aria-pressed={inputs} onClick={useWatchStore.getState().toggleInputs}><Keyboard size={15} />{t`按键`}</button>
         <button type="button" aria-pressed={lower} onClick={toggleRevealLower}
           title={t`仅在上下通道重叠处切开桥面和上层地板`}><Layers size={15} />{t`下穿通道`}</button>
       </div>
@@ -107,125 +110,197 @@ function SyncSettings({ linked, onCalibrate }: { linked: boolean; onCalibrate: (
   );
 }
 
-function CameraControls({ onSelectPreset }: Pick<ControlDockProps, 'onSelectPreset'>) {
+function Cameras({ onSelectPreset, more, toggle }: Pick<ControlDockProps, 'onSelectPreset'> & {
+  more: boolean; toggle: () => void;
+}) {
   const { t } = useLingui();
   const camera = useWatchStore(s => s.cameraPreset);
+  const pov = useWatchStore(s => !!s.povId);
+  const players = useWatchStore(s => !!s.currentFrame?.players.length);
+  const director = useWatchStore(s => s.directorEnabled);
+  const other = director ? t`导播` : camera === 'overhead' ? t`俯视` : camera === 'stream' ? t`直播` : t`更多视角`;
+  return <div className="dock-segment camera-switch" role="group" aria-label={t`视角`}>
+    {players && <button type="button" aria-pressed={pov} aria-keyshortcuts="V" onClick={useWatchStore.getState().togglePov}>
+      {t`第一视角`}<kbd aria-hidden="true">V</kbd>
+    </button>}
+    {([['sandbox', t`沙盘`, '2'], ['free', t`自由`, '3']] as const).map(([id, name, key]) => (
+      <button key={id} type="button" aria-pressed={camera === id} aria-keyshortcuts={key}
+        onClick={() => onSelectPreset(id)}>{name}<kbd aria-hidden="true">{key}</kbd></button>
+    ))}
+    <button type="button" aria-label={t`更多视角`} title={other} aria-expanded={more} onClick={toggle}>
+      {(director || camera === 'overhead' || camera === 'stream') && other}<ChevronDown size={15} />
+    </button>
+  </div>;
+}
+
+function CameraMenu({ onSelectPreset, onResetCamera, close }: Pick<ControlDockProps, 'onSelectPreset' | 'onResetCamera'> & { close: () => void }) {
+  const { t } = useLingui();
   const studio = useWatchStore(s => s.layout === 'studio');
   const director = useWatchStore(s => s.directorEnabled);
-  const observer = useWatchStore(s => s.currentFrame?.observer?.name);
-  const presets = [['stream', t`直播`], ['sandbox', t`沙盘`], ['free', t`自由`], ['overhead', t`俯视`]] as const;
-  return (
-    <div className="watch-segment camera-switch" role="group" aria-label={t`视角`}>
-      {presets.map(([id, name], i) => id === 'stream' && !studio ? null : (
-        <button key={id} type="button" title={name + ' (' + (i + 1) + ')'} aria-pressed={!director && camera === id}
-          onClick={() => onSelectPreset(id)}>{name}</button>
-      ))}
+  const frame = useWatchStore(s => s.currentFrame);
+  const pov = useWatchStore(s => s.povId);
+  const { setPov, setDirectorEnabled } = useWatchStore.getState();
+  const observer = frame?.observer?.name;
+  return <div className="dock-dialog watch-menu camera-menu">
+    <div className="dock-row">
+      {studio && <button type="button" onClick={() => { onSelectPreset('stream'); close(); }}>{t`直播`} 1</button>}
+      <button type="button" onClick={() => { onSelectPreset('overhead'); close(); }}>{t`俯视`} 4</button>
       <button type="button" aria-pressed={director} title={observer ? t`真实导播 · ${observer}` : t`智能导播`}
-        onClick={() => useWatchStore.getState().setDirectorEnabled(!director)}>{t`导播`}</button>
+        onClick={() => { setDirectorEnabled(!director); close(); }}>{t`导播`}</button>
+      <button type="button" onClick={() => { onResetCamera(); close(); }}><RotateCcw size={14} />{t`重置视角`} R</button>
     </div>
-  );
+    {!!frame?.players.length && <div className="pov-roster" role="group" aria-label={t`第一视角`}>
+      {(['CT', 'T'] as const).map(team => <div key={team} data-side={team}>
+        {frame.players.filter(p => p.team === team).map(p => <button type="button" key={p.id} aria-pressed={p.id === pov}
+          onClick={() => { setPov(p.id); close(); }}>
+          <span>{p.name}</span><small>{p.alive ? p.health : t`已阵亡`}</small>
+        </button>)}
+      </div>)}
+    </div>}
+  </div>;
 }
 
-function Score() {
-  const score = useWatchStore(s => s.currentFrame?.score);
-  if (!score) return null;
-  return (
-    <div className="watch-score">
-      <span>{score.ctName}</span><b>{score.ctScore}</b><i>–</i><b>{score.tScore}</b><span>{score.tName}</span>
-      <small data-planted={score.roundPhase === 'bomb_planted'}>R{score.roundNumber} · {timecode(score.roundTimeRemainingSec)}</small>
-    </div>
-  );
-}
-
-function Transport({ onSeekDemo }: Pick<ControlDockProps, 'onSeekDemo'>) {
+function Transport({ onSeekDemo, timeline }: Pick<ControlDockProps, 'onSeekDemo' | 'timeline'>) {
   const { t } = useLingui();
   const range = useWatchStore(s => s.demoTimeline);
+  const events = useReplayEvents(timeline);
+  const [hover, setHover] = useState<number | null>(null);
   if (!range || range.endSec <= range.startSec + 0.5) return null;
-  const { startSec, currentSec, endSec, originSec, isLive } = range;
-  const pos = Math.max(startSec, Math.min(endSec, currentSec));
+  const { startSec, currentSec, endSec, originSec, isLive, durationSec, pendingSec } = range;
+  const min = durationSec ? originSec : startSec;
+  const max = durationSec || endSec;
+  const duration = max - min;
+  const pos = Math.max(min, Math.min(max, currentSec));
+  const percent = (sec: number) => (sec - min) * 100 / duration + '%';
   const behind = endSec - pos;
   const edge = isLive && behind <= 5.5;
-  return (
-    <div className="watch-progress">
-      <input type="range" min={startSec} max={endSec} step={0.1} value={pos} aria-label={t`Demo 播放进度条`}
-        style={{ backgroundSize: (pos - startSec) * 100 / (endSec - startSec) + '% 100%' }}
-        onChange={e => onSeekDemo(Number(e.target.value))} />
-      <span>{isLive ? '−' + timecode(behind) : timecode(pos - originSec) + ' / ' + timecode(endSec - originSec)}</span>
-      {isLive && <button type="button" data-edge={edge} title={t`回到实时直播点`}
-        onClick={() => onSeekDemo(Math.max(startSec, endSec - 4.5))}>LIVE</button>}
+  const hovered = hover !== null ? min + duration * hover : null;
+  const timestamp = hovered !== null && hovered >= startSec && hovered <= endSec ? timeline?.atTime(hovered) : null;
+  const tickRate = timeline?.first?.tickRate;
+  const rounds = range.roundTicks && tickRate
+    ? range.roundTicks.map(t => t / tickRate).filter(s => s > min && s < max) : [];
+  return <div className="watch-progress">
+    <span>{isLive ? '−' + timecode(behind) : timecode(pos - originSec)}</span>
+    <div className="scrub-track" onPointerLeave={() => setHover(null)} onPointerMove={e => {
+      const rect = e.currentTarget.getBoundingClientRect();
+      setHover(Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)));
+    }}>
+      <div className="scrub-rail">
+        <i className="scrub-buffer" style={{ left: percent(startSec), width: (endSec - startSec) * 100 / duration + '%' }} />
+        <i className="scrub-played" style={{ width: percent(pos) }} />
+        {rounds.map(time => <i key={time} className="scrub-round" style={{ left: percent(time) }} />)}
+        {events.map(event => <i key={event.id} className="scrub-event" data-side={event.team}
+          style={{ left: percent(event.time) }} />)}
+      </div>
+      <i className="scrub-cursor" style={{ left: percent(pos) }} />
+      <input type="range" min={min} max={max} step={0.05} value={pos} aria-label={t`Demo 播放进度条`}
+        aria-valuetext={timecode(pos - originSec)} onChange={e => onSeekDemo(Number(e.target.value))} />
+      {hovered !== null && <output style={{ left: percent(hovered) }}>
+        {timestamp && 'R' + timestamp.score.roundNumber + ' · '}{timecode(hovered - originSec)}
+      </output>}
     </div>
-  );
+    {isLive ? <button type="button" data-edge={edge} title={t`回到实时直播点`}
+      onClick={() => onSeekDemo(Math.max(startSec, endSec - 4.5))}>LIVE</button>
+      : <span title={durationSec ? t`比赛时长` : t`已解码至`}>{timecode(max - originSec)}</span>}
+    {pendingSec !== undefined && <div role="status" className="scrub-pending">{t`正在定位`} · {timecode(pendingSec - originSec)}</div>}
+  </div>;
 }
 
-export function ControlDock({ xr, xrPending, onToggleXR, onSelectPreset, onResetCamera, onSeekDemo, onCalibrate }: ControlDockProps) {
+function RateControl() {
   const { t } = useLingui();
-  const { ref, menu, toggle } = useMenu<'sync' | 'display' | 'volume'>();
+  const rate = useWatchStore(s => s.playbackRate);
+  const setRate = useWatchStore(s => s.setPlaybackRate);
+  return <div className="dock-segment rate-control" role="group" aria-label={t`播放速度`}>
+    {[0.25, 0.5, 1, 2, 4].map(n => <button key={n} type="button" aria-pressed={n === rate}
+      onClick={() => setRate(n)}>{n}×</button>)}
+  </div>;
+}
+
+function AudioControl() {
+  const { t } = useLingui();
+  const volume = useWatchStore(s => s.volume);
+  const muted = useWatchStore(s => s.isMuted);
+  const { setVolume, toggleMuted } = useWatchStore.getState();
+  return <div className="dock-volume">
+    <button type="button" onClick={toggleMuted} aria-label={muted ? t`取消静音` : t`静音`}>
+      {muted || volume === 0 ? <VolumeX size={18} /> : <Volume2 size={18} />}
+    </button>
+    <input type="range" min={0} max={1} step={0.01} value={muted ? 0 : volume}
+      style={{ backgroundSize: (muted ? 0 : volume * 100) + '% 100%' }}
+      onChange={e => setVolume(Number(e.target.value))} aria-label={t`音量`} />
+  </div>;
+}
+
+export function ControlDock({ timeline, xr, xrPending, onToggleXR, onSelectPreset, onResetCamera, onSeekDemo, onCalibrate }: ControlDockProps) {
+  const { t } = useLingui();
+  const { ref, menu, toggle, close } = useMenu<'sync' | 'display' | 'cameras' | 'events'>();
   const { data, video } = useWatchStore(s => s.sources);
   const playing = useWatchStore(s => s.isPlaying);
   const ready = useWatchStore(s => s.clockReady);
   const locked = useWatchStore(s => s.syncLocked);
-  const volume = useWatchStore(s => s.volume);
-  const muted = useWatchStore(s => s.isMuted);
-  const delay = useWatchStore(s => s.videoDelaySec);
   const seekable = useWatchStore(s => !!s.demoTimeline);
+  const pending = useWatchStore(s => s.demoTimeline?.pendingSec !== undefined);
   const focus = useWatchStore(s => s.layout === 'focus');
   const hosted = video?.kind === 'host';
   const linked = (!hosted && video?.kind !== 'online') || ready;
   const pairing = data instanceof File && (video?.kind === 'local' || ((video?.kind === 'online' || hosted) && !video.source.live));
   const shift = video?.kind === 'douyu' && !(data instanceof File);
   const audio = video && linked && !hosted;
-  const { togglePlaying, setVolume, toggleMuted } = useWatchStore.getState();
+  const rateControl = data instanceof File && !(locked && pairing && ready && video?.kind !== 'local');
   const vrTitle = xr.presenting ? t`退出 VR` : xr.supported ? t`进入 VR` : t`当前浏览器或设备不支持 WebXR`;
   const playLabel = playing ? t`暂停` : t`播放`;
   const step = (seconds: number) => {
     const range = useWatchStore.getState().demoTimeline;
-    if (range) onSeekDemo(Math.max(range.startSec, Math.min(range.endSec, range.currentSec + seconds)));
+    if (!range) return;
+    const { startSec, originSec, currentSec, endSec, durationSec } = range;
+    onSeekDemo(Math.max(durationSec ? originSec : startSec, Math.min(durationSec || endSec, currentSec + seconds)));
+  };
+  const jump = (seconds: number) => {
+    const n = Math.abs(seconds);
+    const Icon = seconds < 0 ? RotateCcw : RotateCw;
+    const title = seconds < 0 ? t`后退 ${n} 秒` : t`前进 ${n} 秒`;
+    return <button className="skip-seconds" type="button" aria-label={title} title={title} onClick={() => step(seconds)}>
+      <Icon size={26} strokeWidth={2.1} /><b>{n}</b>
+    </button>;
   };
   return (
     <footer className="watch-footer" ref={ref}>
       {menu === 'display' && <DisplaySettings />}
+      {menu === 'cameras' && <CameraMenu onSelectPreset={onSelectPreset} onResetCamera={onResetCamera} close={close} />}
       {menu === 'sync' && (pairing || shift) && <SyncSettings linked={linked} onCalibrate={onCalibrate} />}
-      {menu === 'volume' && audio && (
-        <div className="dock-dialog watch-menu volume-control">
-          <button type="button" onClick={toggleMuted} aria-label={muted ? t`取消静音` : t`静音`}>
-            {muted || volume === 0 ? <VolumeX size={17} /> : <Volume2 size={17} />}
-          </button>
-          <input type="range" min={0} max={1} step={0.01} value={muted ? 0 : volume}
-            onChange={e => setVolume(Number(e.target.value))} aria-label={t`音量`} />
-        </div>
-      )}
-      <Transport onSeekDemo={onSeekDemo} />
+      {timeline && seekable && !pending && (!menu || menu === 'events') &&
+        <ReplayEvents timeline={timeline} seek={onSeekDemo} history={menu === 'events'} close={close} preset={onSelectPreset} />}
       <div className="watch-transport">
-        {(data || video) && <button className="watch-play" type="button" disabled={!linked && !data}
-          onClick={togglePlaying} aria-label={playLabel} title={!linked && !data ? t`请使用平台播放器的控制栏` : playLabel + ' (Space)'}>
-          {playing ? <Pause size={17} /> : <Play size={17} />}
-        </button>}
-        {seekable && <div className="step-buttons">
-          <button type="button" className="watch-icon" aria-label={t`后退 10 秒`} title="−10s" onClick={() => step(-10)}><StepBack size={17} /></button>
-          <button type="button" className="watch-icon" aria-label={t`前进 10 秒`} title="+10s" onClick={() => step(10)}><StepForward size={17} /></button>
-        </div>}
-        <Score />
-        {!focus && <CameraControls onSelectPreset={onSelectPreset} />}
-        <div className="dock-tools">
-          {(shift || pairing) && <button type="button" className="watch-action" aria-label={t`时移延迟与对齐`}
-            aria-expanded={menu === 'sync'} onClick={() => toggle('sync')}>
-            {shift ? <Clock3 size={16} /> : locked ? <Link2 size={16} /> : <Link2Off size={16} />}
-            <span>{shift ? '−' + delay.toFixed(0) + 's' : locked ? t`同步` : t`对齐`}</span>
-          </button>}
-          {audio && <button type="button" className="watch-icon" onClick={() => toggle('volume')}
-            aria-label={t`音量`} title={t`音量`} aria-expanded={menu === 'volume'}>
-            {muted || volume === 0 ? <VolumeX size={17} /> : <Volume2 size={17} />}
-          </button>}
-          {!focus && <>
-            <button type="button" className="watch-icon" onClick={() => toggle('display')} aria-expanded={menu === 'display'}
-              aria-label={t`沙盘显示选项`} title={t`沙盘显示选项`}><SlidersHorizontal size={17} /></button>
-            <button type="button" className="watch-icon" onClick={onResetCamera}
-              aria-label={t`重置视角`} title={t`重置视角` + ' (R)'}><RotateCcw size={17} /></button>
-          </>}
-          {!hosted && (xr.supported || xr.presenting) && <button type="button" className="watch-icon"
-            aria-label={vrTitle} title={vrTitle} aria-pressed={xr.presenting} disabled={xrPending} onClick={onToggleXR}>
-            <RectangleGoggles size={18} />
-          </button>}
+        <Transport timeline={timeline} onSeekDemo={onSeekDemo} />
+        <div className="transport-row">
+          <div className="dock-left">
+            {rateControl && <RateControl />}
+            {audio && <AudioControl />}
+            {seekable && <button type="button" aria-expanded={menu === 'events'} onClick={() => toggle('events')}
+              title={t`比赛事件`} aria-label={t`比赛事件`}><ListVideo size={19} /></button>}
+          </div>
+          {(data || video) && <div className="play-cluster">
+            {seekable && <>{jump(-15)}{jump(-5)}</>}
+            <button className="watch-play" type="button" disabled={!linked && !data}
+              onClick={useWatchStore.getState().togglePlaying} aria-label={playLabel}
+              title={!linked && !data ? t`请使用平台播放器的控制栏` : playLabel + ' (Space)'}>
+              {playing ? <Pause size={23} /> : <Play size={22} />}
+            </button>
+            {seekable && <>{jump(5)}{jump(15)}</>}
+          </div>}
+          <div className="dock-right">
+            {!focus && <Cameras onSelectPreset={onSelectPreset} more={menu === 'cameras'} toggle={() => toggle('cameras')} />}
+            {(shift || pairing) && <button type="button" aria-label={t`时移延迟与对齐`} title={t`时移延迟与对齐`}
+              aria-expanded={menu === 'sync'} onClick={() => toggle('sync')}>
+              {shift ? <Clock3 size={17} /> : locked ? <Link2 size={17} /> : <Link2Off size={17} />}
+            </button>}
+            {!focus && <button type="button" onClick={() => toggle('display')} aria-expanded={menu === 'display'}
+              aria-label={t`沙盘显示选项`} title={t`沙盘显示选项`}><SlidersHorizontal size={17} /></button>}
+            {!hosted && (xr.supported || xr.presenting) && <button type="button"
+              aria-label={vrTitle} title={vrTitle} aria-pressed={xr.presenting} disabled={xrPending} onClick={onToggleXR}>
+              <RectangleGoggles size={18} />
+            </button>}
+          </div>
         </div>
       </div>
     </footer>

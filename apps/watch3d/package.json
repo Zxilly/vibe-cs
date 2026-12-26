@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "build:appearance": "cargo build --release --manifest-path ../../Cargo.toml -p vibe-cs-source-assets --example watch3d_appearance",
     "build": "pnpm run i18n:check && pnpm run build:userscript && vite build",
     "i18n:extract": "lingui extract --clean",
     "i18n:check": "pnpm run i18n:extract && lingui compile --typescript --strict",

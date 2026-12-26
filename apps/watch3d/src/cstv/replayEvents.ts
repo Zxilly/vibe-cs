@@ -1,5 +1,14 @@
 import type { FrameTimeline } from './FrameTimeline';
+import type { DemoRound } from './demoRounds';
 import type { GrenadeType, SandboxFrame, SandboxKillEvent, TeamSide } from '../types/sandbox';
+
+// Keep future outcomes out of the DOM, including tooltips and screen readers.
+export function roundStatus(round: DemoRound, tick: number) {
+  return {
+    planted: round.plant !== undefined && tick >= round.plant,
+    winner: round.end !== undefined && tick >= round.end ? round.winner : undefined,
+  };
+}
 
 interface EventBase {
   id: string;

@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import type { DemoRound } from '../cstv/demoRounds';
 import type { OnlineSource } from '../player/online.ts';
 import type { PageSource } from '../player/platform.ts';
 import type { FloorMode, MapFloor } from '../renderer/floors';
@@ -23,7 +24,7 @@ interface DemoTimelineState {
   isLive: boolean;
   durationSec?: number;
   pendingSec?: number;
-  roundTicks?: number[];
+  rounds?: DemoRound[];
 }
 
 export type VideoLayout = 'split' | 'pip' | 'focus' | 'studio';

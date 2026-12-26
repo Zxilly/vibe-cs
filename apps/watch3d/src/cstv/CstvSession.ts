@@ -1,9 +1,10 @@
 import { getWatch3DBridge } from '../types/bridge.ts';
 import type { SandboxFrame } from '../types/sandbox';
 import { FrameTimeline } from './FrameTimeline.ts';
+import type { DemoRound } from './demoRounds';
 
 export interface DemoIndex {
-  rounds: number[];
+  rounds: DemoRound[];
   packets: Record<number, number>;
 }
 

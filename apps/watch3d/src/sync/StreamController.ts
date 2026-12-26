@@ -159,7 +159,7 @@ export function createWatch3DStreamController(
         store().setDemoTimeline(sync.range(session));
       }
     } else if (frame && now - lastUiSyncMs >= 250 && (store().demoTimeline?.endSec !== session.timeline.last?.matchTimeSec
-        || store().demoTimeline?.roundTicks !== session.index?.rounds)) {
+        || store().demoTimeline?.rounds !== session.index?.rounds)) {
       // A paused video pins the first frame while the decoder fills the range.
       lastUiSyncMs = now;
       store().setDemoTimeline(sync.range(session));

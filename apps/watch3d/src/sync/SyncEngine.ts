@@ -150,7 +150,7 @@ export class SyncEngine {
       isLive: session.live,
       pendingSec: this.pending,
       durationSec: session.durationSec,
-      roundTicks: session.index?.rounds,
+      rounds: session.index?.rounds,
     };
   }
 }

@@ -5,6 +5,7 @@ import type { DemoIndex } from './CstvSession';
 import type { SandboxFrame } from '../types/sandbox';
 import { createFrameReader } from './decodeFrames';
 import { demoSource } from './demoSource';
+import { indexRounds } from './demoRounds';
 
 type WorkerCommand =
   | { type: 'connect'; sessionId: number; url: string; useBridge: boolean }
@@ -140,8 +141,7 @@ self.onmessage = async (event: MessageEvent<WorkerCommand>) => {
 
   if (msg.type === 'index') {
     const reader = new DemoReader({ entities: EntityMode.GAME_RULES });
-    const rounds: number[] = [];
-    reader.gameEvents.on('round_start', () => rounds.push(reader.currentTick));
+    const rounds = indexRounds(reader);
     try {
       const outcome = await reader.parseDemo(demoSource(msg.file));
       if (outcome.status === 'complete') {

@@ -54,17 +54,39 @@ test('same gloves follow different GLBs without restarting a pending composite',
   assert.deepEqual([first.disposed,next.disposed], [1,1]);
 });
 
-test('weapon cache keeps the two most recent appearances within a 128 MiB budget', async () => {
+test('weapon cache keeps the two most recent appearances within a 192 MiB budget', async () => {
   const loaded = [];
   const slot = new LookSlot('Weapon', async key => {
     loaded.push(key);
-    return appearance(key === 'large' ? 128 * 1024 * 1024 : 10);
+    return appearance(key === 'large' ? 192 * 1024 * 1024 : 10);
   });
   for (const key of ['a','b','a','c','a','large','a']) {
     slot.update(key, { model: key });
     await Promise.resolve();
   }
   assert.deepEqual(loaded, ['a','b','c','large','a']);
+  slot.clear();
+});
+
+test('preparing a future appearance keeps the active body and reuses the in-flight bake', async () => {
+  const gun = appearance(), knife = appearance(), wait = Promise.withResolvers();
+  let requests = 0;
+  const slot = new LookSlot('Weapon', key => {
+    requests++;
+    return key === 'gun' ? Promise.resolve(gun) : wait.promise;
+  });
+  slot.update('gun');
+  await Promise.resolve();
+  slot.update('gun', { model: 1 });
+  slot.prepare('knife');
+  assert.equal(gun.attached, 1);
+  slot.update('knife', { model: 2 });
+  assert.equal(gun.attached, null);
+  wait.resolve(knife);
+  await Promise.resolve();
+  assert.ok(slot.update('knife', { model: 2 }));
+  assert.equal(knife.attached, 2);
+  assert.equal(requests, 2);
   slot.clear();
 });
 

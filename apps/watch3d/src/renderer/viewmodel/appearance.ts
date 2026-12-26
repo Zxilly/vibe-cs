@@ -55,7 +55,8 @@ export class LookSlot {
   private readonly part: 'Weapon' | 'Arms';
   private readonly read: typeof load;
   private key?: string;
-  private pending?: AbortController;
+  private pending = new Map<string, AbortController>();
+  private ahead?: string;
   private current?: AppearanceMesh;
   private incompatible?: WeakRef<LocalRig>;
 
@@ -64,9 +65,57 @@ export class LookSlot {
     this.read = read;
   }
 
+  private cancel(key?: string) {
+    if (!key) return;
+    this.pending.get(key)?.abort();
+    this.pending.delete(key);
+  }
+
+  // Read one upcoming switch without changing the visible weapon. If its
+  // event arrives during the bake, the very same request becomes current.
+  prepare(key?: string) {
+    if (this.ahead === key) return;
+    if (this.ahead !== this.key) this.cancel(this.ahead);
+    this.ahead = key;
+    if (key && key !== this.key && !this.cache.has(key)) this.request(key);
+  }
+
+  private request(key: string) {
+    if (this.pending.has(key)) return;
+    const controller = new AbortController();
+    this.pending.set(key, controller);
+    const { signal } = controller;
+    void this.read(key, signal).then(look => {
+      if (signal.aborted) return look?.dispose();
+      this.pending.delete(key);
+      if (!look) return;
+      const selected = key === this.key;
+      if (selected) this.current = look;
+      for (const [k, old] of this.cache) {
+        // Preserve the visible gun when a large future skin cannot fit.
+        const large = old.bytes + look.bytes > 192 * 1024 * 1024;
+        if (!selected && old === this.current) {
+          if (large) return look.dispose();
+          continue;
+        }
+        if (this.part === 'Arms' || large || this.cache.size > 1) {
+          old.dispose();
+          this.cache.delete(k);
+        }
+      }
+      this.cache.set(key, look);
+    }).catch(err => {
+      if (signal.aborted) return;
+      this.pending.delete(key);
+      console.warn('Local appearance unavailable', err);
+    });
+  }
+
   update(key?: string, rig?: LocalRig) {
     if (this.key !== key) {
-      this.pending?.abort();
+      this.cancel(this.key);
+      if (key === this.ahead) this.ahead = undefined;
+      else this.prepare();
       this.current?.detach();
       this.key = key;
       this.incompatible = undefined;
@@ -74,25 +123,7 @@ export class LookSlot {
       if (key && this.current) {
         this.cache.delete(key);
         this.cache.set(key, this.current);
-      } else if (key) {
-        const { signal } = this.pending = new AbortController();
-        void this.read(key, signal).then(look => {
-          if (!look) return;
-          if (signal.aborted) return look.dispose();
-          this.current = look;
-          // Two guns for quick-switch, one pair of gloves. A large finish
-          // may evict the previous gun even before reaching the count cap.
-          for (const [k, old] of this.cache) {
-            if (this.part === 'Arms' || old.bytes + look.bytes > 128 * 1024 * 1024 || this.cache.size > 1) {
-              old.dispose();
-              this.cache.delete(k);
-            }
-          }
-          this.cache.set(key, look);
-        }).catch(err => {
-          if (!signal.aborted) console.warn('Local appearance unavailable', err);
-        });
-      }
+      } else if (key) this.request(key);
     }
     if (!rig || !this.current || this.incompatible?.deref() === rig) {
       this.current?.detach();
@@ -104,6 +135,7 @@ export class LookSlot {
   }
 
   clear() {
+    this.prepare();
     this.update();
     for (const mesh of this.cache.values()) mesh.dispose();
     this.cache.clear();

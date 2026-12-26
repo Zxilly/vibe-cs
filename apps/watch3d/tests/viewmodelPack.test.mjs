@@ -4,6 +4,7 @@ import { Group, Vector3 } from 'three';
 import { loadLocalRig } from '../src/renderer/viewmodel/LocalRig.ts';
 import { sampleEffects } from '../src/renderer/viewmodel/rigEffects.ts';
 import { RigSelection } from '../src/renderer/viewmodel/RigSelection.ts';
+import { FrameTimeline } from '../src/cstv/FrameTimeline.ts';
 import { RigAttachments } from '../src/renderer/viewmodel/rigAttachments.ts';
 import { skinnedGlb } from './fixtures/skinnedGlb.mjs';
 
@@ -18,6 +19,31 @@ function pending() {
 }
 
 const rig = () => ({ disposed: 0, dispose() { this.disposed++; } });
+
+test('preparing the next recorded switch keeps the selected GLB alive and skips other players', async () => {
+  const { selection, requests } = pending();
+  const timeline = new FrameTimeline();
+  const player = { id: 'p', activeWeapon: 'ak47', alive: true };
+  for (const [tick, name] of ['ak47', 'knife', 'awp'].entries()) {
+    timeline.push({ tick, tickRate: 1, matchTimeSec: tick,
+      players: [{ ...player, id: 'other', activeWeapon: 'elite' }, { ...player, activeWeapon: name }] });
+  }
+  const ak = rig(), knife = rig();
+  selection.select('ak47');
+  requests[0].resolve(ak);
+  await Promise.resolve();
+  selection.prepareNext(player, 0, timeline);
+  assert.equal(selection.select('ak47'), ak);
+  assert.equal(selection.select('knife'), undefined);
+  assert.deepEqual(requests.map(r => r.key), ['ak47', 'knife']);
+  requests[1].resolve(knife);
+  await Promise.resolve();
+  assert.equal(selection.select('knife'), knife);
+  selection.prepareNext({ ...player, activeWeapon: 'knife' }, 1, timeline);
+  assert.equal(requests[2].key, 'awp');
+  selection.clear();
+  assert.ok(requests[2].signal.aborted);
+});
 
 test('a paused POV requests once, discards stale decodes and lets a manual import win', async () => {
   const { selection, requests } = pending();

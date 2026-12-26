@@ -1,5 +1,7 @@
 import type { LocalRig } from './LocalRig';
 import type { SandboxPlayer, TeamSide } from '../../types/sandbox';
+import type { FrameTimeline } from '../../cstv/FrameTimeline';
+import { itemKey } from '../itemKey.ts';
 import { gloveLook, localAppearance, LookSlot, weaponLook } from './appearance.ts';
 import { ArmSkin } from './armSkin.ts';
 import { fetchDefaultRig } from './rigPack.ts';
@@ -11,6 +13,8 @@ export class RigSelection {
   private readonly recent = new Map<string, LocalRig>();
   private selected?: string;
   private pending?: AbortController;
+  private next?: { key: string; controller: AbortController };
+  private sampled?: { at: number; through: number; player: string };
   private readonly load: typeof fetchDefaultRig;
   private folder?: (key: string, signal: AbortSignal) => Promise<LocalRig> | undefined;
   private readonly arms = new ArmSkin((key, signal) => this.read(key, signal));
@@ -29,6 +33,7 @@ export class RigSelection {
 
   setFolder(folder?: RigSelection['folder']) {
     this.cancel();
+    this.clearNext();
     this.finish.clear();
     this.gloves.clear();
     this.arms.clear();
@@ -38,6 +43,7 @@ export class RigSelection {
   }
 
   set(key: string, rig: LocalRig | null) {
+    if (this.next?.key === key) this.clearNext();
     if (this.selected === key) {
       this.cancel();
       this.finish.update();
@@ -69,6 +75,40 @@ export class RigSelection {
     return rig;
   }
 
+  // Only inspect this POV's already decoded horizon. A future item never
+  // changes the active binding, event feed or timeline.
+  prepareNext(player: SandboxPlayer, now: number, timeline: FrameTimeline) {
+    const through = Math.min(now + 6, timeline.last?.matchTimeSec ?? now);
+    const prior = this.sampled;
+    if (prior && prior.player === player.id && Math.abs(now - prior.at) < .4 &&
+        Math.abs(through - prior.through) < .4) return;
+    this.sampled = { at: now, through, player: player.id };
+    let upcoming: SandboxPlayer | undefined;
+    timeline.forEachBetween(now, through, frame => {
+      if (upcoming) return;
+      const p = frame.players.find(q => q.id === player.id);
+      if (p?.alive && p.activeWeapon &&
+          (p.weaponDefIndex !== player.weaponDefIndex || p.activeWeapon !== player.activeWeapon)) upcoming = p;
+    });
+    const key = upcoming && itemKey(upcoming.activeWeapon, upcoming.weaponDefIndex);
+    if (this.next && this.next.key !== key) this.clearNext();
+    if (!upcoming || !key || this.manual.has(key) || key === this.selected) {
+      this.finish.prepare();
+      return;
+    }
+    if (!this.next && !this.recent.has(key)) {
+      this.next = { key, controller: new AbortController() };
+      this.request(key, this.next.controller);
+    }
+    if (this.native) this.finish.prepare(weaponLook(upcoming));
+  }
+
+  private clearNext() {
+    this.next?.controller.abort();
+    this.next = this.sampled = undefined;
+    this.finish.prepare();
+  }
+
   private choose(key: string): LocalRig | undefined {
     const manual = this.manual.get(key);
     const cached = this.recent.get(key);
@@ -76,34 +116,49 @@ export class RigSelection {
     if (this.selected === key) return manual ?? cached;
     this.cancel();
     this.selected = key;
+    this.sampled = undefined;
+    if (this.next && this.next.key !== key) this.clearNext();
     if (manual) return manual;
     if (cached) {
       this.recent.delete(key);
       this.recent.set(key, cached);
       return cached;
     }
-    const { signal } = this.pending = new AbortController();
+    if (this.next) {
+      this.pending = this.next.controller;
+      this.next = undefined;
+    } else {
+      this.pending = new AbortController();
+      this.request(key, this.pending);
+    }
+  }
+
+  private request(key: string, controller: AbortController) {
+    const { signal } = controller;
     const request = this.read(key, signal);
     if (!request) {
-      this.pending = undefined;
+      if (this.pending === controller) this.pending = undefined;
+      if (this.next?.controller === controller) this.next = undefined;
       return;
     }
     void request.then(rig => {
-      if (!signal.aborted) this.pending = undefined;
+      if (this.pending === controller) this.pending = undefined;
+      if (this.next?.controller === controller) this.next = undefined;
       if (!rig) return;
       // The decoder may complete after a switch, a manual import or teardown.
       if (signal.aborted) return rig.dispose();
       this.recent.set(key, rig);
       // Keep a quick switch back to the previous weapon cheap.
       if (this.recent.size > 2) {
-        const [oldest, oldRig] = this.recent.entries().next().value!;
+        const [oldest, oldRig] = [...this.recent].find(([k]) => k !== this.selected && k !== key)!;
         this.recent.delete(oldest);
         this.arms.release(oldRig);
         oldRig.dispose();
       }
     }).catch(error => {
       if (signal.aborted) return;
-      this.pending = undefined;
+      if (this.pending === controller) this.pending = undefined;
+      if (this.next?.controller === controller) this.next = undefined;
       console.warn('Could not load viewmodel', key, error);
     });
   }

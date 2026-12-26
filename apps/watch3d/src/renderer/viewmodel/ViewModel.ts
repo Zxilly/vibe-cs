@@ -94,6 +94,7 @@ export class ViewModel {
     // Keep loading while scoped. A missing or pending rig never borrows
     // a previous weapon or the third-person actor's world model.
     const rig = this.local.select(key, p.team, p);
+    if (rig && timeline) this.local.prepareNext(p, frame.matchTimeSec, timeline);
     if (this.skin.children[0] !== rig?.model) {
       this.skin.clear();
       if (rig) this.skin.add(rig.model);

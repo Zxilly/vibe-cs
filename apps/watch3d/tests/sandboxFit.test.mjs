@@ -17,6 +17,25 @@ const maps = [
   },
 ];
 
+test('the cutaway fits the playable surface in a landscape or portrait viewport', () => {
+  for (const view of [
+    { width: 1118, height: 630, top: 50, bottom: 8, right: 98 },
+    { width: 390, height: 844, top: 98, bottom: 190, right: 0 },
+  ]) {
+    const { width, height, top, right, bottom } = view;
+    const camera = new PerspectiveCamera(42, width / height, 0.04, 180);
+    const { target, radius, phi, yaw } = sandboxFit(view, new Vector3(20, 2.6, 17), camera.fov, true);
+    camera.position.setFromSphericalCoords(radius, phi, yaw).add(target);
+    camera.lookAt(target);
+    camera.updateMatrixWorld();
+    for (const x of [-10, 10]) for (const y of [0, 2.6]) for (const z of [-8.5, 8.5]) {
+      const p = new Vector3(x, y, z).project(camera);
+      const u = (1 + p.x) * width / 2, v = (1 - p.y) * height / 2;
+      assert.ok(u >= 0 && u <= width - right && v >= top - 0.01 && v <= height - bottom + 0.01);
+    }
+  }
+});
+
 for (const { name, size, points } of maps) {
   for (const view of [
     { width: 1280, height: 720, top: 62, bottom: 78, right: name === 'Nuke' ? 90 : 0 },

@@ -1,0 +1,130 @@
+.watch-app[data-clean][data-view] { --bar: 0px; --bottom: 0px; }
+.watch-app[data-clean] .watch-header { padding: 0; }
+.watch-app[data-clean] :is(.watch-header > :not(.watch-notice), .watch-footer) { display: none; }
+.watch-app[data-clean] .watch-notice { top: 52px; }
+.analysis-tools {
+  position: absolute;
+  inset: var(--tools-top, var(--bar)) var(--gap) auto;
+  z-index: 22;
+  display: flex;
+  align-items: start;
+  gap: 8px;
+  pointer-events: none;
+  color: #ced6df;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.analysis-tools > *, .tactical-results {
+  pointer-events: auto;
+  background: rgb(15 19 25 / 96%);
+  border: var(--rule);
+  border-radius: 7px;
+  display: flex;
+  align-items: center;
+  min-height: 34px;
+  padding: 2px;
+}
+.analysis-tools button, .analysis-tools .open-demo {
+  display: inline-flex;
+  min-height: 28px;
+  min-width: 30px;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border-radius: 4px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.analysis-tools .open-demo { padding: 0 12px; height: 34px; color: var(--ink); border-radius: 7px; }
+.analysis-tools .clean-toggle { height: 34px; border-radius: 7px; }
+.open-demo svg { color: var(--accent); }
+.analysis-tools :is(button, .open-demo):hover { background: #202730; color: var(--ink); }
+.analysis-tools button[aria-pressed="true"] { color: var(--ink); }
+.analysis-tools button[aria-pressed="true"] svg { color: var(--accent); }
+.tactical-export { margin-left: auto; }
+.tactical-legend + .tactical-export { margin-left: 0; }
+.tactical-legend { margin-left: auto; }
+.tactical-counts, .tactical-counts span, .tactical-selection {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.tactical-counts { padding: 0 12px 0 8px; gap: 12px; margin-right: 4px; border-right: var(--rule); }
+.tactical-counts b { color: var(--ink); }
+.analysis-tools [data-team] { width: 8px; height: 8px; border-radius: 50%; background: #68aaff; flex: none; }
+.analysis-tools [data-team="T"] { background: #ffb64b; }
+.tactical-search {
+  position: relative;
+  padding-left: 10px;
+  gap: 9px;
+  width: clamp(186px, 30%, 370px);
+  min-width: 0;
+}
+.tactical-search svg { flex: none; }
+.tactical-search input { flex: 1; min-width: 0; height: 28px; caret-color: var(--accent); }
+.tactical-search input::placeholder { color: var(--muted); }
+.tactical-search input:focus-visible { outline: none; }
+.tactical-search:focus-within, .open-demo:focus-within { border-color: var(--accent); }
+.tactical-search kbd {
+  padding: 0 6px;
+  margin-right: 5px;
+  border-radius: 4px;
+  border: var(--rule);
+  color: var(--muted);
+  pointer-events: none;
+}
+.tactical-selection {
+  pointer-events: none;
+  position: absolute;
+  inset-inline: 34px 35px;
+  gap: 8px;
+}
+.tactical-search :is(strong, span:not(.tactical-selection)) {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.tactical-search strong { font-weight: 600; color: var(--ink); }
+.tactical-search small { font-size: 11px; color: var(--muted); white-space: nowrap; }
+.tactical-results {
+  position: absolute;
+  left: -1px;
+  top: calc(100% + 6px);
+  width: min(100cqw - var(--gap) * 2, max(100%, 310px));
+  max-height: min(440px, 100cqh - var(--tools-top) - var(--tools-bottom) - 44px);
+  display: block;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #526271 transparent;
+  background: #11161d;
+}
+.tactical-results [role="option"], .tactical-results p {
+  padding: 8px 11px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+.tactical-results small:last-child { margin-left: auto; max-width: 38%; overflow: hidden; text-overflow: ellipsis; }
+.tactical-results [aria-selected="true"] { background: #1d3433; }
+.tactical-results [role="option"]:hover { background: #25313d; }
+.tactical-results p { color: var(--muted); cursor: default; }
+@container arena (width < 840px) {
+  .tactical-legend button span { display: none; }
+  .tactical-search { width: min(270px, 42%); }
+}
+@container arena (width < 590px) {
+  .analysis-tools { gap: 5px; inset-inline: 8px; }
+  .analysis-tools button { min-width: 28px; padding: 0 6px; }
+  .tactical-counts, .tactical-search kbd, .tactical-selection small, .tactical-export button + button { display: none; }
+  .tactical-search { flex: 1; gap: 5px; padding-left: 6px; }
+  .tactical-selection { left: 26px; }
+  .tactical-search:focus-within { position: absolute; inset-inline: 0; width: auto; z-index: 1; }
+  .tactical-search:focus-within ~ * { visibility: hidden; }
+}
+@container arena (width < 365px) {
+  .tactical-legend + .tactical-export { display: none; }
+}

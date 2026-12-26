@@ -43,7 +43,7 @@ msgid "CSTV 已连接"
 msgstr "CSTV connected"
 
 #. js-lingui-explicit-id
-#: src/sync/StreamController.ts:183
+#: src/sync/StreamController.ts:184
 msgid "斗鱼已连接"
 msgstr "Douyu connected"
 
@@ -89,7 +89,7 @@ msgid "Watch3D · 3D 沙盘观赛"
 msgstr "Watch3D · 3D Match Viewer"
 
 #. placeholder {0}: mapLoadProgress.mapName
-#: src/components/ViewportStage.tsx:45
+#: src/components/ViewportStage.tsx:48
 msgid "{0} 加载失败"
 msgstr "Could not load {0}"
 
@@ -135,13 +135,17 @@ msgid "下穿通道"
 msgstr "Underpasses"
 
 #. placeholder {0}: mapLoadProgress.mapName
-#: src/components/ViewportStage.tsx:64
+#: src/components/ViewportStage.tsx:67
 msgid "下载 {0}"
 msgstr "Downloading {0}"
 
 #: src/components/SourcePanel.tsx:209
 msgid "不连接 CSTV"
 msgstr "No CSTV"
+
+#: src/components/AnalysisTools.tsx:176
+msgid "专注模式"
+msgstr "Focus mode"
 
 #: src/components/ControlDock.tsx:38
 msgid "中"
@@ -168,6 +172,11 @@ msgstr "Link anyway"
 msgid "低"
 msgstr "Low"
 
+#: src/components/AnalysisTools.tsx:136
+#: src/components/AnalysisTools.tsx:136
+msgid "保存战术图"
+msgstr "Save tactical map"
+
 #: src/components/ControlDock.tsx:36
 msgid "保留屋顶和地板"
 msgstr "Keep roofs and floors visible"
@@ -193,6 +202,10 @@ msgstr "Full"
 msgid "全景保留屋顶，导播时让开目标上方的遮挡，手动选层时剖开屋顶"
 msgstr "Keep roofs in full view, clear obstructions in Director mode and cut away roofs on a selected floor."
 
+#: src/components/CutHeight.tsx:18
+msgid "关闭剖切"
+msgstr "Disable cutaway"
+
 #: src/components/Broadcast.tsx:83
 #: src/components/Broadcast.tsx:83
 msgid "关闭播放器"
@@ -208,7 +221,7 @@ msgid "关闭面板"
 msgstr "Close panel"
 
 #. placeholder {0}: mapLoadProgress.mapName
-#: src/components/ViewportStage.tsx:61
+#: src/components/ViewportStage.tsx:64
 msgid "准备加载 {0}..."
 msgstr "Preparing {0}…"
 
@@ -224,6 +237,14 @@ msgstr "Refresh the video page and click Watch3D on the right."
 msgid "前进 10 秒"
 msgstr "Forward 10 seconds"
 
+#: src/components/CutHeight.tsx:27
+msgid "剖切"
+msgstr "Cut"
+
+#: src/components/CutHeight.tsx:17
+msgid "剖切高度"
+msgstr "Cut height"
+
 #: src/components/ControlDock.tsx:36
 msgid "剖开"
 msgstr "Cutaway"
@@ -231,6 +252,10 @@ msgstr "Cutaway"
 #: src/components/ControlDock.tsx:36
 msgid "剖开屋顶"
 msgstr "Cut away roofs"
+
+#: src/components/CutHeight.tsx:31
+msgid "升高剖切面"
+msgstr "Raise cut height"
 
 #: src/components/ControlDock.tsx:38
 msgid "原画"
@@ -243,6 +268,10 @@ msgstr "Side by side"
 #: src/components/SourcePanel.tsx:102
 msgid "取消"
 msgstr "Cancel"
+
+#: src/components/AnalysisTools.tsx:86
+msgid "取消选中"
+msgstr "Clear selection"
 
 #: src/components/ControlDock.tsx:190
 msgid "取消静音"
@@ -267,6 +296,10 @@ msgstr "Bilibili"
 #: src/components/ControlDock.tsx:154
 msgid "回到实时直播点"
 msgstr "Go live"
+
+#: src/components/AnalysisTools.tsx:101
+msgid "回合开始"
+msgstr "Round start"
 
 #: src/components/ReplayPicker.tsx:50
 #: src/components/ReplayPicker.tsx:59
@@ -298,7 +331,7 @@ msgid "在视频页直接打开沙盘，或让独立播放器与 Demo 同步。"
 msgstr "Open the map on a video page or sync a demo with the standalone player."
 
 #. placeholder {0}: mapLoadProgress.emptyHost
-#: src/components/ViewportStage.tsx:48
+#: src/components/ViewportStage.tsx:51
 msgid "地图文件返回空响应。如果 IDM 接管了下载，请将 {0} 加入自动下载例外列表。"
 msgstr "The map download was empty. If IDM intercepted it, add {0} to its download exceptions."
 
@@ -310,9 +343,22 @@ msgstr "Following the match map"
 msgid "地图选择"
 msgstr "Select map"
 
+#: src/components/AnalysisTools.tsx:139
+#: src/components/AnalysisTools.tsx:139
+msgid "复制战术图"
+msgstr "Copy tactical map"
+
+#: src/components/AnalysisTools.tsx:154
+msgid "姓名"
+msgstr "Names"
+
 #: src/components/SourcePanel.tsx:270
 msgid "存在多场对阵，请从回放索引中选择。"
 msgstr "Several matches found. Choose one in the replay index."
+
+#: src/components/AnalysisTools.tsx:157
+msgid "存活人数"
+msgstr "Players alive"
 
 #: src/components/TopBar.tsx:133
 msgid "安装 Tampermonkey"
@@ -360,6 +406,15 @@ msgstr "Linked"
 msgid "已记住"
 msgstr "Saved"
 
+#: src/components/AnalysisTools.tsx:84
+#: src/components/AnalysisTools.tsx:95
+msgid "已阵亡"
+msgstr "Dead"
+
+#: src/components/CutHeight.tsx:18
+msgid "开启剖切"
+msgstr "Enable cutaway"
+
 #: src/components/FloorPicker.tsx:20
 msgid "开启导播时跟随目标所在楼层，关闭导播时显示全图"
 msgstr "Follow the target’s floor in Director mode, or show all floors when it’s off."
@@ -368,6 +423,10 @@ msgstr "Follow the target’s floor in Director mode, or show all floors when it
 msgid "当前浏览器或设备不支持 WebXR"
 msgstr "WebXR is unavailable on this browser or device"
 
+#: src/components/AnalysisTools.tsx:89
+msgid "当前缓存中没有匹配项"
+msgstr "No matches in the current buffer"
+
 #: src/components/TopBar.tsx:74
 msgid "影院"
 msgstr "Cinema"
@@ -375,6 +434,22 @@ msgstr "Cinema"
 #: src/components/SourcePanel.tsx:281
 msgid "忘记"
 msgstr "Forget"
+
+#: src/components/CutHeight.tsx:19
+msgid "恢复默认剖切高度"
+msgstr "Reset cut height"
+
+#: src/components/AnalysisTools.tsx:131
+msgid "战术图保存失败"
+msgstr "Could not save the tactical map"
+
+#: src/components/AnalysisTools.tsx:156
+msgid "战术图层"
+msgstr "Tactical layers"
+
+#: src/components/AnalysisTools.tsx:121
+msgid "战术图已复制"
+msgstr "Tactical map copied"
 
 #: src/components/TopBar.tsx:80
 msgid "打开信号源与地图设置"
@@ -389,9 +464,26 @@ msgstr "Open part {0}"
 msgid "打开对应录像"
 msgstr "Open matching video"
 
+#: src/components/AnalysisTools.tsx:182
+msgid "打开本地 Demo"
+msgstr "Open local demo"
+
+#: src/components/AnalysisTools.tsx:152
+msgid "投掷物"
+msgstr "Utility"
+
+#: src/components/AnalysisTools.tsx:152
+msgid "投掷物轨迹"
+msgstr "Grenade trajectories"
+
 #: src/components/ReplayPicker.tsx:66
 msgid "搜索回放"
 msgstr "Search replays"
+
+#: src/components/AnalysisTools.tsx:59
+#: src/components/AnalysisTools.tsx:61
+msgid "搜索选手、回合或击杀"
+msgstr "Find players, rounds or kills"
 
 #: src/components/ControlDock.tsx:179
 msgid "播放"
@@ -439,6 +531,10 @@ msgstr "Singapore Major B"
 msgid "无法删除已保存的关联"
 msgstr "Could not remove the saved link."
 
+#: src/components/AnalysisTools.tsx:131
+msgid "无法复制，请改用保存战术图"
+msgstr "Could not copy. Try saving the tactical map."
+
 #: src/components/ControlDock.tsx:210
 msgid "时移延迟与对齐"
 msgstr "Delay and sync"
@@ -467,6 +563,10 @@ msgstr "No match found"
 msgid "未核实 Demo"
 msgstr "Unverified demo"
 
+#: src/components/AnalysisTools.tsx:151
+msgid "本回合走位"
+msgstr "Movement this round"
+
 #: src/components/SourcePanel.tsx:210
 msgid "本地 Demo (.dem)"
 msgstr "Local demo (.dem)"
@@ -491,7 +591,7 @@ msgstr "Labels"
 msgid "正在使用原站播放器"
 msgstr "Using the original player"
 
-#: src/components/ViewportStage.tsx:37
+#: src/components/ViewportStage.tsx:40
 msgid "正在初始化 3D 沙盘…"
 msgstr "Setting up the 3D map…"
 
@@ -510,6 +610,10 @@ msgstr "Match map"
 #: src/components/ControlDock.tsx:116
 msgid "沙盘"
 msgstr "Map"
+
+#: src/components/AnalysisTools.tsx:116
+msgid "沙盘尚未就绪"
+msgstr "The map is still loading"
 
 #: src/components/SourcePanel.tsx:200
 msgid "沙盘数据"
@@ -568,6 +672,11 @@ msgstr "Live stream delay"
 #: src/components/ControlDock.tsx:123
 msgid "真实导播 · {observer}"
 msgstr "Observer · {observer}"
+
+#: src/components/AnalysisTools.tsx:153
+#: src/components/AnalysisTools.tsx:153
+msgid "瞄准线"
+msgstr "Aim lines"
 
 #: src/components/ControlDock.tsx:43
 msgid "视线"
@@ -640,7 +749,7 @@ msgid "观赛布局"
 msgstr "Layout"
 
 #. placeholder {0}: mapLoadProgress.mapName
-#: src/components/ViewportStage.tsx:63
+#: src/components/ViewportStage.tsx:66
 msgid "解码 {0} 贴图与几何..."
 msgstr "Decoding {0} textures and geometry…"
 
@@ -665,7 +774,7 @@ msgstr "Use the full room ID or install the bridge to resolve short IDs."
 msgid "请使用平台播放器的控制栏"
 msgstr "Use the original player controls"
 
-#: src/components/ViewportStage.tsx:49
+#: src/components/ViewportStage.tsx:52
 msgid "请检查网络连接后重试。"
 msgstr "Check your connection and try again."
 
@@ -688,6 +797,10 @@ msgstr "Choose a .dem file."
 #: src/components/SourcePanel.tsx:163
 msgid "请选择一个视频文件"
 msgstr "Choose a video file."
+
+#: src/components/AnalysisTools.tsx:151
+msgid "走位"
+msgstr "Movement"
 
 #: src/components/SourcePanel.tsx:295
 msgid "跟随比赛"
@@ -721,9 +834,25 @@ msgstr "We use the teams and map in the demo to find a replay. If there is no un
 msgid "退出 VR"
 msgstr "Exit VR"
 
+#: src/components/AnalysisTools.tsx:176
+msgid "退出专注模式"
+msgstr "Exit focus mode"
+
 #: src/components/TopBar.tsx:47
 msgid "退出全屏"
 msgstr "Exit fullscreen"
+
+#: src/components/AnalysisTools.tsx:88
+msgid "选手和已播放片段"
+msgstr "Players and past events"
+
+#: src/components/AnalysisTools.tsx:154
+msgid "选手姓名"
+msgstr "Player names"
+
+#: src/components/AnalysisTools.tsx:83
+msgid "选手暂离"
+msgstr "Unavailable"
 
 #: src/components/SourcePanel.tsx:27
 msgid "选择 .dem"
@@ -747,13 +876,17 @@ msgstr "Partial coverage"
 msgid "重置视角"
 msgstr "Reset camera"
 
-#: src/components/ViewportStage.tsx:52
+#: src/components/ViewportStage.tsx:55
 msgid "重试加载"
 msgstr "Retry"
 
 #: src/components/ReplayPicker.tsx:66
 msgid "队名、地图、日期、BV 或 Demo ID"
 msgstr "Team, map, date, BV or demo ID"
+
+#: src/components/CutHeight.tsx:38
+msgid "降低剖切面"
+msgstr "Lower cut height"
 
 #: src/components/ControlDock.tsx:190
 msgid "静音"

@@ -1,0 +1,112 @@
+.cut-region {
+  position: absolute;
+  right: var(--gap);
+  top: var(--cut-top, var(--tools-top, var(--bar)));
+  bottom: var(--tools-bottom, var(--bottom));
+  width: 74px;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  container: cut / size;
+  z-index: 12;
+}
+
+.cut-height {
+  --cut: #f5b555;
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  max-height: 100%;
+  padding: 5px;
+  border: var(--rule);
+  border-radius: 7px;
+  background: rgb(14 18 23 / 94%);
+  box-shadow: 0 3px 16px #0002;
+  color-scheme: dark;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.cut-height button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+  min-height: 25px;
+  line-height: 1;
+  border-radius: 4px;
+}
+.cut-height button:hover:enabled { background: #ffffff12; }
+.cut-height .cut-toggle[aria-pressed="true"] svg, .cut-value { color: var(--cut); }
+.cut-height .cut-step { width: 32px; border: var(--rule); background: #ffffff06; }
+.cut-step svg + svg { display: none; }
+.cut-height .cut-reset { font-size: 11px; color: var(--muted); }
+.cut-height input[type="range"] {
+  writing-mode: vertical-lr;
+  direction: rtl;
+  cursor: ns-resize;
+  touch-action: none;
+  width: 32px;
+  height: clamp(55px, 100cqh - 171px, 130px);
+  margin: 0;
+  accent-color: var(--cut);
+}
+
+/* The mobile floor picker is a row above the map. Its landscape variant
+   sits in two columns beside this control. */
+.watch-app:has(.watch3d-floors) .cut-region { right: calc(var(--gap) + 78px); }
+@media (max-width: 800px), (max-height: 530px) {
+  .cut-region { width: 52px; }
+  .cut-height .cut-toggle svg, .cut-height .cut-reset span { display: none; }
+  .cut-value { font-size: 11px; }
+}
+@media (max-width: 640px) and (orientation: portrait) {
+  .watch-app:has(.watch3d-floors) .cut-region { right: var(--gap); }
+}
+@media (max-height: 490px) and (orientation: landscape) {
+  .watch-app:has(.watch3d-floors) .cut-region { right: calc(var(--gap) + 128px); }
+}
+@container cut (height < 220px) {
+  .cut-height { gap: 2px; padding: 3px; }
+  .cut-height .cut-step { display: none; }
+  .cut-height input[type="range"] { height: calc(100cqh - 92px); }
+}
+@container cut (height < 145px) {
+  .cut-height .cut-reset { display: none; }
+  .cut-height input[type="range"] { height: calc(100cqh - 61px); }
+}
+
+/* Tall, narrow sandboxes have spare room below the map, not beside it. */
+@container arena (width < 640px) and (height > 550px) {
+  .cut-region {
+    top: auto;
+    left: 50%;
+    transform: translateX(-50%);
+    height: 38px;
+    width: min(320px, 100% - 24px);
+  }
+  .cut-height { flex-direction: row; padding: 4px; gap: 6px; }
+  .cut-height:has([aria-pressed="false"]) { width: 70px; }
+  .cut-height button { width: 28px; height: 28px; flex: none; }
+  .cut-height .cut-toggle { width: 38px; }
+  .cut-height .cut-step, .cut-height .cut-reset { display: flex; }
+  .cut-height .cut-toggle svg, .cut-height .cut-reset span,
+  .cut-step svg:first-child { display: none; }
+  .cut-step svg + svg { display: block; }
+  .cut-value { min-width: 40px; text-align: center; }
+  .cut-height input[type="range"] {
+    writing-mode: horizontal-tb;
+    direction: ltr;
+    cursor: ew-resize;
+    height: 28px;
+    flex: 1;
+    min-width: 0;
+  }
+  .cut-height .cut-up, .cut-height .cut-reset { order: 2; }
+  .cut-height input { order: 1; }
+}

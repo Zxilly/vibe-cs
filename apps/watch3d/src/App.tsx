@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ControlDock } from './components/ControlDock';
+import { AnalysisTools } from './components/AnalysisTools';
+import { CutHeight } from './components/CutHeight';
 import { FloorPicker } from './components/FloorPicker';
 import { Broadcast } from './components/Broadcast';
 import type { EmbedClock } from './player/EmbedClock';
@@ -22,9 +24,11 @@ export function App() {
   const rendererRef = useRef<ArenaScene | null>(null);
   const streamRef = useRef<StreamController | null>(null);
   const autoConnectedRef = useRef(false);
-  const [rendererMounted, setRendererMounted] = useState(false);
+  const [timeline, setTimeline] = useState<StreamController['timeline'] | null>(null);
   const [xr, setXR] = useState({ supported: false, presenting: false });
   const [xrPending, setXRPending] = useState(false);
+  const [clean, setClean] = useState(false);
+  const toggleClean = useCallback(() => setClean(value => !value), []);
   const videoSource = useWatchStore(s => s.sources.video);
   const layout = useWatchStore(s => s.layout);
   const hasVideo = videoSource && videoSource.kind !== 'host';
@@ -69,6 +73,10 @@ export function App() {
     const scene = new ArenaScene(container, video, {
       onFrame: (now) => streamRef.current?.update(now),
       onManualCamera: () => useWatchStore.getState().setCameraPreset(null),
+      onPlayerPick: id => {
+        const store = useWatchStore.getState();
+        store.selectPlayer(store.selectedPlayerId === id ? null : id);
+      },
       onXRChange: (supported, presenting) => setXR({ supported, presenting }),
       onMapLoadProgress: (progress) => useWatchStore.getState().setMapLoadProgress(progress),
       onFloors: floors => useWatchStore.getState().setFloors(floors),
@@ -77,7 +85,8 @@ export function App() {
     const controller = createWatch3DStreamController(video, (frame) => scene.pushFrame(frame));
     rendererRef.current = scene;
     streamRef.current = controller;
-    setRendererMounted(true);
+    scene.setTimeline(controller.timeline);
+    setTimeline(controller.timeline);
 
     const initial = useWatchStore.getState();
     scene.setQuality(initial.renderQuality);
@@ -85,6 +94,8 @@ export function App() {
     void scene.setMap(initial.selectedMapId);
     scene.setDirectorMode(initial.directorEnabled);
     scene.setRoofCut(initial.roofMode, initial.revealLower);
+    scene.setCutHeight(initial.cutHeight);
+    scene.setAnalysis(initial.selectedPlayerId, initial.showTrails, initial.showUtility);
     scene.setTacticalVisibility({ showLabels: initial.showLabels, showSightlines: initial.showSightlines });
     controller.setVolume(initial.volume, initial.isMuted);
     controller.setPlaying(initial.isPlaying);
@@ -99,6 +110,11 @@ export function App() {
       if (state.selectedMapId !== prev.selectedMapId) void scene.setMap(state.selectedMapId);
       if (state.directorEnabled !== prev.directorEnabled) scene.setDirectorMode(state.directorEnabled);
       if (state.floorMode !== prev.floorMode) scene.setFloorMode(state.floorMode);
+      if (state.cutHeight !== prev.cutHeight) scene.setCutHeight(state.cutHeight);
+      if (state.selectedPlayerId !== prev.selectedPlayerId || state.showTrails !== prev.showTrails ||
+          state.showUtility !== prev.showUtility) {
+        scene.setAnalysis(state.selectedPlayerId, state.showTrails, state.showUtility);
+      }
       if (state.roofMode !== prev.roofMode || state.revealLower !== prev.revealLower) {
         scene.setRoofCut(state.roofMode, state.revealLower);
       }
@@ -116,6 +132,7 @@ export function App() {
         autoConnectedRef.current = true;
         const { data, video } = state.sources;
         if (data !== prev.sources.data || (data && !state.currentFrame && prev.errorMessage)) {
+          setClean(false);
           void controller.loadFrames(data);
         }
         if (video !== prev.sources.video) {
@@ -158,6 +175,12 @@ export function App() {
         store.setLayout('split');
       }
       switch (event.code) {
+        case 'KeyH':
+          if (!event.repeat && store.layout !== 'focus' && store.layout !== 'studio') toggleClean();
+          break;
+        case 'Escape':
+          setClean(false);
+          break;
         case 'Space':
           if ((hosted || store.sources.video?.kind === 'online') && !store.clockReady && !store.sources.data) return;
           event.preventDefault();
@@ -209,9 +232,9 @@ export function App() {
       controller.dispose();
       rendererRef.current = null;
       streamRef.current = null;
-      setRendererMounted(false);
+      setTimeline(null);
     };
-  }, [attachClock, resetCamera, selectCameraPreset]);
+  }, [attachClock, resetCamera, selectCameraPreset, toggleClean]);
 
   async function toggleXR() {
     const renderer = rendererRef.current;
@@ -227,12 +250,18 @@ export function App() {
   }
 
   return (
-    <div data-watch-panel={hosted || undefined} data-view={view} className="watch-app">
+    <div data-watch-panel={hosted || undefined} data-view={view} className="watch-app"
+      data-clean={clean && view !== 'focus' && view !== 'studio' || undefined}>
       <ViewportStage
         canvasContainerRef={canvasContainerRef}
-        rendererMounted={rendererMounted}
+        rendererMounted={!!timeline}
         onRetryMap={() => void rendererRef.current?.setMap(useWatchStore.getState().selectedMapId)}
-      />
+      >
+        {timeline && <AnalysisTools timeline={timeline} seek={seekDemo}
+          clean={clean} toggleClean={toggleClean}
+          snapshot={() => rendererRef.current?.snapshot() ?? null} />}
+        <CutHeight />
+      </ViewportStage>
       <TopBar hosted={hosted} onLayout={changeLayout} />
       <Broadcast videoRef={videoRef} onClock={attachClock} onLayout={changeLayout} />
       <FloorPicker />

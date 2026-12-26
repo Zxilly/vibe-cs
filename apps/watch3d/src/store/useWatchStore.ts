@@ -3,6 +3,7 @@ import type { OnlineSource } from '../player/online.ts';
 import type { PageSource } from '../player/platform.ts';
 import type { FloorMode, MapFloor } from '../renderer/floors';
 import { DEFAULT_QUALITY } from '../renderer/quality.ts';
+import { DEFAULT_CUT_HEIGHT } from '../renderer/cutHeight.ts';
 import { roofView, type RoofMode } from '../renderer/roofMode.ts';
 import {
   INITIAL_MATCH_SCORE,
@@ -46,6 +47,10 @@ interface WatchStoreState {
   directorEnabled: boolean;
   renderQuality: RenderQuality;
   roofMode: RoofMode;
+  cutHeight: number;
+  selectedPlayerId: string | null;
+  showTrails: boolean;
+  showUtility: boolean;
   revealLower: boolean;
   floors: MapFloor[];
   floorMode: FloorMode;
@@ -73,6 +78,10 @@ interface WatchStoreState {
   setDirectorEnabled: (enabled: boolean) => void;
   setRenderQuality: (quality: RenderQuality) => void;
   setRoofMode: (mode: RoofMode) => void;
+  setCutHeight: (meters: number) => void;
+  selectPlayer: (id: string | null) => void;
+  toggleTrails: () => void;
+  toggleUtility: () => void;
   toggleRoofCut: () => void;
   toggleRevealLower: () => void;
   setFloors: (floors: MapFloor[]) => void;
@@ -112,12 +121,16 @@ export const useWatchStore = create<WatchStoreState>((set, get) => ({
   cameraPreset: 'sandbox',
   directorEnabled: false,
   renderQuality: DEFAULT_QUALITY,
-  roofMode: 'auto',
+  roofMode: 'cut',
+  cutHeight: DEFAULT_CUT_HEIGHT,
+  selectedPlayerId: null,
+  showTrails: true,
+  showUtility: true,
   revealLower: false,
   floors: [],
   floorMode: 'auto',
   activeFloor: null,
-  showLabels: true,
+  showLabels: false,
   showSightlines: true,
   videoDelaySec: 12,
   syncLocked: true,
@@ -136,6 +149,7 @@ export const useWatchStore = create<WatchStoreState>((set, get) => ({
     ? sources.video.source.startSec : 0) =>
     set(state => ({
       sources, offsetSec, statusMessage: '', errorMessage: null,
+      selectedPlayerId: sources.data === state.sources.data ? state.selectedPlayerId : null,
       layout: !sources.video || sources.video.kind === 'host'
         || (state.layout === 'studio' && sources.video.kind === 'online') ? 'split' : state.layout,
     })),
@@ -146,6 +160,7 @@ export const useWatchStore = create<WatchStoreState>((set, get) => ({
   setSelectedMapId: (selectedMapId) =>
     set(state => state.selectedMapId === selectedMapId ? state : {
       selectedMapId,
+      selectedPlayerId: null,
       floors: [],
       floorMode: 'auto',
       activeFloor: null,
@@ -166,6 +181,12 @@ export const useWatchStore = create<WatchStoreState>((set, get) => ({
     })),
 
   setRoofMode: roofMode => set(roofMode === 'closed' ? { roofMode, revealLower: false } : { roofMode }),
+  setCutHeight: cutHeight => set({ cutHeight, roofMode: 'cut' }),
+  selectPlayer: selectedPlayerId => set(state => ({
+    selectedPlayerId, showTrails: !!selectedPlayerId || state.showTrails,
+  })),
+  toggleTrails: () => set(state => ({ showTrails: !state.showTrails })),
+  toggleUtility: () => set(state => ({ showUtility: !state.showUtility })),
   toggleRoofCut: () => {
     const { roofMode, floorMode, directorEnabled, revealLower, setRoofMode } = get();
     setRoofMode(roofView(roofMode, floorMode, directorEnabled, revealLower).cut ? 'closed' : 'cut');

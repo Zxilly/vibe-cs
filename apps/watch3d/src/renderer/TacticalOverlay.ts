@@ -1,4 +1,5 @@
 import { Camera, DirectionalLight, Group, HemisphereLight, Scene, PointLight, Vector3 } from 'three';
+import type { FrameTimeline } from '../cstv/FrameTimeline';
 import type { SandboxFrame, SandboxTracer } from '../types/sandbox';
 import type { MapTransform } from './coords';
 import { Beacon, Fire, Grenade, Smoke, Tracer } from './effects';
@@ -6,8 +7,9 @@ import { ActorAssets, Operator } from './Operator';
 import { ContactShadows } from './contactShadows';
 import { ActorShadows } from './actorShadows';
 import { disposeTree, radialTexture } from './resources';
-import { floorAt, floorName, type MapFloor } from './floors';
+import { ALL_HEIGHTS, floorAt, floorName, type FloorRange, type MapFloor } from './floors';
 import { arrangeLabels } from './labelLayout';
+import { TacticalDrawing } from './TacticalDrawing';
 
 class Pool<T extends Group> {
   readonly items: T[] = [];
@@ -35,6 +37,12 @@ class Pool<T extends Group> {
 export class TacticalOverlay {
   readonly root = new Scene();
   readonly labels = document.createElement('div');
+  private readonly nameplates = document.createElement('div');
+  private readonly drawing = new TacticalDrawing();
+  private range = ALL_HEIGHTS;
+  private selected: string | null = null;
+  private trails = false;
+  private utility = false;
   private readonly tags: Operator['tag'][] = [];
   private readonly projected = new Vector3();
   private readonly assets = new ActorAssets();
@@ -64,14 +72,32 @@ export class TacticalOverlay {
     this.shadows = new ActorShadows(key);
     this.root.add(this.bomb, this.contacts);
     this.labels.style.cssText = 'position:absolute;inset:0;pointer-events:none;overflow:hidden';
+    this.labels.append(this.drawing.canvas, this.nameplates);
   }
 
   get lightCount() { return this.root.visible ? this.glows.length : 0; }
 
   setVisibility(labels: boolean, sightlines: boolean) {
+    this.drawing.invalidate();
     this.showLabels = labels;
     this.showSightlines = sightlines;
-    this.labels.hidden = !labels;
+    this.nameplates.hidden = !labels;
+  }
+
+  setAnalysis(playerId: string | null, trails: boolean, utility: boolean) {
+    this.drawing.invalidate();
+    this.selected = playerId;
+    this.trails = trails;
+    this.utility = utility;
+  }
+
+  pickPlayer(x: number, y: number) {
+    return this.drawing.pick(x, y);
+  }
+
+  drawAnalysisTo(ctx: CanvasRenderingContext2D, width: number, height: number) {
+    const { canvas } = this.drawing;
+    if (!canvas.hidden) ctx.drawImage(canvas, 0, 0, width, height);
   }
 
   setFloors(floors: MapFloor[]) {
@@ -80,7 +106,11 @@ export class TacticalOverlay {
     this.tracers.clear();
   }
 
-  pushFrame(frame: SandboxFrame | null) {
+  pushFrame(frame: SandboxFrame | null, timeline?: FrameTimeline, range: FloorRange = ALL_HEIGHTS) {
+    if (!frame || this.range !== range) this.drawing.invalidate();
+    this.range = range;
+    if (frame) this.drawing.tracks.advance(frame, timeline, range);
+    else this.drawing.tracks.clear();
     const now = performance.now() / 1000;
     const last = this.frame;
     if (!frame || !last || frame.matchTimeSec < last.matchTimeSec - 0.5 || last.score.mapName !== frame.score.mapName) {
@@ -98,9 +128,17 @@ export class TacticalOverlay {
     this.dirty = true;
   }
 
-  update(now: number, transform: MapTransform, key: DirectionalLight, fill: HemisphereLight) {
+  update(now: number, transform: MapTransform, key: DirectionalLight, fill: HemisphereLight,
+    tacticalView: boolean, immersive: boolean) {
     const frame = this.frame;
     this.root.visible = !!frame;
+    // Movement and throw switches only affect their respective paths.
+    // Players remain pickable, including with both path layers hidden.
+    const analysis = !!frame && !immersive && (tacticalView || !!this.selected);
+    if (analysis === this.drawing.canvas.hidden) {
+      this.drawing.canvas.hidden = !analysis;
+      this.dirty = true;
+    }
     if (!frame) {
       this.shadows.sync(key, this.players.items, 0, transform.scale, false);
       return;
@@ -113,7 +151,8 @@ export class TacticalOverlay {
       const actor = this.players.take();
       const usedModel = actor.usesModel;
       const changed = actor.updatePlayer(this.assets, p, transform, time,
-        this.showLabels, this.showSightlines, floor, this.width < 600);
+        this.showLabels, this.showSightlines && !analysis, floor, this.width < 600, this.selected === p.id);
+      if (analysis) actor.tag.position.y = 8;
       shadowChanged ||= changed;
       contactsDirty ||= usedModel !== actor.usesModel;
     }
@@ -121,7 +160,7 @@ export class TacticalOverlay {
     this.shadows.sync(key, this.players.items, frame.players.length, transform.scale, shadowChanged);
     if (contactsDirty) this.contacts.sync(frame.players, this.players.items, transform.scale, key.position);
     if (this.dirty || this.lastTransform !== transform) {
-      for (const g of frame.grenades) this.grenades.take().sync(g, transform);
+      if (!analysis) for (const g of frame.grenades) this.grenades.take().sync(g, transform);
       this.grenades.finish();
       this.lastTransform = transform;
       this.dirty = false;
@@ -168,8 +207,11 @@ export class TacticalOverlay {
   }
 
   renderLabels(camera: Camera, wide: boolean) {
-    if (!this.showLabels) return;
     const { width, height, tags } = this;
+    const analysis = !this.drawing.canvas.hidden;
+    if (analysis) this.drawing.draw(camera, this.lastTransform!, this.frame!, width, height,
+      this.range, this.selected, this.trails, this.utility, this.showSightlines);
+    if (!this.showLabels) return;
     const tagWidth = width < 600 ? 94 : 120;
     tags.length = 0;
     // The scene pass has already updated every world matrix. Project each
@@ -195,7 +237,10 @@ export class TacticalOverlay {
       tags.push(tag);
     }
     arrangeLabels(tags, tagWidth, this.top, this.bottom, this.right);
-    for (const tag of tags) tag.place(this.labels, tagWidth, wide);
+    for (const tag of tags) {
+      if (analysis && !tag.placed) tag.hide();
+      else tag.place(this.nameplates, tagWidth, wide && !analysis);
+    }
   }
 
   dispose() {

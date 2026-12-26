@@ -1,8 +1,9 @@
 import { useLingui } from '@lingui/react/macro';
-import type { RefObject } from 'react';
+import type { ReactNode, RefObject } from 'react';
 import { useWatchStore } from '../store/useWatchStore';
 
 interface ViewportStageProps {
+  children: ReactNode;
   canvasContainerRef: RefObject<HTMLDivElement | null>;
   rendererMounted: boolean;
   onRetryMap: () => void;
@@ -13,6 +14,7 @@ function formatMB(bytes: number): string {
 }
 
 export function ViewportStage({
+  children,
   canvasContainerRef,
   rendererMounted,
   onRetryMap,
@@ -25,6 +27,7 @@ export function ViewportStage({
     <main className="watch-stage">
       {/* Fullscreen Three.js / WebGL mount point */}
       <div ref={canvasContainerRef} className="h-full w-full" />
+      {children}
 
       {/* Lightweight ambient placeholder shown only before Three.js renderer mounts */}
       {!rendererMounted && (

@@ -1,4 +1,4 @@
-import { MathUtils, PerspectiveCamera, Spherical, Vector3, type Vector4 } from 'three';
+import { MathUtils, PerspectiveCamera, Spherical, Vector3, type Box3, type Vector4 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { CameraPreset } from '../types/sandbox';
 import { MAP_WIDTH, type MapTransform } from './coords';
@@ -39,6 +39,7 @@ export class CameraRig {
   private viewport!: Viewport;
   private map?: MapTransform;
   private floorClip?: Vector4;
+  private cutBounds?: Box3;
 
   get focusDistance() { return this.orbit.radius; }
   // From above, the glass reflects the map sun and the video wall clips
@@ -46,11 +47,12 @@ export class CameraRig {
   get isLookingDown() { return this.orbit.phi < 1; }
   get isOverhead() { return this.orbit.phi < 0.22; }
 
-  setMapTransform(map: MapTransform, floorClip?: Vector4) {
-    const changedMap = this.map !== map;
+  setMapTransform(map: MapTransform, floorClip?: Vector4, cutBounds?: Box3) {
+    const changedMap = this.map !== map || this.cutBounds !== cutBounds;
     if (!changedMap && this.floorClip === floorClip) return;
     this.map = map;
     this.floorClip = floorClip;
+    this.cutBounds = cutBounds;
     if (this.framing === 'overhead' || (changedMap && this.framing === 'sandbox')) this.frame(this.framing);
   }
 
@@ -173,10 +175,12 @@ export class CameraRig {
     const target = this.controls.target;
     if (framing === 'sandbox') {
       const map = this.map;
-      const size = map ? map.bounds.clone().applyMatrix4(map.mapMatrix).getSize(this.delta)
+      const bounds = this.cutBounds ?? (map && map.bounds.clone().applyMatrix4(map.mapMatrix));
+      const size = bounds ? bounds.getSize(this.delta)
         : this.delta.set(MAP_WIDTH, MAP_WIDTH * 0.25, MAP_WIDTH);
-      const pose = sandboxFit(this.viewport, size, this.camera.fov);
+      const pose = sandboxFit(this.viewport, size, this.camera.fov, !!this.cutBounds);
       target.copy(pose.target);
+      if (this.cutBounds) target.y += this.cutBounds.min.y;
       this.previousPhi = pose.phi;
       this.desired.set(pose.radius, pose.phi, pose.yaw);
       this.goal.position.setFromSpherical(this.desired).add(target);

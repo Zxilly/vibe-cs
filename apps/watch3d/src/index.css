@@ -38,9 +38,7 @@
   overflow: hidden;
   color: var(--ink);
   color-scheme: dark;
-  background:
-    radial-gradient(circle, #b9d6e414 .8px, transparent 1px) center / 18px 18px,
-    radial-gradient(ellipse at 44% 44%, #182427, #0b1013 68%, #080c0e);
+  background: #0e1117;
   font-size: 13px;
   font-weight: 500;
 }
@@ -49,6 +47,7 @@
 .watch-app button:disabled { cursor: default; opacity: .5; }
 .watch-app :is(button, a, input, select):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .watch-stage {
+  container: arena / size;
   position: absolute;
   inset: var(--stack) var(--side) 0 0;
   overflow: hidden;
@@ -86,7 +85,7 @@
   pointer-events: auto;
   white-space: nowrap;
 }
-.watch-brand { font-size: 19px; letter-spacing: -.045em; margin-right: 10px; padding-right: 20px; border-right: var(--rule); }
+.watch-brand { font-size: 19px; letter-spacing: -.03em; margin-right: 10px; padding-right: 20px; border-right: var(--rule); }
 .watch-brand svg, .source-switch svg:first-child { color: var(--accent); }
 .watch-brand strong { font-weight: 680; }
 .watch-spacer { flex: 1; }
@@ -264,8 +263,8 @@ html:has([data-watch-panel]), body:has([data-watch-panel]),
 .dock-tools { padding-left: 10px; border-left: var(--rule); }
 .watch-score { gap: 11px; font-size: 14px; font-weight: 600; }
 .watch-score span { max-width: 10vw; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.watch-score b { font-size: 17px; color: #80caff; }
-.watch-score b + i + b { color: #ffc35d; }
+.watch-score b { font-size: 17px; color: #68aaff; }
+.watch-score b + i + b { color: #ffb64b; }
 .watch-score i, .watch-score small { font-style: normal; color: var(--muted); font-weight: 500; }
 .watch-score [data-planted="true"] { color: #ff877f; }
 .watch-progress { width: 100%; padding-inline: 3px; gap: 14px; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }

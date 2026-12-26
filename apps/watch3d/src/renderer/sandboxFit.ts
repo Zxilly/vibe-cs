@@ -2,9 +2,9 @@ import { MathUtils, Vector3 } from 'three';
 import type { Viewport } from './overheadFit';
 
 /** Fit an oblique view of the Y-up diorama inside the persistent controls. */
-export function sandboxFit({ width, height, top, bottom, right }: Viewport, size: Vector3, fov: number) {
-  const phi = MathUtils.degToRad(41);
-  const yaw = 0.1;
+export function sandboxFit({ width, height, top, bottom, right }: Viewport, size: Vector3, fov: number, cut = false) {
+  const phi = MathUtils.degToRad(cut ? 52 : 41);
+  const yaw = cut ? 0.035 : 0.1;
   const back = new Vector3().setFromSphericalCoords(1, phi, yaw);
   const across = new Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
   const up = new Vector3().crossVectors(back, across);
@@ -24,7 +24,7 @@ export function sandboxFit({ width, height, top, bottom, right }: Viewport, size
     for (const z of [-size.z / 2, size.z / 2]) {
       // Tall landmarks sit within the footprint. Leave the upper quarter
       // off the empty corner columns and let the plinth extend under the dock.
-      for (const y of [size.y * 0.1, size.y * 0.75]) {
+      for (const y of cut ? [0, size.y] : [size.y * 0.1, size.y * 0.75]) {
         point.set(x, y, z);
         const u = point.dot(across), v = point.dot(up), depth = point.dot(back);
         l = Math.max(l, -u + leftSlope * depth);

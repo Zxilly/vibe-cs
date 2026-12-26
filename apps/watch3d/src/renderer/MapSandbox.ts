@@ -1,8 +1,8 @@
 import {
-  Box3, BundleGroup, ClampToEdgeWrapping, DataTexture, DataUtils, EquirectangularReflectionMapping,
+  Box3, BundleGroup, DataTexture, DataUtils, EquirectangularReflectionMapping,
   Group, HalfFloatType, LinearFilter, LinearMipmapLinearFilter, LoadingManager, Mesh,
   MeshStandardMaterial, MeshStandardNodeMaterial, RGBAFormat, RepeatWrapping,
-  Texture, TextureLoader, Vector3, Vector4, type PerspectiveCamera,
+  Texture, Vector3, Vector4, type PerspectiveCamera,
 } from 'three/webgpu';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { GLTFLoader, type GLTF } from 'three/addons/loaders/GLTFLoader.js';
@@ -10,6 +10,7 @@ import { color } from 'three/tsl';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import type { MapLighting, MapLoadProgress, MapManifest, MapManifestEntry, RenderQuality, Vec3, Vec3Tuple } from '../types/sandbox';
 import { ALL_HEIGHTS, lowerFootprint, type FloorRange, type MapFloor } from './floors';
+import { cutSourceUnits, expandCutArea } from './cutHeight';
 import { exteriorPanels } from './exteriorPanels';
 import { FloorGeometry } from './floorGeometry';
 import { MapEffects } from './MapEffects';
@@ -20,7 +21,6 @@ import { SurfaceStream, type SurfaceSlots } from './surfaceStream';
 import { DEFAULT_QUALITY, MAP_SHADOW_LAYER, TRANSLUCENT_LAYER } from './quality';
 import { MAP_WIDTH, MapTransform } from './coords';
 import { disposeTree } from './resources';
-import { createPlaceholder } from './tabletop';
 import { createDioramaCutUniforms, FALLBACK_NAV_MASK, UNBOUNDED_Z } from './shaders/dioramaCut';
 import {
   attachSource2DetailMaps, createSource2MapMaterial, detachSource2DetailMaps,
@@ -53,23 +53,20 @@ async function lookupMap(id: string, signal: AbortSignal): Promise<MapEntry | un
   }
 }
 
-async function loadNavMask(url: string, signal: AbortSignal, revision: string): Promise<Texture | undefined> {
+async function loadNavMask(url: string, signal: AbortSignal, revision: string): Promise<ImageData | undefined> {
   try {
     const buf = await fetchCachedBuffer(new URL(url, location.href).href, signal, { revision, contentType: 'image/png' });
     signal.throwIfAborted();
-    const objUrl = URL.createObjectURL(new Blob([buf], { type: 'image/png' }));
+    const bitmap = await createImageBitmap(new Blob([buf], { type: 'image/png' }));
     try {
-      const tex = await new TextureLoader().loadAsync(objUrl);
-      tex.flipY = false;
-      tex.wrapS = ClampToEdgeWrapping;
-      tex.wrapT = ClampToEdgeWrapping;
-      tex.minFilter = LinearFilter;
-      tex.magFilter = LinearFilter;
-      tex.generateMipmaps = false;
-      tex.needsUpdate = true;
-      return tex;
+      const canvas = document.createElement('canvas');
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      const ctx = canvas.getContext('2d')!;
+      ctx.drawImage(bitmap, 0, 0);
+      return ctx.getImageData(0, 0, canvas.width, canvas.height);
     } finally {
-      URL.revokeObjectURL(objUrl);
+      bitmap.close();
     }
   } catch {
     return undefined;
@@ -336,7 +333,7 @@ export class MapSandbox {
   colorLut?: ReturnType<typeof createColorLut>;
   readonly root = new Group();
   mapTransform = previewTransform();
-  private readonly placeholder = createPlaceholder();
+  cutBounds?: Box3;
   private readonly model = new Group();
   private textures: Texture[] = [];
   private readonly diorama = createDioramaCutUniforms();
@@ -359,7 +356,7 @@ export class MapSandbox {
     private readonly onFloors?: (floors: MapFloor[]) => void,
   ) {
     this.model.matrixAutoUpdate = false;
-    this.root.add(this.placeholder, this.model);
+    this.root.add(this.model);
   }
 
   setQuality(quality: RenderQuality) {
@@ -373,7 +370,6 @@ export class MapSandbox {
     this.clearMap();
     this.selected = id;
     this.mapTransform = previewTransform();
-    this.placeholder.visible = true;
     this.request = new AbortController();
     this.pending = this.load(id, this.request.signal);
     return this.pending;
@@ -387,7 +383,7 @@ export class MapSandbox {
     const fail = (mapName: string, error: unknown) => {
       if (signal.aborted) return;
       this.selected = undefined;
-      this.placeholder.visible = true;
+      this.model.visible = false;
       emit({ mapId: id, mapName, phase: 'error', emptyHost: error instanceof EmptyMapResponse ? error.host : undefined });
       console.warn(`Unable to load map ${id}`, error);
     };
@@ -398,6 +394,7 @@ export class MapSandbox {
     }
     const mapName = entry.name || id;
     const floors = entry.floors.toSorted((a, b) => a.minZ - b.minZ);
+    this.diorama.uFloorSplit.value = floors.length === 2 ? floors[1].minZ : UNBOUNDED_Z;
     this.floorGeometry = new FloorGeometry(floors.length === 2 ? floors[1].minZ : undefined);
     this.onFloors?.(floors);
     this.mapTransform = previewTransform(entry);
@@ -575,9 +572,20 @@ export class MapSandbox {
       signal.throwIfAborted();
       if (navMask && entry.navMaskBounds) {
         const [minX, minY, maxX, maxY, minZ, maxZ] = entry.navMaskBounds;
-        this.navMaskTexture?.dispose();
-        this.navMaskTexture = navMask;
-        this.diorama.setNavMask(navMask);
+        const playable = boxFromTuplePair(entry.playableBoundsMin, entry.playableBoundsMax);
+        if (playable) {
+          // Frame the walkable field and a small wall margin. The full model
+          // includes towers and basements that aren't part of the cutaway.
+          playable.expandByVector(new Vector3(96, 96, 0));
+          playable.max.z += 128;
+          this.cutBounds = playable.applyMatrix4(transform.mapMatrix);
+        }
+        expandCutArea(navMask, entry.navMaskBounds);
+        const tex = new DataTexture(new Uint8Array(navMask.data.buffer), navMask.width, navMask.height);
+        tex.minFilter = tex.magFilter = LinearFilter;
+        tex.needsUpdate = true;
+        this.navMaskTexture = tex;
+        this.diorama.setNavMask(tex);
         this.diorama.uNavBoundsXY.value.set(
           minX,
           minY,
@@ -586,15 +594,7 @@ export class MapSandbox {
         );
         this.diorama.uNavRangeZ.value.set(minZ, Math.max(1, maxZ - minZ));
         if (floors.length === 2) {
-          // The same R/G/B height field drives the GPU cut and the framing.
-          const image = navMask.image as HTMLImageElement;
-          const canvas = document.createElement('canvas');
-          canvas.width = image.width;
-          canvas.height = image.height;
-          const ctx = canvas.getContext('2d')!;
-          ctx.drawImage(image, 0, 0);
-          const pixels = ctx.getImageData(0, 0, image.width, image.height);
-          const box = lowerFootprint(pixels, entry.navMaskBounds, floors[1].minZ);
+          const box = lowerFootprint(navMask, entry.navMaskBounds, floors[1].minZ);
           if (box) this.lowerClip = new Vector4(...box);
         }
       } else {
@@ -605,7 +605,6 @@ export class MapSandbox {
       this.fullClip.set(min.x, min.y, max.x, max.y);
       this.setFloor(this.floorRange);
       this.model.visible = true;
-      this.placeholder.visible = false;
 
       // Amortize buffer uploads and pipeline creation across animation frames.
       // Build the static shadow once at the end, not for every partial map.
@@ -709,11 +708,20 @@ export class MapSandbox {
     this.diorama.uRevealLower.value = Number(underpass);
   }
 
+  get mapReady() { return !!this.baseSlab && this.model.visible; }
+
+  get roofCut() { return !!this.diorama.uRoofCut.value; }
+
+  setCutHeight(meters: number) {
+    this.diorama.uCutHeight.value = cutSourceUnits(meters);
+  }
+
   setBaseVisible(visible: boolean) {
     if (this.baseSlab) this.baseSlab.visible = visible;
   }
 
   private clearMap() {
+    this.cutBounds = undefined;
     this.lighting = undefined;
     this.opaque = undefined;
     this.lowerClip = undefined;
@@ -729,6 +737,7 @@ export class MapSandbox {
     this.navMaskTexture?.dispose();
     this.navMaskTexture = undefined;
     this.diorama.setNavMask(FALLBACK_NAV_MASK);
+    this.diorama.uNavRangeZ.value.set(UNBOUNDED_Z, 1);
     disposeMap(this.scenes, this.textures);
     this.textures = [];
     this.scenes = [];

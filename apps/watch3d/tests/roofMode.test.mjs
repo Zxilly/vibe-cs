@@ -6,8 +6,17 @@ import { useWatchStore } from '../src/store/useWatchStore.ts';
 const state = useWatchStore.getState;
 beforeEach(() => useWatchStore.setState(useWatchStore.getInitialState(), true));
 
+test('the tactical view starts open and a height adjustment reopens a closed roof', () => {
+  assert.equal(state().roofMode, 'cut');
+  assert.equal(state().cutHeight, 5.9);
+  state().toggleRoofCut();
+  assert.equal(state().roofMode, 'closed');
+  state().setCutHeight(3.8);
+  assert.equal(state().roofMode, 'cut');
+  assert.equal(state().cutHeight, 3.8);
+});
+
 test('automatic roofs stay intact in wide views and open only over an explicit floor selection', () => {
-  assert.equal(state().roofMode, 'auto');
   for (const floor of ['auto', 'all']) {
     assert.deepEqual(roofView('auto', floor, false, false), { cut: false, focus: false, underpass: false });
     assert.deepEqual(roofView('auto', floor, true, false), { cut: false, focus: true, underpass: false });
@@ -20,6 +29,7 @@ test('automatic roofs stay intact in wide views and open only over an explicit f
 });
 
 test('the shortcut inverts the effective cut and the automatic choice remains available', () => {
+  state().setRoofMode('auto');
   state().toggleRoofCut();
   assert.equal(state().roofMode, 'cut');
   state().toggleRoofCut();
@@ -33,6 +43,7 @@ test('the shortcut inverts the effective cut and the automatic choice remains av
 });
 
 test('underpass openings can be enabled independently and choosing closed clears them', () => {
+  state().setRoofMode('auto');
   state().toggleRevealLower();
   assert.equal(state().roofMode, 'auto');
   assert.deepEqual(roofView(state().roofMode, 'all', false, state().revealLower),

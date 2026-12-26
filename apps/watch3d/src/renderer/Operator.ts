@@ -13,6 +13,7 @@ import { ACTOR_SHADOW_LAYER } from './quality';
 export const TEAM = { CT: '#3b82f6', T: '#f59e0b' };
 export const TEAM_LAYER = { CT: 5, T: 6 };
 const OUTLINE_COLOR = { CT: new Color(TEAM.CT), T: new Color(TEAM.T) };
+const SELECTED_COLOR = new Color(0xffffff);
 
 type XYZ = [number, number, number];
 interface Asset {
@@ -297,6 +298,7 @@ export class Operator extends Group {
   private readonly bodies = new Map<string, AgentBody>();
   private silhouette?: Group;
   private maskLayer = 0;
+  private selected = false;
   private lastDuck = 0;
   private readonly pulse = ring(43, 50);
   private readonly base = ring(28, 35);
@@ -353,7 +355,8 @@ export class Operator extends Group {
   get usesModel() { return !this.standing.visible; }
 
   updatePlayer(assets: ActorAssets, player: SandboxPlayer,
-    transform: MapTransform, time: number, labels: boolean, sightlines: boolean, floor: string, compact: boolean) {
+    transform: MapTransform, time: number, labels: boolean, sightlines: boolean, floor: string, compact: boolean,
+    selected: boolean) {
     const { alive, isDucking, isPlanting, isDefusing, hasBomb } = player;
     const { x, y, z } = this.position;
     const yaw = this.rotation.y, previousPitch = this.item.rotation.z;
@@ -378,7 +381,8 @@ export class Operator extends Group {
     const silhouette = body?.scene ?? this.standing;
     const layer = alive ? TEAM_LAYER[player.team] : 0;
     const changedBody = this.silhouette !== silhouette || this.maskLayer !== layer;
-    if (changedBody) {
+    if (changedBody || selected !== this.selected) {
+      this.selected = selected;
       this.silhouette = silhouette;
       this.maskLayer = layer;
       silhouette.traverse(node => {
@@ -386,7 +390,7 @@ export class Operator extends Group {
         node.layers.set(0);
         node.layers.enable(ACTOR_SHADOW_LAYER);
         node.layers.enable(layer);
-        node.userData.outlineColor = OUTLINE_COLOR[player.team];
+        node.userData.outlineColor = selected ? SELECTED_COLOR : OUTLINE_COLOR[player.team];
       });
     }
     this.base.visible = alive;

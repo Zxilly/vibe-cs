@@ -7,6 +7,7 @@ import { pass, reference, rtt } from 'three/tsl';
 import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
 import { createPlinth } from './tabletop';
 import { MAP_WIDTH, sourceDirection } from './coords';
+import type { FrameTimeline } from '../cstv/FrameTimeline';
 import type { CameraPreset, MapLighting, MapLoadProgress, RenderQuality, SandboxFrame } from '../types/sandbox';
 import { DEFAULT_QUALITY, TRANSLUCENT_LAYER, configureShadow, renderResolution, sceneSamples } from './quality';
 import { roofView, type RoofMode } from './roofMode';
@@ -25,6 +26,7 @@ import { createCS2VPost, type VPostController } from './shaders/vpost';
 interface ArenaSceneEvents {
   onFrame(now: number): void;
   onManualCamera(): void;
+  onPlayerPick(id: string): void;
   onXRChange(supported: boolean, presenting: boolean): void;
   onMapLoadProgress(progress: MapLoadProgress | null): void;
   onFloors(floors: MapFloor[]): void;
@@ -58,6 +60,7 @@ export class ArenaScene {
   private readonly director = new DirectorTracker();
   private directing = false;
   private frame: SandboxFrame | null = null;
+  private timeline?: FrameTimeline;
   private shot?: DirectorShot;
   private floors: MapFloor[] = [];
   private floorMode: FloorMode = 'auto';
@@ -99,6 +102,20 @@ export class ArenaScene {
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = PCFShadowMap;
     renderer.domElement.style.cssText = 'display:block;width:100%;height:100%';
+    const canvas = renderer.domElement;
+    let tap: PointerEvent | null = null;
+    canvas.onpointerdown = event => {
+      tap = event.isPrimary && event.button === 0 && !document.pointerLockElement ? event : null;
+    };
+    canvas.onpointerup = event => {
+      const start = tap;
+      tap = null;
+      if (!start || !this.sandbox.mapReady || event.pointerId !== start.pointerId ||
+          Math.hypot(event.clientX - start.clientX, event.clientY - start.clientY) > 5) return;
+      const rect = canvas.getBoundingClientRect();
+      const id = this.tactical.pickPlayer(event.clientX - rect.left, event.clientY - rect.top);
+      if (id) events.onPlayerPick(id);
+    };
     stage.style.cssText = 'position:relative;width:100%;height:100%;overflow:hidden';
     stage.append(renderer.domElement, this.tactical.labels);
     container.append(stage);
@@ -149,7 +166,8 @@ export class ArenaScene {
 
     // The dock wraps on phones and gains a row when a demo starts. Measure
     // persistent controls only, so opening a temporary menu never moves play.
-    const surface = container.closest('main')!.parentElement!;
+    const main = container.closest('main')!;
+    const surface = main.parentElement!;
     const header = surface.querySelector(':scope > header')!;
     const dock = surface.querySelector(':scope > footer')!;
     const layout = () => {
@@ -158,16 +176,26 @@ export class ArenaScene {
       const gap = 8;
       const bounds = stage.getBoundingClientRect();
       let top = Math.max(0, header.getBoundingClientRect().bottom - bounds.top) + gap;
-      const bottom = Math.max(0, bounds.bottom - dock.getBoundingClientRect().top) + gap;
+      let bottom = (dock.clientHeight ? Math.max(0, bounds.bottom - dock.getBoundingClientRect().top) : 0) + gap;
+      main.style.setProperty('--tools-top', top + 'px');
+      main.style.setProperty('--tools-bottom', bottom + 'px');
+      const tools = main.querySelector<HTMLElement>('.analysis-tools');
+      if (tools) top += tools.offsetHeight + gap;
       const picker = surface.querySelector<HTMLElement>('.watch3d-floors');
       let right = 0;
       if (picker) {
         picker.style.setProperty('--watch3d-floor-top', (bounds.top + top) + 'px');
         const box = picker.getBoundingClientRect();
         if (box.left > width / 2) {
-          right = Math.max(0, width - box.left + gap);
+          right = Math.max(right, bounds.right - box.left + gap);
           picker.style.setProperty('--watch3d-floor-center', (bounds.top + (top + height - bottom) / 2) + 'px');
         } else top = Math.max(top, box.bottom - bounds.top + gap);
+      }
+      main.style.setProperty('--cut-top', top + 'px');
+      const cut = main.querySelector<HTMLElement>('.cut-region');
+      if (cut?.offsetWidth) {
+        if (cut.offsetWidth > cut.offsetHeight && cut.offsetWidth > 100) bottom += cut.offsetHeight + gap;
+        else right = Math.max(right, bounds.right - cut.getBoundingClientRect().left + gap);
       }
       this.rig.resize({ width, height, top, bottom, right });
       this.tactical.resize(width, height, top, bottom, right);
@@ -188,8 +216,18 @@ export class ArenaScene {
     this.observer.observe(dock);
     // FloorPicker mounts on map and preset changes. Observe its siblings
     // only, excluding the per-frame actor label and score text updates.
-    this.controlsObserver = new MutationObserver(layout);
+    let toolbar: Element | null = null;
+    this.controlsObserver = new MutationObserver(() => {
+      const next = main.querySelector('.analysis-tools');
+      if (next !== toolbar) {
+        if (toolbar) this.observer.unobserve(toolbar);
+        if (next) this.observer.observe(next);
+        toolbar = next;
+      }
+      layout();
+    });
     this.controlsObserver.observe(surface, { childList: true });
+    this.controlsObserver.observe(main, { childList: true });
 
     this.xr = new WebXRBridge(renderer.xr, (supported, presenting) => {
       this.tactical.labels.style.visibility = presenting ? 'hidden' : '';
@@ -216,7 +254,8 @@ export class ArenaScene {
         const immersive = renderer.xr.isPresenting;
         if (!immersive) {
           this.rig.setMapTransform(this.sandbox.mapTransform,
-            typeof this.floorMode === 'number' ? this.sandbox.floorClip : undefined);
+            typeof this.floorMode === 'number' ? this.sandbox.floorClip : undefined,
+            this.sandbox.roofCut ? this.sandbox.cutBounds : undefined);
           if (this.directing) this.rig.direct(this.shot, this.sandbox.mapTransform);
           this.rig.update(dt);
         }
@@ -228,7 +267,7 @@ export class ArenaScene {
         const studio = immersive || !this.rig.isLookingDown;
         this.screen.root.visible = immersive || (studio && surface.dataset.view === 'studio');
         this.plinth.visible = studio && this.range.maxZ === Infinity;
-        this.sandbox.setBaseVisible(!top && this.range.maxZ === Infinity);
+        this.sandbox.setBaseVisible(!top && !this.sandbox.roofCut && this.range.maxZ === Infinity);
         const fx = this.sandbox.effects;
         fx.uWaterTime.value = time;
         fx.uWaterScale.value = this.sandbox.mapTransform.scale;
@@ -246,7 +285,10 @@ export class ArenaScene {
           this.colorLut = lut;
           this.vpost.setColorLut(lut);
         }
-        this.tactical.update(time, this.sandbox.mapTransform, key, this.fill);
+        this.tactical.update(time, this.sandbox.mapTransform, key, this.fill,
+          !immersive && (top || this.rig.focusDistance >= MAP_WIDTH * 0.4), immersive);
+        this.tactical.root.visible &&= this.sandbox.mapReady;
+        if (this.tactical.labels.hidden === this.sandbox.mapReady) this.tactical.labels.hidden = !this.sandbox.mapReady;
         this.sandbox.streamSurfaces(now, this.rig.camera, renderer.domElement.height,
           immersive ? Infinity : this.rig.focusDistance, this.mobile);
         this.sandbox.setWideView(!immersive && 'isWebGPUBackend' in renderer.backend &&
@@ -358,6 +400,43 @@ export class ArenaScene {
     this.syncRoof();
   }
 
+  setCutHeight(meters: number) {
+    this.sandbox.setCutHeight(meters);
+    this.key.shadow.needsUpdate = true;
+  }
+
+  setAnalysis(playerId: string | null, trails: boolean, utility: boolean) {
+    this.tactical.setAnalysis(playerId, trails, utility);
+  }
+
+  setTimeline(timeline: FrameTimeline) {
+    this.timeline = timeline;
+  }
+
+  // Only the game and tactical paths are exported. Capture immediately after
+  // drawing, before the compositor releases the GPU canvas's current texture.
+  snapshot() {
+    if (!this.ready || !this.sandbox.mapReady || this.disposed || this.renderer.xr.isPresenting) return null;
+    const source = this.renderer.domElement;
+    const image = document.createElement('canvas');
+    const { width, height } = source;
+    image.width = width;
+    image.height = height;
+    const ctx = image.getContext('2d')!;
+    ctx.fillStyle = '#0e1117';
+    ctx.fillRect(0, 0, width, height);
+    const visible = this.screen.root.visible;
+    this.screen.root.visible = false;
+    try {
+      this.post.render();
+      ctx.drawImage(source, 0, 0);
+    } finally {
+      this.screen.root.visible = visible;
+    }
+    this.tactical.drawAnalysisTo(ctx, width, height);
+    return image;
+  }
+
   private syncRoof() {
     const view = roofView(this.roofMode, this.floorMode, this.directing, this.revealLower);
     this.focusCut = view.focus;
@@ -422,7 +501,7 @@ export class ArenaScene {
       this.events.onActiveFloor(index);
     }
     const slice = frame && sliceFrame(frame, this.range);
-    this.tactical.pushFrame(slice);
+    this.tactical.pushFrame(slice, this.timeline, this.range);
     this.sandbox.effects.pushFrame(slice);
     this.vpost.pushFrame(slice);
     if (this.vpost.setActorsVisible(!!slice?.players.some(p => p.alive))) this.syncPost();

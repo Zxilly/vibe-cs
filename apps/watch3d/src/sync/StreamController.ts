@@ -165,6 +165,7 @@ export function createWatch3DStreamController(
 
   return {
     update,
+    timeline: session.timeline,
     loadFrames,
     async loadVideo(source: VideoSource | null) {
       const id = resetVideo();

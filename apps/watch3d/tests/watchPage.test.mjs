@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { i18n } from '@lingui/core';
 import { test } from 'node:test';
 import { mediaKey, PANEL_CONNECT, panelSource, parsePageSource } from '../src/player/platform.ts';
 import { listenToWatchPage } from '../src/player/watchPage.ts';
@@ -41,6 +42,8 @@ test('only the actual parent may supply one clock for its own platform and a can
 });
 
 test('the page follows the original player until a Demo is pinned, and releases it on part change', t => {
+  i18n.load({ 'en-US': {}, 'zh-CN': {} });
+  i18n.activate('zh-CN');
   let receive, attached;
   globalThis.window = {
     parent: {}, setInterval, clearInterval,
@@ -56,7 +59,7 @@ test('the page follows the original player until a Demo is pinned, and releases 
   function navigate(href) {
     const port = { sent: [], postMessage(cmd) { this.sent.push(cmd); }, close() { this.closed = true; } };
     receive(eventFor(window.parent, href, port));
-    assert.deepEqual(port.sent, [{ type: 'read' }]);
+    assert.deepEqual(port.sent, [{ type: 'read' }, { type: 'locale', locale: i18n.locale }]);
     return Object.assign(port, {
       sample(time, duration = 40000, playbackRate = 1) {
         this.onmessage({ data: { time, duration, playbackRate, paused: false } });
@@ -65,6 +68,8 @@ test('the page follows the original player until a Demo is pinned, and releases 
   }
 
   const vod = navigate(youtube);
+  i18n.activate('en-US');
+  assert.deepEqual(vod.sent.at(-1), { type: 'locale', locale: 'en-US' });
   vod.sample(19606, 40000, 1.5);
   assert.equal(attached.playbackRate, 1.5);
   assert.equal(store().selectedMapId, 'de_dust2');
@@ -84,6 +89,9 @@ test('the page follows the original player until a Demo is pinned, and releases 
 
   const p2 = navigate(bili + '?p=2&t=77');
   assert.ok(vod.closed);
+  i18n.activate('zh-CN');
+  assert.deepEqual(vod.sent.at(-1), { type: 'locale', locale: 'en-US' });
+  assert.deepEqual(p2.sent.at(-1), { type: 'locale', locale: 'zh-CN' });
   assert.equal(attached, null);
   assert.equal(store().offsetSec, 0);
   p2.sample(45);
@@ -104,6 +112,8 @@ test('the page follows the original player until a Demo is pinned, and releases 
   stream.sample(160, 3600);
   assert.equal(store().sources.video.source.live, false);
   dispose();
+  i18n.activate('en-US');
+  assert.deepEqual(stream.sent.at(-1), { type: 'locale', locale: 'zh-CN' });
   assert.equal(attached, null);
   assert.ok(stream.closed);
 });

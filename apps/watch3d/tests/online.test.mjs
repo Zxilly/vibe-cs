@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { i18n } from '@lingui/core';
 import test from 'node:test';
 import { embedUrl, parseOnlineSource, resolveRoom } from '../src/player/online.ts';
 
 const origin = 'http://localhost:5173';
+i18n.loadAndActivate({ locale: 'zh-CN', messages: {} });
 
 function embed(input) {
   const source = parseOnlineSource(input);

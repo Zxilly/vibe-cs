@@ -3,3 +3,4 @@ dist/
 .vite/
 .edgeone/
 *.tsbuildinfo
+src/locales/*/*.ts

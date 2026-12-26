@@ -1,0 +1,71 @@
+msgid ""
+msgstr ""
+"POT-Creation-Date: 2026-12-26 11:43+0800\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"X-Generator: @lingui/cli\n"
+"Language: zh-CN\n"
+
+#. js-lingui-explicit-id
+#: src/i18n/language.ts:25
+msgid "Watch3D · 3D 沙盘观赛"
+msgstr "Watch3D · 3D 沙盘观赛"
+
+#. placeholder {0}: results.length
+#: src/components/ReplayPicker.tsx:60
+msgid "{0} 张地图"
+msgstr "{0} 张地图"
+
+#: src/components/ReplayPicker.tsx:11
+msgid "ECL 亚太区决赛"
+msgstr "ECL 亚太区决赛"
+
+#: src/components/ReplayPicker.tsx:61
+msgid "关闭面板"
+msgstr "关闭面板"
+
+#: src/components/ReplayPicker.tsx:50
+#: src/components/ReplayPicker.tsx:59
+msgid "回放索引"
+msgstr "回放索引"
+
+#: src/components/ReplayPicker.tsx:66
+msgid "搜索回放"
+msgstr "搜索回放"
+
+#: src/components/ReplayPicker.tsx:9
+msgid "新加坡 Major"
+msgstr "新加坡 Major"
+
+#: src/components/ReplayPicker.tsx:31
+msgid "未核实 Demo"
+msgstr "未核实 Demo"
+
+#: src/components/ReplayPicker.tsx:10
+msgid "极限之地"
+msgstr "极限之地"
+
+#: src/components/ReplayPicker.tsx:83
+msgid "没有匹配的录像，可返回信号源粘贴视频链接。"
+msgstr "没有匹配的录像，可返回信号源粘贴视频链接。"
+
+#: src/components/ReplayPicker.tsx:58
+msgid "返回信号源"
+msgstr "返回信号源"
+
+#: src/components/ReplayPicker.tsx:77
+msgid "部分转播"
+msgstr "部分转播"
+
+#: src/components/ReplayPicker.tsx:66
+msgid "队名、地图、日期、BV 或 Demo ID"
+msgstr "队名、地图、日期、BV 或 Demo ID"
+
+#: src/components/ReplayPicker.tsx:12
+msgid "鱼姚妹jor S3"
+msgstr "鱼姚妹jor S3"
+
+#: src/components/ReplayPicker.tsx:13
+msgid "鱼姚妹jor S3 训练赛"
+msgstr "鱼姚妹jor S3 训练赛"

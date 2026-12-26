@@ -5,7 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "pnpm run build:userscript && vite build",
+    "build": "pnpm run i18n:check && pnpm run build:userscript && vite build",
+    "i18n:extract": "lingui extract --clean",
+    "i18n:check": "pnpm run i18n:extract && lingui compile --typescript --strict",
     "build:userscript": "vite build --config vite.userscript.config.ts",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
@@ -16,6 +18,8 @@
     "deploy:edgeone": "node scripts/deploy-edgeone.mjs"
   },
   "dependencies": {
+    "@lingui/core": "6.10.1",
+    "@lingui/react": "6.10.1",
     "crypto-js": "4.2.0",
     "cs2parser": "3.1.1",
     "hls.js": "1.7.5",
@@ -27,6 +31,8 @@
     "zustand": "5.1.0"
   },
   "devDependencies": {
+    "@lingui/cli": "6.10.1",
+    "@lingui/vite-plugin": "6.10.1",
     "@tailwindcss/vite": "4.3.5",
     "@types/crypto-js": "^4.2.2",
     "@types/react": "19.3.3",

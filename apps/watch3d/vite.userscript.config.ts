@@ -1,4 +1,5 @@
 import { defineConfig } from 'vite';
+import { lingui } from '@lingui/vite-plugin';
 import monkey from 'vite-plugin-monkey';
 import { platformHosts } from './src/player/platform.ts';
 import { BRIDGE_LATEST_VERSION } from './src/types/bridge.ts';
@@ -6,7 +7,7 @@ import { BRIDGE_LATEST_VERSION } from './src/types/bridge.ts';
 export default defineConfig({
   publicDir: false,
   build: { outDir: 'public', emptyOutDir: false, target: 'es2022' },
-  plugins: [monkey({
+  plugins: [lingui({ macroTransform: true }), monkey({
     entry: 'userscript/index.ts',
     userscript: {
       name: 'Watch3D Bridge', namespace: 'https://cs-watch.zxilly.com/', version: BRIDGE_LATEST_VERSION,

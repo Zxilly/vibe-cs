@@ -1,0 +1,71 @@
+msgid ""
+msgstr ""
+"POT-Creation-Date: 2026-12-26 11:43+0800\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"X-Generator: @lingui/cli\n"
+"Language: en-US\n"
+
+#. js-lingui-explicit-id
+#: src/i18n/language.ts:25
+msgid "Watch3D · 3D 沙盘观赛"
+msgstr "Watch3D · 3D Match Viewer"
+
+#. placeholder {0}: results.length
+#: src/components/ReplayPicker.tsx:60
+msgid "{0} 张地图"
+msgstr "{0} maps"
+
+#: src/components/ReplayPicker.tsx:11
+msgid "ECL 亚太区决赛"
+msgstr "ECL Asia-Pacific Finals"
+
+#: src/components/ReplayPicker.tsx:61
+msgid "关闭面板"
+msgstr "Close panel"
+
+#: src/components/ReplayPicker.tsx:50
+#: src/components/ReplayPicker.tsx:59
+msgid "回放索引"
+msgstr "Replay index"
+
+#: src/components/ReplayPicker.tsx:66
+msgid "搜索回放"
+msgstr "Search replays"
+
+#: src/components/ReplayPicker.tsx:9
+msgid "新加坡 Major"
+msgstr "Singapore Major"
+
+#: src/components/ReplayPicker.tsx:31
+msgid "未核实 Demo"
+msgstr "Unverified demo"
+
+#: src/components/ReplayPicker.tsx:10
+msgid "极限之地"
+msgstr "eXTREMESLAND"
+
+#: src/components/ReplayPicker.tsx:83
+msgid "没有匹配的录像，可返回信号源粘贴视频链接。"
+msgstr "No replays found. Go back to Sources and paste a video link."
+
+#: src/components/ReplayPicker.tsx:58
+msgid "返回信号源"
+msgstr "Back to sources"
+
+#: src/components/ReplayPicker.tsx:77
+msgid "部分转播"
+msgstr "Partial coverage"
+
+#: src/components/ReplayPicker.tsx:66
+msgid "队名、地图、日期、BV 或 Demo ID"
+msgstr "Team, map, date, BV or demo ID"
+
+#: src/components/ReplayPicker.tsx:12
+msgid "鱼姚妹jor S3"
+msgstr "YuYao Major S3"
+
+#: src/components/ReplayPicker.tsx:13
+msgid "鱼姚妹jor S3 训练赛"
+msgstr "YuYao Major S3 scrims"

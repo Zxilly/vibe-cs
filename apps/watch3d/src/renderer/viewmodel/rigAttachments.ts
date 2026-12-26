@@ -1,7 +1,7 @@
 import { SkinnedMesh, Vector3, type Object3D } from 'three';
 import { category } from '../itemKey.ts';
 import type { LocalRig } from './LocalRig';
-import type { WeaponMotion } from './motion';
+import type { RigEffects } from './rigEffects';
 
 type Attachment = { bone: Object3D; point: Vector3 };
 
@@ -66,7 +66,7 @@ export class RigAttachments {
     }
   }
 
-  update(effects: WeaponMotion, silenced: boolean, flash: Vector3) {
+  update(effects: RigEffects, silenced: boolean, flash: Vector3) {
     if (this.weapon) this.weapon.visible = !effects.hideItem;
     // Suppressor vertices share a draw call with the barrel. Hiding the
     // joint's Object3D does not remove its contribution to the skin.

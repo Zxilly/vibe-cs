@@ -321,7 +321,7 @@ export class ArenaScene {
         if (this.pov && this.frame) {
           const viewer = this.frame.players.find(p => p.id === this.pov?.id && p.alive);
           const armed = this.weaponView !== 'hidden' && !!viewer && this.sandbox.mapReady &&
-            this.viewModel.update(this.tactical.assets, this.rig.camera.aspect, this.frame, viewer, this.weaponView, this.timeline);
+            this.viewModel.update(this.rig.camera.aspect, this.frame, viewer, this.weaponView, this.timeline);
           if (this.vpost.setActorsVisible(false, armed)) this.syncPost();
         }
         this.post.render();
@@ -561,8 +561,8 @@ export class ArenaScene {
     this.rig.dispose();
     this.screen.dispose();
     this.sandbox.dispose();
-    this.viewModel.clearLocalRigs();
-    this.tactical.dispose(this.viewModel.scene);
+    this.viewModel.dispose();
+    this.tactical.dispose();
     disposeTree(this.plinth);
     for (const filter of this.filtered.values()) {
       filter.textureNode.dispose();

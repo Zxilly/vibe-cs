@@ -18,8 +18,6 @@ export class RigSelection {
     this.load = load;
   }
 
-  get loading() { return this.pending !== undefined; }
-
   private read(key: string, signal: AbortSignal) {
     return this.folder?.(key, signal) ?? this.load(key, signal);
   }

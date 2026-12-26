@@ -6,7 +6,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { FrameTimeline } from '../../cstv/FrameTimeline';
 import type { SandboxFrame, SandboxPlayer, SandboxWeaponAction } from '../../types/sandbox';
 import { disposeTree } from '../resources.ts';
-import { leftPistol } from './motion.ts';
+import { leftPistol } from './rigEffects.ts';
 
 export type RigAction = 'idle' | SandboxWeaponAction['kind'];
 /** Omit an action for automatic matching, or pass '' to disable it explicitly. */

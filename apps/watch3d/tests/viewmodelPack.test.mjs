@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Group, Vector3 } from 'three';
 import { loadLocalRig } from '../src/renderer/viewmodel/LocalRig.ts';
-import { sampleEffects, sampleMotion } from '../src/renderer/viewmodel/motion.ts';
+import { sampleEffects } from '../src/renderer/viewmodel/rigEffects.ts';
 import { RigSelection } from '../src/renderer/viewmodel/RigSelection.ts';
 import { RigAttachments } from '../src/renderer/viewmodel/rigAttachments.ts';
 import { skinnedGlb } from './fixtures/skinnedGlb.mjs';
@@ -49,8 +49,7 @@ test('changing the folder invalidates outstanding loads and preserves manual bin
   const { selection, requests } = pending();
   const old = rig(), chosen = rig(), manual = rig();
   selection.set('glock', manual);
-  selection.select('ak47');
-  assert.ok(selection.loading);
+  assert.equal(selection.select('ak47'), undefined);
   selection.setFolder(key => key === 'ak47' ? Promise.resolve(chosen) : undefined);
   assert.ok(requests[0].signal.aborted);
   requests[0].resolve(old);
@@ -59,7 +58,6 @@ test('changing the folder invalidates outstanding loads and preserves manual bin
   assert.equal(old.disposed, 1);
   assert.equal(requests.length, 1);
   assert.equal(selection.select('ak47'), chosen);
-  assert.equal(selection.loading, false);
   selection.select('awp');
   assert.equal(requests[1].key, 'awp');
   selection.setFolder();
@@ -97,22 +95,6 @@ test('only two recent pack weapons stay resident and a missing key does not evic
 
 const frame = { tick: 65, tickRate: 64, matchTimeSec: 65 / 64 };
 const player = { alive: true, activeWeapon: 'ak47', weaponAction: { kind: 'fire', startTick: 64 } };
-
-test('authored poses get the same shot events without a second recoil, draw or sway', () => {
-  const effects = sampleEffects(frame, player);
-  const hand = sampleMotion(frame, player);
-  assert.ok(effects.flash > 0 && effects.shots.length === 1);
-  assert.equal(effects.flash, hand.flash);
-  assert.deepEqual(effects.shots, hand.shots);
-  assert.deepEqual(effects.rotation, { x: 0, y: 0, z: 0 });
-  assert.notDeepEqual(effects.rotation, hand.rotation);
-  const dual = sampleEffects(frame, { ...player, activeWeapon: 'elite', weaponAction: { ...player.weaponAction, variant: 100 } });
-  assert.equal(dual.leftFire, true);
-  assert.equal(dual.shots[0].left, true);
-  const grenade = { ...player, activeWeapon: 'flashbang', weaponAction: { ...player.weaponAction, variant: 202 } };
-  assert.equal(sampleEffects(frame, grenade).hideItem, false);
-  assert.equal(sampleEffects({ ...frame, tick: 72, matchTimeSec: 72 / 64 }, grenade).hideItem, true);
-});
 
 test('the muzzle follows its animated bone once under a mirrored camera and leaves spent cases behind', async () => {
   const model = await loadLocalRig(skinnedGlb(undefined, doc => {

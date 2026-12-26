@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 import { useLingui } from '@lingui/react/macro';
 import {
-  AlertCircle, Box, Check, ChevronDown, Columns2, Download, Expand, Globe2, Map, MonitorPlay,
+  AlertCircle, Bone, Box, Check, ChevronDown, Columns2, Download, Expand, Globe2, Map, MonitorPlay,
   PictureInPicture2, Plug, Projector, Shrink, X,
 } from 'lucide-react';
 import { PageSignal, SourcePanel } from './SourcePanel';
 import { useMenu } from './useMenu';
+import { RigMenu, type RigChange } from './RigMenu';
 import { useWatchStore, type VideoLayout } from '../store/useWatchStore';
 import { useLanguage } from '../i18n/language';
 import { BRIDGE_LATEST_VERSION, BRIDGE_USERSCRIPT_PATH } from '../types/bridge';
@@ -59,10 +60,13 @@ function Fullscreen() {
   );
 }
 
-export function TopBar({ hosted, onLayout }: { hosted: boolean; onLayout: (layout: VideoLayout) => void }) {
+export function TopBar({ hosted, onLayout, onRig }: {
+  hosted: boolean; onLayout: (layout: VideoLayout) => void; onRig: RigChange;
+}) {
   const { t } = useLingui();
   const { language, setLanguage, locale } = useLanguage();
-  const { ref, menu, toggle, close } = useMenu<'source' | 'bridge' | 'language' | 'map'>();
+  const { ref, menu, toggle, close } = useMenu<'source' | 'bridge' | 'language' | 'map' | 'rig'>();
+  const pov = useWatchStore(s => !!s.povId);
   const { video } = useWatchStore(s => s.sources);
   const layout = useWatchStore(s => s.layout);
   const selected = useWatchStore(s => s.selectedMapId);
@@ -94,6 +98,10 @@ export function TopBar({ hosted, onLayout }: { hosted: boolean; onLayout: (layou
             ))}
           </div>
         )}
+        {pov && <button type="button" className="watch-action" aria-label={t`第一人称模型`}
+          title={t`第一人称模型`} aria-expanded={menu === 'rig'} onClick={() => toggle('rig')}>
+          <Bone size={18} />
+        </button>}
         {!hosted && bridge !== BRIDGE_LATEST_VERSION && (
           <button type="button" className="watch-action bridge-trigger" onClick={() => toggle('bridge')}
             aria-expanded={menu === 'bridge'} aria-label={install} title={install}>
@@ -106,6 +114,7 @@ export function TopBar({ hosted, onLayout }: { hosted: boolean; onLayout: (layou
         </button>
         {!hosted && <Fullscreen />}
       </div>
+      <RigMenu open={pov && menu === 'rig'} onRig={onRig} />
       {menu === 'source' && <div className="watch-source">
         <SourcePanel key={video?.kind === 'host' ? video.source.url : ''} close={close} />
       </div>}

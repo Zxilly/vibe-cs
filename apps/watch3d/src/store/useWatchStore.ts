@@ -139,7 +139,7 @@ export const useWatchStore = create<WatchStoreState>((set, get) => ({
   selectedPlayerId: null,
   povId: null,
   showInputs: true,
-  weaponView: 'right',
+  weaponView: 'player',
   playbackRate: 1,
   showTrails: true,
   showUtility: true,

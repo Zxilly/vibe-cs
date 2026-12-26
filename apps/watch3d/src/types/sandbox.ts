@@ -8,7 +8,15 @@ export type TeamSide = 'CT' | 'T';
 
 export type CameraPreset = 'stream' | 'sandbox' | 'free' | 'overhead';
 export type RenderQuality = 'low' | 'medium' | 'high' | 'ultra';
-export type WeaponView = 'right' | 'left' | 'hidden';
+export type WeaponView = 'player' | 'right' | 'left' | 'hidden';
+
+export interface ViewmodelProfile {
+  left: boolean;
+  fov: number;
+  x: number;
+  y: number;
+  z: number;
+}
 
 export type MapLoadProgress = { mapId: string; mapName: string } & ({
   phase: 'manifest' | 'downloading' | 'decoding' | 'detail';
@@ -66,6 +74,7 @@ export interface SandboxPlayer {
   alive: boolean;
   activeWeapon: string;
   weaponDefIndex?: number;
+  viewmodel?: ViewmodelProfile;
   silenced?: boolean;
   weaponAction?: SandboxWeaponAction;
   ammo?: number;

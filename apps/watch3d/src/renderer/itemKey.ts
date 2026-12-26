@@ -1,6 +1,6 @@
 export type Item = 'sniper' | 'ak' | 'm4' | 'rifle' | 'pistol' | 'knife' | 'c4' | 'throwable';
 
-const EXPORTED_WEAPONS = new Set([
+export const EXPORTED_WEAPONS = new Set([
   'ak47', 'aug', 'awp', 'bayonet', 'bizon', 'c4', 'cz75a', 'deagle', 'decoy', 'elite',
   'famas', 'fiveseven', 'flashbang', 'g3sg1', 'galilar', 'glock', 'healthshot', 'hegrenade',
   'hkp2000', 'incgrenade', 'knife', 'knife_butterfly', 'knife_canis', 'knife_cord', 'knife_css',

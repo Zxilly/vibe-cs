@@ -278,7 +278,10 @@ export function App() {
         {!clean && <InputHud />}
         {pov && <PlayerHud />}
       </ViewportStage>
-      <TopBar hosted={hosted} onLayout={changeLayout} />
+      <TopBar hosted={hosted} onLayout={changeLayout} onRig={(key, rig) => {
+        if (rendererRef.current) rendererRef.current.setLocalRig(key, rig);
+        else rig?.dispose();
+      }} />
       <Broadcast videoRef={videoRef} onClock={attachClock} onLayout={changeLayout} />
       {!pov && <FloorPicker />}
       <ControlDock

@@ -14,6 +14,7 @@ import { roofView, type RoofMode } from './roofMode';
 import { CameraRig } from './CameraRig';
 import { PlayerPov } from './playerPov';
 import { ViewModel } from './viewmodel/ViewModel';
+import type { LocalRig } from './viewmodel/LocalRig';
 import { contactVisibility } from './contactVisibility';
 import { DirectorTracker, type DirectorShot } from './DirectorTracker';
 import { WebXRBridge } from './WebXRBridge';
@@ -48,7 +49,7 @@ export class ArenaScene {
   private readonly scenePass: ReturnType<typeof pass>;
   private readonly actorPass: ReturnType<typeof pass>;
   private readonly viewModel = new ViewModel();
-  private showWeapon = true;
+  private weaponView: WeaponView = 'player';
   private readonly weaponPass: ReturnType<typeof pass>;
   private readonly actorMask = new MeshBasicNodeMaterial();
   private readonly filtered = new Map<VPostController['outputNode'], ReturnType<typeof fxaa>>();
@@ -315,8 +316,8 @@ export class ArenaScene {
         }
         if (this.pov && this.frame) {
           const viewer = this.frame.players.find(p => p.id === this.pov?.id && p.alive);
-          const armed = this.showWeapon && !!viewer && this.sandbox.mapReady &&
-            this.viewModel.update(this.tactical.assets, this.rig.camera.aspect, this.frame, viewer, this.timeline);
+          const armed = this.weaponView !== 'hidden' && !!viewer && this.sandbox.mapReady &&
+            this.viewModel.update(this.tactical.assets, this.rig.camera.aspect, this.frame, viewer, this.weaponView, this.timeline);
           if (this.vpost.setActorsVisible(false, armed)) this.syncPost();
         }
         this.post.render();
@@ -479,9 +480,12 @@ export class ArenaScene {
     this.key.shadow.needsUpdate = true;
   }
 
+  setLocalRig(key: string, rig: LocalRig | null) {
+    this.viewModel.setLocalRig(key, rig);
+  }
+
   setTacticalVisibility(opts: { showLabels: boolean; showSightlines: boolean; weaponView: WeaponView }) {
-    this.showWeapon = opts.weaponView !== 'hidden';
-    this.viewModel.scene.scale.x = opts.weaponView === 'left' ? -1 : 1;
+    this.weaponView = opts.weaponView;
     this.tactical.setVisibility(opts.showLabels, opts.showSightlines);
   }
 
@@ -557,6 +561,7 @@ export class ArenaScene {
     this.rig.dispose();
     this.screen.dispose();
     this.sandbox.dispose();
+    this.viewModel.clearLocalRigs();
     this.tactical.dispose(this.viewModel.scene);
     disposeTree(this.plinth);
     for (const filter of this.filtered.values()) {

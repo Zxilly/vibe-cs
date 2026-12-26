@@ -4,7 +4,7 @@ import { WeaponActions } from './weaponActions.ts';
 import { GRENADE_TRAIL_SAMPLES } from '../types/sandbox.ts';
 import type {
   GrenadeType, MatchScore, SandboxBomb, SandboxFrame, SandboxGrenade, SandboxInferno,
-  SandboxKillEvent, SandboxObserver, SandboxPlayer, SandboxSmoke, SandboxTracer, TeamSide, Vec3,
+  SandboxKillEvent, SandboxObserver, SandboxPlayer, SandboxSmoke, SandboxTracer, TeamSide, Vec3, ViewmodelProfile,
 } from '../types/sandbox';
 
 const entities = EntityMode.gameplayWith(['CCSObserverPawn']);
@@ -114,6 +114,7 @@ export function createFrameReader(emit: (frame: SandboxFrame) => void): Reader {
   let traces: SandboxTracer[] = [];
   const interactions = new SmokeInteractions();
   const weapons = new WeaponActions();
+  const profiles = new Map<number, ViewmodelProfile>();
   const buttons = new Map<number, number>();
   const flashes = new Map<number, { onset: number; end: number; reported?: number }>();
   const projectiles = new Map<number, Projectile>();
@@ -229,6 +230,19 @@ export function createFrameReader(emit: (frame: SandboxFrame) => void): Reader {
       const props = pawn.entity?.properties;
       const slot = p.userSlot;
       const alive = pawn.isAlive;
+      // These camera settings rarely change. Share them across all the
+      // snapshots in a batch, but never mutate an earlier snapshot.
+      const left = props?.['CCSPlayerPawn.m_bLeftHanded'] ?? false;
+      const fov = props?.['CCSPlayerPawn.m_flViewmodelFOV'] ?? 68;
+      const x = props?.['CCSPlayerPawn.m_flViewmodelOffsetX'] ?? 2.5;
+      const y = props?.['CCSPlayerPawn.m_flViewmodelOffsetY'] ?? 0;
+      const z = props?.['CCSPlayerPawn.m_flViewmodelOffsetZ'] ?? -1.5;
+      let viewmodel = profiles.get(slot);
+      if (!viewmodel || viewmodel.left !== left || viewmodel.fov !== fov ||
+          viewmodel.x !== x || viewmodel.y !== y || viewmodel.z !== z) {
+        viewmodel = { left, fov, x, y, z };
+        profiles.set(slot, viewmodel);
+      }
       // Some broadcasts omit player_blind. The network value is a snapshot,
       // held constant for many ticks, then occasionally refreshed mid-flash.
       const reported = props?.['CCSPlayerPawn.m_flFlashDuration'];
@@ -271,7 +285,7 @@ export function createFrameReader(emit: (frame: SandboxFrame) => void): Reader {
         buttons: buttons.get(slot),
         hasHelmet: pawn.hasHelmet, hasDefuser: pawn.hasDefuser, hasBomb: Boolean(c4), alive,
         activeWeapon: active?.name ?? '', money: p.money, kills: p.kills,
-        weaponDefIndex: active?.defindex, weaponAction,
+        weaponDefIndex: active?.defindex, weaponAction, viewmodel,
         silenced: typeof silencer === 'boolean' ? silencer : event?.kind === 'fire' ? event.silenced : undefined,
         ammo: typeof ammo === 'number' && ammo >= 0 ? ammo : undefined,
         reserveAmmo: reserve instanceof Int32Array && reserve[0] >= 0 ? reserve[0] : undefined,

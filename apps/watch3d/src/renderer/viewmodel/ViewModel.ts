@@ -3,13 +3,15 @@ import {
   MeshStandardMaterial, PerspectiveCamera, PointLight, Scene, Sprite, SpriteMaterial, Vector3,
 } from 'three';
 import type { FrameTimeline } from '../../cstv/FrameTimeline';
-import type { SandboxFrame, SandboxPlayer } from '../../types/sandbox';
+import type { SandboxFrame, SandboxPlayer, WeaponView } from '../../types/sandbox';
+import { setWeaponCamera } from './camera.ts';
 import type { ActorAssets } from '../Operator';
 import { itemKey } from '../itemKey.ts';
 import { paintedTexture } from '../resources';
 import { ViewHands } from './hands.ts';
 import { sampleMotion, type WeaponMotion } from './motion.ts';
 import { WeaponRig } from './weaponRig.ts';
+import type { LocalRig } from './LocalRig';
 
 type Loadout = { right: WeaponRig; left?: WeaponRig };
 
@@ -57,6 +59,8 @@ function muzzleFlash() {
 export class ViewModel {
   readonly scene = new Scene();
   readonly camera = new PerspectiveCamera(60, 1, .01, 3);
+  private readonly standard = new Group();
+  private readonly local = new Map<string, LocalRig>();
   private readonly right = new Group();
   private readonly left = new Group();
   private readonly ejection = new Group();
@@ -76,24 +80,51 @@ export class ViewModel {
     const edge = new DirectionalLight(0xadcfff, 1.8);
     edge.position.set(4, 3, -5);
     this.scene.add(new HemisphereLight(0xf0f5ff, 0xa28a76, 1.68), key, edge,
-      this.right, this.left, this.flash, this.fireLight);
+      this.standard, this.fireLight);
+    this.standard.add(this.right, this.left, this.flash);
     this.left.scale.x = -1;
     const shell = new CylinderGeometry(.0044, .005, .032, 10);
     const brass = new MeshStandardMaterial({ color: 0xe1a94f, metalness: .42, roughness: .3 });
     for (let i = 0; i < 10; i++) {
       const casing = new Mesh(shell, brass);
       this.cases.push(casing);
-      this.scene.add(casing);
+      this.standard.add(casing);
     }
   }
 
-  update(assets: ActorAssets, aspect: number, frame: SandboxFrame, p: SandboxPlayer, timeline?: FrameTimeline) {
+  setLocalRig(key: string, rig: LocalRig | null) {
+    this.local.get(key)?.dispose();
+    if (!rig) {
+      this.local.delete(key);
+      return;
+    }
+    this.local.set(key, rig);
+    rig.model.visible = false;
+    this.scene.add(rig.model);
+  }
+
+  clearLocalRigs() {
+    for (const rig of this.local.values()) rig.dispose();
+    this.local.clear();
+  }
+
+  update(assets: ActorAssets, aspect: number, frame: SandboxFrame, p: SandboxPlayer,
+    view: Exclude<WeaponView, 'hidden'>, timeline?: FrameTimeline) {
     const key = itemKey(p.activeWeapon, p.weaponDefIndex);
     // Entering a POV mid-scope skips the third-person actor. Start its
     // weapon request now so the first unscoped shot can show the bolt cycle.
     if (p.isScoped) {
-      assets.get(key);
+      if (!this.local.has(key)) assets.get(key);
       return false;
+    }
+    this.scene.scale.x = setWeaponCamera(this.camera, aspect, view, p.viewmodel);
+    const rig = this.local.get(key);
+    this.standard.visible = !rig;
+    for (const entry of this.local.values()) entry.model.visible = entry === rig;
+    if (rig) {
+      this.fireLight.intensity = 0;
+      rig.pose(frame, p);
+      return true;
     }
     let loadout = this.cache.get(key);
     if (!loadout) {
@@ -115,13 +146,7 @@ export class ViewModel {
     }
     if (!this.hands) {
       this.hands = new ViewHands();
-      this.scene.add(this.hands.group);
-    }
-    if (aspect !== this.camera.aspect) {
-      this.camera.aspect = aspect;
-      // Preserve the vertical framing on desktop and fit both wrists on phones.
-      this.camera.fov = 360 / Math.PI * Math.atan(Math.max(.57735, .55 / aspect));
-      this.camera.updateProjectionMatrix();
+      this.standard.add(this.hands.group);
     }
     const { right, left } = loadout;
     const m = sampleMotion(frame, p, timeline);

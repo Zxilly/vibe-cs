@@ -31,7 +31,7 @@ function DisplaySettings() {
   const inputs = useWatchStore(s => s.showInputs);
   const weapon = useWatchStore(s => s.weaponView);
   const setWeapon = useWatchStore(s => s.setWeaponView);
-  const hands = [['right', t`右手`], ['left', t`左手`], ['hidden', t`隐藏`]] as const;
+  const hands = [['player', t`跟随选手`], ['right', t`右手`], ['left', t`左手`], ['hidden', t`隐藏`]] as const;
   const lower = useWatchStore(s => s.revealLower);
   const roof = useWatchStore(s => s.roofMode);
   const quality = useWatchStore(s => s.renderQuality);

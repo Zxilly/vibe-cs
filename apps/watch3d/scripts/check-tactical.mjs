@@ -33,6 +33,10 @@ try {
   await bar.focus();
   await page.keyboard.press('v');
   await page.locator('.pov-hud').waitFor();
+  await page.locator('[data-clean] .pov-player').waitFor();
+  assert.ok(await bar.isHidden());
+  await page.mouse.click(720, 420);
+  await bar.waitFor();
   await page.keyboard.press('2');
   assert.equal(await page.locator('.observer-slot[aria-keyshortcuts="2"]').getAttribute('aria-pressed'), 'true');
   await button('计分板').click();
@@ -113,6 +117,9 @@ try {
   assert.ok(found, 'Use a competitive demo with a kill in the first five minutes');
   await button('第一视角').click();
   await page.locator('.pov-player').waitFor();
+  await page.locator('[data-clean] .pov-inventory').waitFor();
+  await page.keyboard.press('h');
+  await bar.waitFor();
   await page.locator('.input-hud').waitFor();
   await button('关闭按键面板').click();
   await button('沙盘显示选项').click();
@@ -123,7 +130,12 @@ try {
     assert.equal(await hand.getAttribute('aria-pressed'), 'true');
   }
   await button('按键').click();
-  await page.keyboard.press('Escape');
+  await page.keyboard.press('h');
+  await page.locator('[data-clean] .pov-hud').waitFor();
+  await page.keyboard.press('/');
+  await page.locator('.tactical-search input:focus').waitFor();
+  assert.ok(await view.isHidden());
+  await query.press('Escape');
   await page.locator('.input-hud').waitFor();
   await page.keyboard.press('v');
   await button('升高剖切面').click();

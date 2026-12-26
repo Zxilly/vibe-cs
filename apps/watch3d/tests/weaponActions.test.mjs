@@ -96,6 +96,17 @@ test('joining during inspection recovers the actual start and marks the return t
   assert.equal(stab.startTick, 347);
 });
 
+test('a long inspection can finish its authored take or be interrupted by a shot', () => {
+  const { equip, next } = fixture(1);
+  equip('CDEagle', 'deagle', 1, 101);
+  const inspect = next(1000).weaponAction;
+  for (let i = 0; i < 64 * 8.5; i++) assert.equal(next().weaponAction, inspect);
+  assert.equal(next(100).weaponAction.kind, 'fire');
+  next(1000);
+  for (let i = 0; i < 64 * 10; i++) next();
+  assert.equal(next().weaponAction, undefined);
+});
+
 test('holding a grenade does not count as firing, even across a long hold', () => {
   const { equip, next } = fixture(1);
   equip('CFlashbang', 'flashbang', 43, 100);

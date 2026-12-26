@@ -77,9 +77,10 @@ function sample(o: Observation, previous: Previous | undefined, event?: WeaponEv
     return { kind, startTick, variant: state === kind ? variant : undefined, endTick };
   }
   // Retain the latest onset through idle to let the viewmodel complete
-  // recovery, including long bolt cycles. A new action always replaces it.
+  // recovery, including long bolt cycles and 8+ second inspect takes.
+  // A new action always replaces it.
   if (current && (variant === 201 || tick < (current.endTick ?? 0) ||
-    tick - (current.cancelTick ?? current.startTick) <= rate * 5)) return current;
+    tick - (current.cancelTick ?? current.startTick) <= rate * (current.kind === 'inspect' ? 10 : 5))) return current;
 }
 
 export class WeaponActions {

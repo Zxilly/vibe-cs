@@ -70,9 +70,14 @@ test('silencers, empty slides, hand alternation and revolvers have distinct firi
   const t = new FrameTimeline();
   t.push(frame(2684, 'elite', shot(2684)));
   t.push(frame(2694, 'elite', shot(2694, 101)));
-  const left = pose(t.last, t);
-  assert.equal(left.leftFire, true);
-  assert.deepEqual(left.shots.map(s => s.left), [false, true]);
+  const right = pose(t.last, t);
+  assert.equal(right.leftFire, false);
+  assert.deepEqual(right.shots.map(s => s.left), [true, false]);
+  const fire = { kind: 'fire', startTick: 2710 };
+  t.push(frame(2710, 'elite', fire, { ammo: 1 }));
+  assert.equal(pose(t.last, t).leftFire, true);
+  t.push(frame(2720, 'elite', { ...fire, startTick: 2720 }, { ammo: 0 }));
+  assert.deepEqual(pose(t.last, t).shots.slice(-2).map(s => s.left), [true, false]);
 });
 
 test('manual bolts and pump actions delay ejection and move the appropriate hand', () => {

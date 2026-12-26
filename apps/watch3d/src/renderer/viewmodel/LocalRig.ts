@@ -1,10 +1,12 @@
 import {
-  AnimationMixer, Light, LoadingManager, SkinnedMesh,
-  type AnimationAction, type AnimationClip, type Group,
+  AnimationClip, AnimationMixer, Light, LoadingManager, SkinnedMesh,
+  type AnimationAction, type Group,
 } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import type { FrameTimeline } from '../../cstv/FrameTimeline';
 import type { SandboxFrame, SandboxPlayer, SandboxWeaponAction } from '../../types/sandbox';
 import { disposeTree } from '../resources.ts';
+import { leftPistol } from './motion.ts';
 
 export type RigAction = 'idle' | SandboxWeaponAction['kind'];
 /** Omit an action for automatic matching, or pass '' to disable it explicitly. */
@@ -31,12 +33,54 @@ const branches: Record<RigAction, RegExp> = {
 
 const kinds = Object.keys(branches) as RigAction[];
 
+// Prefer the main take over modifiers even when the GLB stores them first.
+const preferred: Record<RigAction, string[]> = {
+  idle: ['idle', 'rest'],
+  fire: ['fire', 'shoot', 'shoot_right', 'fire_light_hit', 'fire_throw_overhand', 'fire_plant', 'fire_inject'],
+  reload: ['reload'],
+  draw: ['draw', 'deploy', 'equip'],
+  inspect: ['inspect', 'lookat', 'lookat01'],
+};
+
 function clipFor(kind: RigAction, clips: string[]) {
-  const exact = clips.find(name => name.toLowerCase() === kind);
-  if (exact) return exact;
+  for (const primary of preferred[kind]) {
+    const exact = clips.find(name => name.toLowerCase() === primary);
+    if (exact) return exact;
+  }
   // Common DCC prefixes and take numbers, e.g. Armature|draw, ak47_shoot01.
   return clips.find(name => name.toLowerCase().split(/[^a-z0-9]+/)
     .some(word => branches[kind].test(word.replace(/\d+$/, ''))));
+}
+
+// Optional takes are driven only by observations in the recording. Unmarked
+// cosmetic alternates remain available for explicit selection in the menu.
+const variants: Record<RigAction, string[]> = {
+  idle: ['idle_slide_back', 'idle_leftempty', 'idle_leftrightempty'],
+  draw: ['draw_silenced'],
+  inspect: ['lookat01_draw'],
+  reload: ['reload_empty', 'empty_reload'],
+  fire: ['shoot_left', 'shoot_leftlast', 'shoot_rightlast', 'shoot_empty', 'shoot_alt',
+    'light_hit2', 'light_miss', 'heavy_hit', 'heavy_miss',
+    'pullpin', 'throwcharge_high', 'throwcharge_mid', 'throwcharge_low', 'throw_underhand'],
+};
+
+function earlier(timeline: FrameTimeline | undefined, frame: SandboxFrame, p: SandboxPlayer, tick: number) {
+  if (!timeline?.first || tick < timeline.first.tick || tick > frame.tick) return;
+  const sample = timeline.atTick(tick);
+  if (!sample || sample.score.roundNumber !== frame.score.roundNumber || tick - sample.tick > frame.tickRate / 4) return;
+  return sample.players.find(q => q.id === p.id && q.alive && q.activeWeapon === p.activeWeapon &&
+    q.weaponDefIndex === p.weaponDefIndex);
+}
+
+function smooth(x: number) {
+  const t = Math.max(0, Math.min(1, x));
+  return t * t * (3 - 2 * t);
+}
+
+interface Sample {
+  action: AnimationAction;
+  time: number;
+  weight: number;
 }
 
 function bindings(clips: string[], requested: ClipNames = {}) {
@@ -121,6 +165,8 @@ export class LocalRig {
   private readonly scenes: Group[];
   private readonly mixer: AnimationMixer;
   private readonly actions = new Map<RigAction, AnimationAction>();
+  private readonly alternates = new Map<string, AnimationAction>();
+  private readonly repeats = new Map<AnimationAction, AnimationAction>();
 
   constructor(model: Group, scenes: Group[], animations: AnimationClip[], names: ClipNames) {
     this.model = model;
@@ -140,6 +186,7 @@ export class LocalRig {
     const selected = bindings(animations.map(clip => clip.name), names);
     if (!selected.idle) throw new LocalRigError('clips');
     this.mixer = new AnimationMixer(model);
+    const reserved = new Set(Object.values(selected));
     for (const kind of kinds) {
       const name = selected[kind];
       if (!name) continue;
@@ -147,31 +194,142 @@ export class LocalRig {
       if (!clip.tracks.length || !Number.isFinite(clip.duration) ||
           (kind !== 'idle' && clip.duration <= 0) || !clip.validate()) throw new LocalRigError('clips');
       this.actions.set(kind, this.mixer.clipAction(clip).play());
+      if (names[kind] !== undefined) continue;
+      for (const variant of variants[kind]) {
+        const take = animations.find(a => a.name.toLowerCase() === variant && !reserved.has(a.name));
+        if (take && take.duration > 0 && Number.isFinite(take.duration) && take.validate()) {
+          this.alternates.set(variant, this.mixer.clipAction(take).play());
+        }
+      }
     }
     this.clips = [...this.actions.keys()];
   }
 
-  pose(frame: SandboxFrame, player: SandboxPlayer) {
+  private idle(p: SandboxPlayer) {
+    const alt = this.alternates;
+    const empty = p.ammo === 0 ? alt.get('idle_leftrightempty') ?? alt.get('idle_slide_back')
+      : p.ammo === 1 ? alt.get('idle_leftempty') : undefined;
+    return empty ?? this.actions.get('idle')!;
+  }
+
+  private variant(event: SandboxWeaponAction, p: SandboxPlayer, frame: SandboxFrame, timeline?: FrameTimeline) {
+    const alt = this.alternates;
+    const before = () => earlier(timeline, frame, p, event.startTick - 1);
+    if (event.kind === 'reload') {
+      const empty = alt.get('reload_empty') ?? alt.get('empty_reload');
+      if (empty && (before()?.ammo ?? p.ammo) === 0) return empty;
+      return;
+    }
+    if (event.kind === 'draw') return p.silenced !== false ? alt.get('draw_silenced') : undefined;
+    if (event.kind === 'inspect') {
+      const transition = alt.get('lookat01_draw');
+      const draw = transition && before()?.weaponAction;
+      if (draw?.kind !== 'draw') return;
+      const duration = this.actions.get('draw')?.getClip().duration ?? 0;
+      if (event.startTick < (draw.endTick ?? draw.startTick + frame.tickRate * duration)) return transition;
+      return;
+    }
+    switch (event.variant) {
+      case 200: return alt.get('pullpin');
+      case 201: {
+        const buttons = p.buttons ?? 0;
+        return alt.get(buttons & 2048 ? buttons & 1 ? 'throwcharge_mid' : 'throwcharge_low' : 'throwcharge_high')
+          ?? alt.get('pullpin');
+      }
+      case 202: {
+        const buttons = before()?.buttons ?? p.buttons ?? 0;
+        return buttons & 2048 && !(buttons & 1) ? alt.get('throw_underhand') : undefined;
+      }
+      case 501: return alt.get('light_miss') ?? alt.get('light_hit2');
+      case 502: return alt.get('heavy_hit') ?? alt.get('heavy_miss');
+      case 503: return alt.get('heavy_miss') ?? alt.get('heavy_hit');
+    }
+    if (alt.has('shoot_left') && leftPistol(event, p.ammo)) {
+      if (p.ammo === 1 && alt.has('shoot_leftlast')) return alt.get('shoot_leftlast');
+      return alt.get('shoot_left');
+    }
+    if (event.variant === 101 && alt.has('shoot_alt')) return alt.get('shoot_alt');
+    if (p.ammo === 0) return alt.get('shoot_rightlast') ?? alt.get('shoot_empty');
+  }
+
+  private sample(frame: SandboxFrame, p: SandboxPlayer, event: SandboxWeaponAction, time: number,
+    timeline?: FrameTimeline): Sample | undefined {
+    const rate = frame.tickRate;
+    const age = time - event.startTick / rate;
+    if (age < 0) return;
+    const action = this.variant(event, p, frame, timeline) ?? this.actions.get(event.kind);
+    if (!action) return;
+    const length = action.getClip().duration;
+    // Keep the pin pulled until the actual throw. The charge is a loop,
+    // whereas pullpin itself must stop at the final authored key.
+    if (action === this.alternates.get('pullpin')) return { action, time: Math.min(age, length), weight: 1 };
+    if (event.variant === 201 && action !== this.actions.get('fire')) return { action, time: age % length, weight: 1 };
+    const duration = event.endTick !== undefined && event.endTick > event.startTick
+      ? (event.endTick - event.startTick) / rate : length;
+    if (age >= duration) return;
+    // The return signal normally arrives during the authored lowering
+    // gesture. Preserve that tail instead of snapping the weapon to idle.
+    const recovery = event.variant === 1001 ? .84 : .12;
+    const cancelAge = event.cancelTick === undefined || (event.variant === 1001 &&
+      (event.cancelTick - event.startTick) / rate >= duration - recovery)
+      ? 0 : Math.max(0, time - event.cancelTick / rate);
+    const weight = (1 - smooth(cancelAge / recovery)) * smooth((duration - age) / Math.min(.08, duration * .2));
+    return { action, time: length * (age - cancelAge) / duration, weight };
+  }
+
+  // Two consecutive rounds fired can overlap within the same authored take.
+  // Give the outgoing shot a separate time cursor, sharing its keyframes.
+  private repeat(action: AnimationAction) {
+    let copy = this.repeats.get(action);
+    if (!copy) {
+      const clip = action.getClip();
+      copy = this.mixer.clipAction(new AnimationClip(clip.name, clip.duration, clip.tracks)).play();
+      this.repeats.set(action, copy);
+    }
+    return copy;
+  }
+
+  pose(frame: SandboxFrame, player: SandboxPlayer, timeline?: FrameTimeline) {
     const { matchTimeSec: time, tickRate } = frame;
-    const event = player.weaponAction;
-    const idle = this.actions.get('idle')!;
+    let event = player.weaponAction;
+    if (player.isPlanting && player.activeWeapon === 'c4' && timeline) {
+      // Arming is a pawn state, not a weapon_fire event. A cancelled attempt
+      // must not bleed into a later plant, even when seeking directly to it.
+      let startTick: number | undefined;
+      timeline.forEachBetween(time - 4, time, f => {
+        const planting = f.score.roundNumber === frame.score.roundNumber &&
+          f.players.some(p => p.id === player.id && p.alive && p.activeWeapon === 'c4' && p.isPlanting);
+        startTick = planting ? startTick ?? f.tick : undefined;
+      });
+      event = { kind: 'fire', startTick: startTick ?? frame.tick };
+    }
+    const idle = this.idle(player);
     const period = idle.getClip().duration;
     idle.time = period > 0 ? time % period : 0;
     for (const action of this.actions.values()) action.weight = 0;
+    for (const action of this.alternates.values()) action.weight = 0;
+    for (const action of this.repeats.values()) action.weight = 0;
     idle.weight = 1;
-    const action = event && this.actions.get(event.kind);
-    if (event && action && frame.tick >= event.startTick) {
+    if (event && frame.tick >= event.startTick) {
+      const now = this.sample(frame, player, event, time, timeline);
       const age = time - event.startTick / tickRate;
-      const length = action.getClip().duration;
-      // Reload and equip are synchronised to the recorded attack unlock.
-      const duration = event.endTick && event.endTick > event.startTick
-        ? (event.endTick - event.startTick) / tickRate : length;
-      if (age >= 0 && age < duration) {
-        const cancelAge = event.cancelTick === undefined ? 0 : time - event.cancelTick / tickRate;
-        const fade = Math.min(1, Math.max(0, cancelAge / .12));
-        action.time = length * age / duration;
-        action.weight = 1 - fade;
-        idle.weight = fade;
+      if (now) {
+        const fade = event.kind === 'fire' ? .032 : .14;
+        const prev = event.kind !== 'draw' && age < fade && earlier(timeline, frame, player, event.startTick - 1);
+        if (prev && prev.weaponAction && prev.weaponAction.startTick < event.startTick) {
+          const prior = this.sample(frame, prev, prev.weaponAction, event.startTick / tickRate, timeline);
+          if (prior && prior.weight > 0) {
+            const outgoing = prior.action === now.action ? this.repeat(prior.action) : prior.action;
+            const mix = smooth(age / fade);
+            outgoing.time = prior.time;
+            outgoing.weight = prior.weight * (1 - mix);
+            idle.weight -= outgoing.weight;
+            now.weight *= mix;
+          }
+        }
+        now.action.time = now.time;
+        now.action.weight = now.weight;
+        idle.weight -= now.weight;
       }
     }
     // Sampling at absolute times avoids carrying mixer clock, loop counts
@@ -183,6 +341,8 @@ export class LocalRig {
     this.mixer.stopAllAction();
     this.mixer.uncacheRoot(this.model);
     this.actions.clear();
+    this.alternates.clear();
+    this.repeats.clear();
     disposeTree(...this.scenes);
     this.scenes.length = 0;
   }

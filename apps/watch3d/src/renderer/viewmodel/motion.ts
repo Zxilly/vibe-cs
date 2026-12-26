@@ -5,6 +5,12 @@ import { category, itemKey } from '../itemKey.ts';
 type Action = NonNullable<SandboxPlayer['weaponAction']>;
 type Kind = ReturnType<typeof category>;
 
+// Dual Berettas start on the left. A left shot leaves an odd number
+// of rounds, including the penultimate shot that locks the left slide.
+export function leftPistol(event: Action, ammo?: number) {
+  return event.variant === 100 || (event.variant === undefined && ammo !== undefined && ammo % 2 === 1);
+}
+
 export interface WeaponMotion {
   action: Action['kind'] | 'idle';
   /** Camera-space offsets from the two-handed rest pose, in metres and XYZ radians. */
@@ -239,7 +245,7 @@ function eject(m: WeaponMotion, key: string, age: number, tick: number, left: bo
   }
 }
 
-function fire(m: WeaponMotion, key: string, kind: Kind, silenced: boolean, age: number, tick: number) {
+function fire(m: WeaponMotion, key: string, kind: Kind, age: number, tick: number) {
   const bolt = manualBolt(key);
   const pumpAction = pump(key);
   const shell = pumpAction || key === 'xm1014' || key === 'mag7';
@@ -259,10 +265,6 @@ function fire(m: WeaponMotion, key: string, kind: Kind, silenced: boolean, age: 
   add(m.rotation, rise * pitch, 1, yaw * 0.22, -0.17 + yaw * 0.14);
   add(m.position, kick, yaw * 0.0028, pitch * 0.036, pistol ? 0.021 : 0.029);
   m.trigger = Math.max(m.trigger, 1 - ease(t, 0.18, 0.8));
-  // A hot core on ignition decays into a short, softer afterglow.
-  const flash = .58 * (1 - ease(age, .009, .034)) + .42 * (1 - ease(age, .016, .063));
-  m.flash = Math.max(m.flash, (silenced ? 0.14 : 1) * flash);
-
   if (bolt) {
     m.rightBolt = hold(age, 0.11, 0.27, 0.55, 0.82);
     m.bolt = 0.095 * hold(age, 0.255, 0.39, 0.46, 0.555);
@@ -342,6 +344,15 @@ function carry(m: WeaponMotion, from: WeaponMotion, age: number) {
  * mixer: a paused sample, a seek and continuous playback give the same pose.
  */
 export function sampleMotion(frame: SandboxFrame, player: SandboxPlayer, timeline?: FrameTimeline): WeaponMotion {
+  return sample(frame, player, timeline, true);
+}
+
+/** Imported clips already drive both hands and every moving weapon part. */
+export function sampleEffects(frame: SandboxFrame, player: SandboxPlayer, timeline?: FrameTimeline): WeaponMotion {
+  return sample(frame, player, timeline, false);
+}
+
+function sample(frame: SandboxFrame, player: SandboxPlayer, timeline: FrameTimeline | undefined, animate: boolean) {
   const m = neutral();
   m.hideItem = !player.alive;
   if (!player.alive) return m;
@@ -351,19 +362,23 @@ export function sampleMotion(frame: SandboxFrame, player: SandboxPlayer, timelin
   const event = player.weaponAction;
   // Keep an empty pistol open between the last shot and the reload. The
   // aggregate dual-pistol clip does not tell us if either slide is locked.
-  if (kind === 'pistol' && key !== 'elite' && key !== 'revolver' && key !== 'taser' && player.ammo === 0) {
+  if (animate && kind === 'pistol' && key !== 'elite' && key !== 'revolver' && key !== 'taser' && player.ammo === 0) {
     const elapsed = event?.kind === 'fire' ? time - event.startTick / rate : 1;
     m.bolt = 0.033 * ease(elapsed, 0, 0.013);
   }
   const gun = kind && kind !== 'knife' && kind !== 'throwable' && kind !== 'c4';
   const silenced = player.silenced ?? (key === 'usp_silencer' || key === 'm4a1_silencer' || key === 'mp5sd');
-  m.leftFire = key === 'elite' && event?.variant === 101;
+  m.leftFire = key === 'elite' && event?.kind === 'fire' && leftPistol(event, player.ammo);
   const age = event ? time - event.startTick / rate : Infinity;
   const history = gun && event && event.kind !== 'draw' && age < .91;
-  const blend = event && age < .24 && (event.kind !== 'fire' || !gun);
+  if (!animate) {
+    m.hideItem = kind === 'throwable' && event?.kind === 'fire' && event.variant === 202 && age >= .12;
+    if (!history) return m;
+  }
+  const blend = animate && event && age < .24 && (event.kind !== 'fire' || !gun);
   let lastCutTick = -Infinity;
   let previous: SandboxPlayer | undefined, previousTime = 0;
-  const shots: Action[] = [];
+  const shots: { startTick: number; left: boolean }[] = [];
   const cuts: Action[] = [];
   // Only read past samples. A draw or death breaks the chain even if the
   // next weapon happens to have the same name as the previous one.
@@ -396,10 +411,10 @@ export function sampleMotion(frame: SandboxFrame, player: SandboxPlayer, timelin
     }
     if (past?.kind === 'draw') shots.length = 0;
     if (history && past?.kind === 'fire' && past.startTick < event.startTick && past.startTick !== shots.at(-1)?.startTick) {
-      shots.push(past);
+      shots.push({ startTick: past.startTick, left: key === 'elite' && leftPistol(past, p.ammo) });
     }
   });
-  if (event && event.startTick <= frame.tick) {
+  if (animate && event && event.startTick <= frame.tick) {
     const continuous = event.startTick - lastCutTick <= rate / 4;
     if (!continuous) cuts.length = 0;
     let prior: WeaponMotion | undefined;
@@ -414,18 +429,20 @@ export function sampleMotion(frame: SandboxFrame, player: SandboxPlayer, timelin
     if (event.kind === 'draw' && continuous) prior ??= neutral();
     if (prior) carry(m, prior, age);
   }
-  sway(m, player, previous, time, time - previousTime);
+  if (animate) sway(m, player, previous, time, time - previousTime);
   if (!event || event.startTick > frame.tick) return m;
   // Casings already in flight should finish their arc even if a reload or
   // inspect has taken the place of the recoil animation.
   if (history) {
-    if (event.kind === 'fire') shots.push(event);
-    for (const a of shots) {
-      const elapsed = time - a.startTick / rate;
-      const left = key === 'elite' && a.variant === 101;
-      eject(m, key, elapsed, a.startTick, left);
+    if (event.kind === 'fire') shots.push({ startTick: event.startTick, left: m.leftFire });
+    for (const { startTick, left } of shots) {
+      const elapsed = time - startTick / rate;
+      eject(m, key, elapsed, startTick, left);
       if (left === m.leftFire && (event.kind === 'fire' || (!manualBolt(key) && !pump(key) && elapsed < .36))) {
-        fire(m, key, kind, silenced, elapsed, a.startTick);
+        // A hot core on ignition decays into a short, softer afterglow.
+        const flash = .58 * (1 - ease(elapsed, .009, .034)) + .42 * (1 - ease(elapsed, .016, .063));
+        m.flash = Math.max(m.flash, (silenced ? .14 : 1) * flash);
+        if (animate) fire(m, key, kind, elapsed, startTick);
       }
     }
   }

@@ -1,11 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Group, Vector3 } from 'three';
+import { FrameTimeline } from '../src/cstv/FrameTimeline.ts';
 import { inspectRigClips, loadLocalRig, LocalRigError } from '../src/renderer/viewmodel/LocalRig.ts';
 import { skinnedGlb as fixture } from './fixtures/skinnedGlb.mjs';
 
-function x(rig, tick, weaponAction) {
-  rig.pose({ tick: Math.floor(tick), tickRate: 64, matchTimeSec: tick / 64 }, { weaponAction });
+function frame(tick, player, roundNumber = 1) {
+  return { tick: Math.floor(tick), tickRate: 64, matchTimeSec: tick / 64, score: { roundNumber },
+    players: [{ id: 'p', alive: true, activeWeapon: 'test', ...player }] };
+}
+
+function x(rig, tick, weaponAction, player, timeline) {
+  const f = frame(tick, { ...player, weaponAction });
+  rig.pose(f, f.players[0], timeline);
   rig.model.updateMatrixWorld();
   const mesh = rig.model.getObjectByName('Sleeve');
   return mesh.applyBoneTransform(0, new Vector3(0, 0, -.4)).x;
@@ -29,6 +36,115 @@ test('a self-contained local GLB deforms real skin vertices on exact demo time',
   near(x(rig, 192, reload), 0);
   near(x(rig, 96.5, shot), .02 * 32.5 / 64);
   assert.equal(x(rig, 96, shot), x(rig, 96, shot));
+  rig.dispose();
+});
+
+test('automatic matching selects the main take before modifiers and keeps an empty reload through insertion', async () => {
+  const file = fixture(['idle_slide_back', 'shoot_empty', 'shoot', 'reload_empty', 'reload', 'idle',
+    'draw_silenced', 'draw', 'lookat01_draw', 'lookat01']);
+  assert.deepEqual((await inspectRigClips(file)).names,
+    { idle: 'idle', fire: 'shoot', reload: 'reload', draw: 'draw', inspect: 'lookat01' });
+  const rig = await loadLocalRig(file);
+  const shot = { kind: 'fire', startTick: 64 };
+  near(x(rig, 96, shot, { ammo: 1 }), .015);
+  near(x(rig, 96, shot, { ammo: 0 }), .01);
+  near(x(rig, 96, undefined, { ammo: 0 }), .005);
+  near(x(rig, 96, { kind: 'draw', startTick: 64 }, { silenced: true }), .035);
+  const timeline = new FrameTimeline();
+  timeline.push(frame(63, { ammo: 0 }));
+  const reload = { kind: 'reload', startTick: 64, insertTick: 94 };
+  near(x(rig, 96, reload, { ammo: 12 }, timeline), .02);
+  near(x(rig, 96, reload, { ammo: 12 }), .025);
+  rig.dispose();
+
+  const custom = await loadLocalRig(file, { idle: 'idle', fire: 'shoot', draw: 'shoot_empty' });
+  near(x(custom, 96, shot, { ammo: 0 }), .015);
+  near(x(custom, 96, undefined, { ammo: 0 }), .03);
+  near(x(custom, 96, { kind: 'draw', startTick: 64 }, { silenced: true }), .01);
+  custom.dispose();
+});
+
+test('alternating pistols, last shots and empty chambers use the matching hand', async () => {
+  const rig = await loadLocalRig(fixture(['idle', 'shoot_right', 'shoot_left', 'shoot_leftlast',
+    'shoot_rightlast', 'idle_leftempty', 'idle_leftrightempty']));
+  const right = { kind: 'fire', startTick: 64, variant: 101 };
+  const left = { ...right, variant: 100 };
+  near(x(rig, 96, right, { ammo: 8 }), .01);
+  near(x(rig, 96, left, { ammo: 7 }), .015);
+  near(x(rig, 96, left, { ammo: 1 }), .02);
+  near(x(rig, 96, { kind: 'fire', startTick: 64 }, { ammo: 1 }), .02);
+  near(x(rig, 96, right, { ammo: 0 }), .025);
+  near(x(rig, 160, left, { ammo: 1 }), .03);
+  near(x(rig, 160, right, { ammo: 0 }), .035);
+  rig.dispose();
+});
+
+test('knife swings and grenade pin, hold and throw are separate authored takes', async () => {
+  const knife = await loadLocalRig(fixture(['idle', 'fire_light_hit', 'light_miss', 'heavy_hit', 'heavy_miss']));
+  const fire = variant => ({ kind: 'fire', startTick: 64, variant });
+  for (let i = 0; i < 4; i++) near(x(knife, 96, fire(500 + i)), (i + 2) * .005);
+  knife.dispose();
+  const grenade = await loadLocalRig(fixture(['idle', 'fire_throw_overhand', 'pullpin', 'throwcharge_high',
+    'throwcharge_mid', 'throwcharge_low', 'throw_underhand']));
+  near(x(grenade, 96, fire(200)), .015);
+  near(x(grenade, 160, fire(200)), .03);
+  near(x(grenade, 160, fire(201), { buttons: 1 }), .02);
+  near(x(grenade, 160, fire(201), { buttons: 2049 }), .025);
+  near(x(grenade, 160, fire(201), { buttons: 2048 }), .03);
+  const timeline = new FrameTimeline();
+  timeline.push(frame(63, { buttons: 2048 }));
+  near(x(grenade, 96, fire(202), { buttons: 0 }, timeline), .035);
+  near(x(grenade, 96, fire(202), { buttons: 1 }), .01);
+  grenade.dispose();
+});
+
+test('a burst blends two cursors on the same take deterministically across seeks', async () => {
+  const rig = await loadLocalRig(fixture());
+  const first = { kind: 'fire', startTick: 64 };
+  const next = { kind: 'fire', startTick: 96 };
+  const timeline = new FrameTimeline();
+  timeline.push(frame(95, { weaponAction: first }));
+  near(x(rig, 96, next, {}, timeline), .01);
+  const transition = x(rig, 97, next, {}, timeline);
+  assert.ok(transition > .004 && transition < .006);
+  near(x(rig, 99, next, {}, timeline), .02 * 3 / 64);
+  near(x(rig, 97, next, {}, timeline), transition);
+  for (const [player, round] of [[{ id: 'other' }], [{ activeWeapon: 'new' }], [{ alive: false }], [{}, 2]]) {
+    timeline.push(frame(95, { ...player, weaponAction: first }, round));
+    near(x(rig, 96, next, {}, timeline), 0);
+  }
+  rig.dispose();
+});
+
+test('inspect during a draw selects the transition take and blends out on cancellation', async () => {
+  const rig = await loadLocalRig(fixture(['idle', 'draw', 'lookat01', 'lookat01_draw']));
+  const timeline = new FrameTimeline();
+  timeline.push(frame(63, { weaponAction: { kind: 'draw', startTick: 32, endTick: 96 } }));
+  const inspect = { kind: 'inspect', startTick: 64 };
+  near(x(rig, 64, inspect, {}, timeline), .01);
+  near(x(rig, 96, inspect, {}, timeline), .02);
+  const stop = { ...inspect, cancelTick: 96 };
+  const transition = x(rig, 100, stop, {}, timeline);
+  assert.ok(transition > .01 && transition < .02);
+  near(x(rig, 100, { ...stop, variant: 1001 }, {}, timeline), .04 * 36 / 64);
+  near(x(rig, 104, stop, {}, timeline), .01 * 40 / 64);
+  near(x(rig, 96, inspect, {}, timeline), .02);
+  near(x(rig, 96, inspect), .015);
+  // Equipping another copy of the same weapon starts a fresh draw.
+  near(x(rig, 64, { kind: 'draw', startTick: 64 }, {}, timeline), 0);
+  rig.dispose();
+});
+
+test('a new plant after a cancelled attempt uses only the current arming interval', async () => {
+  const rig = await loadLocalRig(fixture(['idle', 'fire_plant']));
+  const timeline = new FrameTimeline();
+  const plant = { activeWeapon: 'c4', isPlanting: true };
+  timeline.push(frame(32, plant));
+  timeline.push(frame(63, { ...plant, isPlanting: false }));
+  timeline.push(frame(64, plant));
+  near(x(rig, 96, undefined, plant, timeline), .01);
+  near(x(rig, 48, undefined, plant, timeline), .005);
+  near(x(rig, 96, undefined, plant, timeline), .01);
   rig.dispose();
 });
 

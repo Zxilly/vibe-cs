@@ -47,6 +47,15 @@ open alleys and glTF texture indices whenever these maps are re-exported.
 The panels reuse the existing map shader, floor slicing and shadow passes.
 Unspecified buildings keep the original geometry.
 
+Inferno scene `ac9390a2` has colour and detail textures but no independent
+paint masks. The shader approximates exposed mortar from the existing
+paint weight, roughness and occlusion. On flowering vines it uses the
+texture's green channel relative to red to keep the petal tint off leaves.
+These adjustments use the material families in `infernoFinish`, including
+the lower wall's distinct finish. Recheck those assignments and the
+Top Mid balcony in first person after any scene revision. Other revisions
+use the material data as supplied.
+
 ## Native references and costs
 
 Compare `src/renderer/shaders/source2Map.ts` with `map_full.wgsl` and

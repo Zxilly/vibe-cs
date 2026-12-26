@@ -326,7 +326,22 @@ function assignToneRows(
   }
 }
 
+type SurfaceFinish = 'plaster' | 'render' | 'flowers' | undefined;
+
+// The compact scene contains vertex paint but omits the original per-pixel
+// tint masks. Identify the measured material families by scene revision and
+// texture set, never by camera position or the colour of an arbitrary wall.
+export function infernoFinish(map: string, revision: string,
+  slots?: { base?: number; layer?: number; material: number }): SurfaceFinish {
+  if (map !== 'de_inferno' || revision !== 'ac9390a2' || !slots) return;
+  if (slots.base === 603) return 'flowers';
+  if (slots.base !== 108 || slots.layer !== 109) return;
+  if (slots.material === 80 || slots.material === 81) return 'render';
+  if (slots.material >= 74 && slots.material <= 79) return 'plaster';
+}
+
 interface SharedTemplateOpts {
+  finish: SurfaceFinish;
   kind: 'base' | 'paint' | 'decal' | 'decalMul' | 'glassLayered';
   hasLayer: boolean;
   hasThird: boolean;
@@ -435,7 +450,30 @@ function getSharedMapNodes(
   const smokeVis = getSmokeVisibility(effects);
   const visibility = select(frontFacing, bakedAlpha, select(outside, float(1), float(0)));
   const sunVisibility = clamp(visibility.mul(smokeVis), 0, 1);
-  let colorNode = composedRgb.mul(tint.rgb);
+  let pigment = tint.rgb;
+  if (opts.finish === 'flowers') {
+    // The authored red tint is for the petals. Green texels are leaves.
+    const green = smoothstep(-.012, .043, composedRgb.g.sub(composedRgb.r));
+    pigment = mix(tint.rgb.mul(1.55), vec3(1.38, 1.39, .49), green);
+  } else if (opts.finish) {
+    // On the walls the lower render and flaked edges expose pale mortar.
+    // Keep neutral instances intact and let the paint field break up at
+    // the seams in the existing AO and roughness maps. A neutral fallback
+    // normal has alpha 1, so use paint alone until detail arrives.
+    const warm = clamp(tint.r.sub(tint.b).mul(3.5), 0, 1);
+    const mortar = vec3(.88, .79, .71);
+    if (opts.finish === 'render') {
+      pigment = mix(tint.rgb, mortar, warm);
+    } else {
+      const wear = attribute('_paint', 'vec2').x;
+      const cavity = clamp(float(1).sub(materialAO).mul(3), 0, 1);
+      const crease = select(normalSample.a.lessThan(.999), normalSample.a.sub(.63).mul(4), float(0));
+      const chip = smoothstep(.625, .734, wear.add(cavity.add(crease).mul(.62)));
+      const binder = pow(tint.rgb, vec3(.55)).mul(1.52);
+      pigment = mix(tint.rgb, mix(binder, mortar.mul(1.55), chip), warm);
+    }
+  }
+  let colorNode = composedRgb.mul(pigment);
   const normalNode = normalMap(normalSample.xyz);
   const raw = materialRoughness.mul(normalSample.a);
   const roughnessNode = surfaceRoughness(clamp(opts.hasGlass ? raw.mul(tint.a) : raw, 0.04, 1), opts.filterNormals);
@@ -482,6 +520,7 @@ export function createSource2MapMaterial(
   effects: MapEffects,
   aoTexCoord = 0,
   normalTexCoord = 0,
+  finish?: SurfaceFinish,
 ): MeshStandardNodeMaterial {
   const mat = new MeshStandardNodeMaterial();
   const bag = mat as unknown as Record<string, unknown>;
@@ -597,6 +636,7 @@ export function createSource2MapMaterial(
     source.roughness === 1;
   const key = [
     kind,
+    finish,
     kind === 'base' ? Number(Boolean(source.map)) : Number(hasLayerTex),
     Number(kind === 'paint' && hasLayerTex && hasThirdTex),
     Number(Boolean(lightMapTex)),
@@ -616,6 +656,7 @@ export function createSource2MapMaterial(
 
   const shared = getSharedMapNodes(key, {
     kind,
+    finish,
     hasLayer: hasLayerTex,
     hasThird: kind === 'paint' && hasLayerTex && hasThirdTex,
     hasLightMap: Boolean(lightMapTex),

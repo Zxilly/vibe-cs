@@ -7,7 +7,7 @@ import {
 import { lights } from 'three/tsl';
 import { MapEffects } from '../src/renderer/MapEffects.ts';
 import { createDioramaCutUniforms } from '../src/renderer/shaders/dioramaCut.ts';
-import { createSource2MapMaterial } from '../src/renderer/shaders/source2Map.ts';
+import { createSource2MapMaterial, infernoFinish } from '../src/renderer/shaders/source2Map.ts';
 
 function surfaces() {
   const cut = createDioramaCutUniforms();
@@ -28,6 +28,8 @@ function surfaces() {
 // re-sampled the normal map or inserted its own roughness adjustment.
 function shader(material) {
   const geometry = new PlaneGeometry();
+  geometry.setAttribute('_paint', new BufferAttribute(new Float32Array(16), 4));
+  geometry.setAttribute('_layers', new BufferAttribute(new Float32Array(16), 4));
   geometry.setAttribute('color', new BufferAttribute(new Float32Array(16).fill(1), 4));
   const renderer = new WebGPURenderer({ canvas: { width: 128, height: 128 } });
   renderer.hasFeature = renderer.hasCompatibility = () => false;
@@ -39,6 +41,33 @@ function shader(material) {
   builder.lightsNode = lights([new DirectionalLight()]);
   return builder.build();
 }
+
+test('Inferno plaster, exposed mortar and petals only use the measured texture families', () => {
+  const wall = { base: 108, layer: 109, material: 75 };
+  const finish = slots => infernoFinish('de_inferno', 'ac9390a2', slots);
+  assert.equal(finish(wall), 'plaster');
+  assert.equal(finish({ ...wall, material: 81 }), 'render');
+  assert.equal(finish({ base: 603, material: 401 }), 'flowers');
+  assert.equal(finish({ ...wall, layer: 29 }), undefined);
+  assert.equal(finish({ ...wall, material: 82 }), undefined);
+  assert.equal(infernoFinish('de_mirage', 'ac9390a2', wall), undefined);
+  assert.equal(infernoFinish('de_inferno', 'new', wall), undefined);
+
+  const cut = createDioramaCutUniforms();
+  const effects = new MapEffects();
+  const make = kind => createSource2MapMaterial(
+    new MeshStandardMaterial({ map: new Texture() }),
+    { mode: 'paint', layer: 0, third: null, tones: [], alpha: 'Opaque', specular: [false, false] },
+    [new Texture()], new Group(), { sunShadow: { min_roughness: .04 } }, cut, effects, 0, 0, kind,
+  );
+  const ordinary = make(undefined);
+  const painted = make(finish(wall));
+  assert.notEqual(painted.colorNode, ordinary.colorNode);
+  assert.notEqual(painted.colorNode, make('render').colorNode);
+  const fragment = shader(painted).fragmentShader;
+  assert.match(fragment, /smoothstep\( 0\.625/);
+  assert.equal(fragment.match(/textureSample\(/g).length, shader(ordinary).fragmentShader.match(/textureSample\(/g).length);
+});
 
 test('Source 2 filters normal-map highlights with a single roughness assignment and no extra samples', () => {
   const create = surfaces();

@@ -79,6 +79,10 @@
   background: radial-gradient(var(--mesh) .4px, transparent .85px) center / calc(2.8 * var(--u)) calc(2.8 * var(--u)), var(--plate);
   backdrop-filter: blur(calc(21 * var(--u))) saturate(.68);
 }
+.watch-app[data-clean] .pov-player::before {
+  height: 32cqh;
+  background: linear-gradient(transparent, #0d0a0c0a 18%, #0d0a0c30 46%, #0d0a0c44 68%, #0d0a0c55);
+}
 .pov-player > * { grid-row: 1; }
 .pov-vitals, .pov-ammo, .pov-ammo > span, .pov-cash, .pov-kills {
   display: flex;

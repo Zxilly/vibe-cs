@@ -24,7 +24,7 @@ import { MAP_WIDTH, MapTransform } from './coords';
 import { disposeTree } from './resources';
 import { createDioramaCutUniforms, FALLBACK_NAV_MASK, UNBOUNDED_Z } from './shaders/dioramaCut';
 import {
-  attachSource2DetailMaps, createSource2MapMaterial, detachSource2DetailMaps,
+  attachSource2DetailMaps, createSource2MapMaterial, detachSource2DetailMaps, infernoFinish,
   type Source2Surface,
 } from './shaders/source2Map';
 
@@ -541,6 +541,7 @@ export class MapSandbox {
             this.effects,
             detailSlot?.occlusionTexture?.texCoord ?? 0,
             detailSlot?.normalTexture?.texCoord ?? 0,
+            infernoFinish(id, revision, detailSlot),
           );
           if (detailSlot) {
             detail.materials.set(nodeMat, detailSlot);

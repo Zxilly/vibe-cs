@@ -16,11 +16,12 @@ function floorTexture({ mask, bounds, split }: RadarSurface, lower: boolean) {
   for (let i = 0; i < data.length; i += 4) {
     if (!data[i] && data[i + 3] > 24) continue;
     const active = level === undefined || (lower ? data[i + 1] < level : data[i + 2] >= level);
-    const color = data[i] ? Math.round(114 + data[i + 1] * .2) : 164;
+    const elevation = data[i + 1] / 255;
+    const color = data[i] ? 105 + 42 * elevation : 131;
     image.data[i] = color;
     image.data[i + 1] = color;
     image.data[i + 2] = color - 2;
-    image.data[i + 3] = active ? 155 : 43;
+    image.data[i + 3] = active ? 196 : 49;
   }
   context.putImageData(image, 0, 0);
   return canvas;
@@ -34,7 +35,7 @@ export function Radar({ surface }: { surface: RadarSurface }) {
   const [expanded, setExpanded] = useState(false);
   const canvas = useRef<HTMLCanvasElement>(null);
   const lower = surface.split !== undefined && !!subject && subject.position.z < surface.split;
-  const map = useMemo(() => radarMap(surface.bounds), [surface]);
+  const map = useMemo(() => radarMap(surface.bounds, surface.overview), [surface]);
   const texture = useMemo(() => floorTexture(surface, lower), [surface, lower]);
 
   useEffect(() => {
@@ -49,14 +50,18 @@ export function Radar({ surface }: { surface: RadarSurface }) {
     const floorAlpha = (z: number) => surface.split !== undefined && lower !== (z < surface.split) ? .48 : 1;
     ctx.save();
     if (frame.score.sites) {
-      ctx.font = 'bold 27px Rajdhani, sans-serif';
-      ctx.fillStyle = '#ffd653';
+      ctx.font = 'bold 26px Rajdhani, sans-serif';
+      ctx.fillStyle = '#ffdd61';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       for (const site of ['A', 'B'] as const) {
         const pos = frame.score.sites[site];
         ctx.globalAlpha = floorAlpha(pos.z);
-        ctx.fillText(site, ...map.point(pos));
+        const [x, y] = map.point(pos);
+        ctx.fillStyle = '#facc4b1a';
+        ctx.fillRect(x - 18, y - 18, 36, 36);
+        ctx.fillStyle = '#ffdb5f';
+        ctx.fillText(site, x, y + 2);
       }
       ctx.textBaseline = 'alphabetic';
     }
@@ -81,7 +86,7 @@ export function Radar({ surface }: { surface: RadarSurface }) {
     for (const { player: p, key } of slots) {
       if (!p.alive && !frame.killFeed?.some(k => k.victimName === p.name && k.victimTeam === p.team)) continue;
       const active = p.id === id;
-      const color = p.team === 'CT' ? '#3cd8f7' : '#ffcf42';
+      const color = p.team === 'CT' ? '#34dbfa' : '#ffe14a';
       ctx.save();
       ctx.globalAlpha = floorAlpha(p.position.z);
       ctx.translate(...map.point(p.position));
@@ -99,29 +104,29 @@ export function Radar({ surface }: { surface: RadarSurface }) {
       ctx.rotate(-p.yaw * Math.PI / 180);
       if (active) {
         const cone = ctx.createLinearGradient(0, 0, 94, 0);
-        cone.addColorStop(0, '#ffffffaa');
+        cone.addColorStop(0, '#ffffffe8');
         cone.addColorStop(1, '#ffffff00');
         ctx.fillStyle = cone;
         ctx.beginPath();
         ctx.moveTo(0, 0);
-        ctx.arc(0, 0, 104, -.7, .7);
+        ctx.arc(0, 0, 94, -.69, .69);
         ctx.fill();
       }
       ctx.beginPath();
-      ctx.moveTo(active ? 33 : 23, 0);
+      ctx.moveTo(active ? 29 : 21, 0);
       ctx.lineTo(9, -8);
       ctx.lineTo(9, 8);
       ctx.fillStyle = active ? '#fff' : color;
       ctx.fill();
       ctx.restore();
       ctx.beginPath();
-      ctx.arc(0, 0, active ? 13 : 10, 0, Math.PI * 2);
+      ctx.arc(0, 0, active ? 11 : 9.5, 0, Math.PI * 2);
       ctx.fillStyle = color;
       ctx.fill();
-      ctx.lineWidth = active ? 4 : 2;
-      ctx.strokeStyle = active ? '#fff' : '#13181e';
+      ctx.lineWidth = active ? 4 : 1.5;
+      ctx.strokeStyle = active ? '#fff' : '#11141a9c';
       ctx.stroke();
-      ctx.fillStyle = '#14191e';
+      ctx.fillStyle = '#142033';
       ctx.textAlign = 'center';
       ctx.font = 'bold 17px Arial';
       if (key !== undefined) ctx.fillText(String(key), 0, 6);
@@ -136,6 +141,9 @@ export function Radar({ surface }: { surface: RadarSurface }) {
       ctx.strokeStyle = '#1f0908';
       ctx.lineWidth = 2;
       ctx.strokeRect(x - 12, y + dy - 7, 24, 14);
+      ctx.fillStyle = '#492713';
+      ctx.fillRect(x - 8, y + dy - 3, 6, 6);
+      for (let i = 0; i < 3; i++) ctx.fillRect(x + i * 3, y + dy - 3, 1.5, 6);
     }
     ctx.restore();
   }, [frame, id, map, texture, lower, surface]);

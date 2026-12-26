@@ -89,7 +89,21 @@ test('radar centers wide and tall navigation masks with north up and the same sc
   }
 });
 
-test('every published navigation mask maps its center to the same pixel across floors', () => {
+test('map overviews place players and sites at the original radar coordinates', () => {
+  const { maps } = JSON.parse(readFileSync(new URL('../public/maps/manifest.json', import.meta.url)));
+  const { navMaskBounds, radarPos } = maps.find(m => m.id === 'de_inferno');
+  const map = radarMap(navMaskBounds, radarPos);
+  const [x, y] = map.point({ x: 1449.1781, y: 1233.7074, z: 176 });
+  // 212 px radar, 4 px inset in the 720p observer recording.
+  assert.equal(Math.round(4 + x * 212 / 512), 153);
+  assert.equal(Math.round(4 + y * 212 / 512), 115);
+  const [left, , , top] = navMaskBounds;
+  const [u, v] = map.point({ x: left, y: top, z: 0 });
+  close(u, map.x);
+  close(v, map.y);
+});
+
+test('without an overview, each navigation mask is centered consistently across floors', () => {
   const { maps } = JSON.parse(readFileSync(new URL('../public/maps/manifest.json', import.meta.url)));
   for (const { navMaskBounds, navMaskUrl } of maps) {
     assert.ok(navMaskUrl);

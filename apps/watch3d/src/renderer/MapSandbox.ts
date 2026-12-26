@@ -585,7 +585,7 @@ export class MapSandbox {
           this.cutBounds = playable.applyMatrix4(transform.mapMatrix);
         }
         expandCutArea(navMask, entry.navMaskBounds);
-        this.onRadar?.({ mask: navMask, bounds: entry.navMaskBounds, split: floors[1]?.minZ });
+        this.onRadar?.({ mask: navMask, bounds: entry.navMaskBounds, overview: entry.radarPos, split: floors[1]?.minZ });
         const tex = new DataTexture(new Uint8Array(navMask.data.buffer), navMask.width, navMask.height);
         tex.minFilter = tex.magFilter = LinearFilter;
         tex.needsUpdate = true;

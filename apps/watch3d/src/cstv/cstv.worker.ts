@@ -1,18 +1,21 @@
 import {
-  BroadcastFetchError, HttpBroadcastReader, createDefaultFetcher, type BroadcastFetcher,
+  BroadcastFetchError, DemoReader, EntityMode, HttpBroadcastReader, createDefaultFetcher, type BroadcastFetcher,
 } from 'cs2parser/browser';
+import type { DemoIndex } from './CstvSession';
 import type { SandboxFrame } from '../types/sandbox';
 import { createFrameReader } from './decodeFrames';
+import { demoSource } from './demoSource';
 
 type WorkerCommand =
   | { type: 'connect'; sessionId: number; url: string; useBridge: boolean }
-  | { type: 'demo'; sessionId: number; file: File }
+  | { type: 'index'; file: File }
+  | { type: 'demo'; sessionId: number; file: File; targetSec: number; packets?: DemoIndex['packets'] }
   | { type: 'resume'; sessionId: number; playhead: number }
   | { type: 'dispose'; sessionId: number }
   | { type: 'fetchResult'; requestId: number; ok: boolean; status?: number; text?: string; buffer?: ArrayBuffer; error?: string };
 
 type WorkerEvent =
-  | { type: 'ready'; sessionId: number }
+  | { type: 'ready'; sessionId: number; durationSec?: number }
   | { type: 'frames'; sessionId: number; frames: SandboxFrame[] }
   | { type: 'ended'; sessionId: number; error?: string }
   | { type: 'error'; sessionId: number; error: string }
@@ -135,6 +138,21 @@ function createBatchEmitter(sessionId: number, onFrame?: (frame: SandboxFrame) =
 self.onmessage = async (event: MessageEvent<WorkerCommand>) => {
   const msg = event.data;
 
+  if (msg.type === 'index') {
+    const reader = new DemoReader({ entities: EntityMode.GAME_RULES });
+    const rounds: number[] = [];
+    reader.gameEvents.on('round_start', () => rounds.push(reader.currentTick));
+    try {
+      const outcome = await reader.parseDemo(demoSource(msg.file));
+      if (outcome.status === 'complete') {
+        self.postMessage({ rounds, packets: reader.getSeekIndex() } satisfies DemoIndex);
+        return;
+      }
+    } catch { /* Incomplete recordings remain playable without the optional index. */ }
+    self.postMessage(undefined);
+    return;
+  }
+
   if (msg.type === 'fetchResult') {
     const pending = pendingFetches.get(msg.requestId);
     if (!pending) return;
@@ -220,23 +238,44 @@ self.onmessage = async (event: MessageEvent<WorkerCommand>) => {
     activeSession = msg.sessionId;
     live = false;
     playhead = 0;
+    const info = await DemoReader.parseFileInfoAsync(msg.file).catch(() => null);
+    if (activeSession !== msg.sessionId) return;
+    const durationSec = info?.playback_time && Number.isFinite(info.playback_time) && info.playback_time > 0
+      ? info.playback_time : undefined;
     let firstFrame = false;
-    let parserRef: ReturnType<typeof createFrameReader> | undefined;
+    let jumping = msg.targetSec > 30;
     const emitter = createBatchEmitter(msg.sessionId, (frame) => {
       if (!firstFrame) {
         firstFrame = true;
-        playhead = frame.matchTimeSec;
-        post({ type: 'ready', sessionId: msg.sessionId });
+        playhead = Math.max(msg.targetSec, frame.matchTimeSec);
+        post({ type: 'ready', sessionId: msg.sessionId, durationSec });
       }
-      if (frame.matchTimeSec >= playhead + 12) {
-        void parserRef?.pause().catch(() => {});
+      if (frame.matchTimeSec >= playhead + 36) {
+        void parser.pause().catch(() => {});
       }
     });
-    const parser = createFrameReader(emitter.push);
-    parserRef = parser;
+    const parser = createFrameReader(frame => {
+      if (!jumping) return emitter.push(frame);
+      // Resume before the target so smoke, projectiles and the kill feed
+      // can be reconstructed from real ticks before presenting the shot.
+      const tick = Math.floor((msg.targetSec - 21) * frame.tickRate);
+      void parser.pause().then(() => {
+        if (msg.packets) parser.setSeekIndex(msg.packets);
+        return parser.seekTo(tick);
+      }).then(result => {
+        if (activeParser !== parser) return;
+        if (result.status !== 'complete') throw new Error('Demo: ' + result.status);
+        jumping = false;
+        parser.resume();
+      }).catch(error => {
+        if (activeParser !== parser) return;
+        cancelActive();
+        post({ type: 'error', sessionId: msg.sessionId, error: String(error) });
+      });
+    });
     activeParser = parser;
     try {
-      const outcome = await parser.parseDemo(msg.file);
+      const outcome = await parser.parseDemo(demoSource(msg.file));
       emitter.flush();
       if (activeSession !== msg.sessionId || activeParser !== parser) return;
       if (outcome.status !== 'complete' || !firstFrame) {

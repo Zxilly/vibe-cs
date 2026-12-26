@@ -7,7 +7,9 @@ export class SyncEngine {
   // Video time at the first Demo tick. Can be negative when the recording starts late.
   offsetSec = 0;
   locked = true;
+  playbackRate = 1;
   private position?: number;
+  private pending?: number;
   private demoStart?: number;
   private lastUpdate?: number;
   private videoEpoch?: number;
@@ -18,7 +20,7 @@ export class SyncEngine {
   }
 
   resetFrames() {
-    this.position = this.demoStart = this.lastUpdate = undefined;
+    this.pending = this.position = this.demoStart = this.lastUpdate = undefined;
   }
 
   // Wait for delay to accumulate before starting or moving playback.
@@ -44,13 +46,14 @@ export class SyncEngine {
     return Math.round((video.currentTime - (this.position - this.demoStart)) * 10) / 10;
   }
 
-  // The platform's own seek bar can go further back than the rolling Demo
-  // window. Reparse only if the requested frame has actually been evicted.
-  needsRewind(session: CstvSession, video: PlaybackClock) {
-    const first = session.timeline.first;
-    if (!this.locked || session.live || !first || this.demoStart === undefined) return false;
-    const target = this.demoStart + Math.max(0, video.currentTime - this.offsetSec);
-    return target < first.matchTimeSec - 0.25;
+  // A platform seek may lie outside the decoded window in either direction.
+  videoJump(session: CstvSession, video: PlaybackClock) {
+    const { first, last } = session.timeline;
+    if (!this.locked || session.live || !first || !last || !Number.isFinite(video.currentTime)) return;
+    this.demoStart ??= first.matchTimeSec;
+    const target = Math.min(session.durationSec ?? Infinity, this.demoStart + Math.max(0, video.currentTime - this.offsetSec));
+    if (target < first.matchTimeSec - 0.25 ||
+        (session.durationSec && target > last.matchTimeSec + 36 && !session.ended)) return target;
   }
 
   frame(session: CstvSession, now: number, playing: boolean, video?: PlaybackClock) {
@@ -76,8 +79,18 @@ export class SyncEngine {
       }
     }
 
+    if (this.pending !== undefined) {
+      const target = Math.min(session.durationSec ?? Infinity, videoTarget ?? this.pending);
+      if (!session.ended && target > last.matchTimeSec) {
+        session.advance(target);
+        return null;
+      }
+      this.pending = undefined;
+      this.position = target;
+      this.lastUpdate = now;
+    }
     this.position ??= videoTarget ?? (session.live ? Math.max(first.matchTimeSec, last.matchTimeSec - 4.5) : this.demoStart);
-    let rate = 1;
+    let rate = session.live ? 1 : this.playbackRate;
     if (videoTarget !== undefined) {
       const err = videoTarget - this.position;
       const speed = video?.playbackRate ?? 1;
@@ -104,19 +117,24 @@ export class SyncEngine {
     return session.timeline.atTime(this.position);
   }
 
-  seek(session: CstvSession, matchTimeSec: number, video?: PlaybackClock) {
+  seek(session: CstvSession, matchTimeSec: number, video?: PlaybackClock, durationSec = session.durationSec) {
     const { first, last } = session.timeline;
-    if (!first || !last) return null;
-    const clamped = Math.max(first.matchTimeSec, Math.min(last.matchTimeSec, matchTimeSec));
+    this.demoStart ??= first?.matchTimeSec;
+    if (this.demoStart === undefined) return null;
+    const full = !session.live && durationSec;
+    if (!full && (!first || !last)) return null;
+    const clamped = full ? Math.max(this.demoStart, Math.min(full, matchTimeSec))
+      : Math.max(first!.matchTimeSec, Math.min(last!.matchTimeSec, matchTimeSec));
     this.position = clamped;
+    this.pending = !first || !last || clamped > last.matchTimeSec || clamped < first.matchTimeSec ? clamped : undefined;
     this.lastUpdate = performance.now();
-    this.demoStart ??= first.matchTimeSec;
     if (!session.live && this.locked && video && Number.isFinite(video.duration)) {
       const targetVideoSec = Math.max(0, Math.min(video.duration || Infinity, clamped - this.demoStart + this.offsetSec));
       if (Math.abs(video.currentTime - targetVideoSec) > 0.15) {
         video.currentTime = targetVideoSec;
       }
     }
+    if (this.pending !== undefined) return null;
     session.advance(clamped);
     return session.timeline.atTime(clamped);
   }
@@ -130,6 +148,9 @@ export class SyncEngine {
       endSec: last.matchTimeSec,
       currentSec: this.position ?? last.matchTimeSec,
       isLive: session.live,
+      pendingSec: this.pending,
+      durationSec: session.durationSec,
+      roundTicks: session.index?.rounds,
     };
   }
 }

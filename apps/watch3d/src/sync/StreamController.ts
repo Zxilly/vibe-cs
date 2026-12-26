@@ -17,11 +17,14 @@ export function createWatch3DStreamController(
   const sync = new SyncEngine();
   sync.delaySec = store().videoDelaySec;
   sync.locked = store().syncLocked;
+  sync.playbackRate = store().playbackRate;
   let playing = store().isPlaying;
   let videoId = 0, sessionId = 0;
   let started = false, adjust = true;
   let lastFrame: SandboxFrame | null = null;
   let lastUiSyncMs = 0;
+  let requestedSec: number | undefined;
+  let jumpAfter = 0;
   const platform = new PlatformPlayback();
   let identified = false;
 
@@ -65,7 +68,7 @@ export function createWatch3DStreamController(
       if (error.name === 'NotAllowedError' && !video.muted) {
         video.muted = true;
         if (!store().isMuted) store().toggleMuted();
-        store().setStatusMessage(i18n._('已静音自动播放，点击右下角音量图标取消静音'));
+        store().setStatusMessage(i18n._('已静音自动播放，点击音量图标取消静音'));
         void video.play().catch(err => {
           if (id !== videoId || !started || err.name === 'AbortError') return;
           report(err);
@@ -93,12 +96,40 @@ export function createWatch3DStreamController(
     }
     const clock = vodClock();
     const data = store().sources.data;
-    if (clock && data instanceof File && sync.needsRewind(session, clock)) {
-      store().setStatusMessage(i18n._('正在重新解析早于缓存的 Demo 片段…'));
-      void loadFrames(data);
-      return;
+    if (clock && data instanceof File && requestedSec === undefined) {
+      const jump = sync.videoJump(session, clock);
+      const pending = store().demoTimeline?.pendingSec;
+      if (jump !== undefined && (pending === undefined || Math.abs(pending - jump) > 36)) {
+        if (!session.durationSec) {
+          store().setStatusMessage(i18n._('正在重新解析早于缓存的 Demo 片段…'));
+          void loadFrames(data);
+          return;
+        }
+        sync.seek(session, jump);
+        store().setDemoTimeline(sync.range(session));
+        requestedSec = jump;
+        jumpAfter = now;
+      }
     }
+    if (requestedSec !== undefined && data instanceof File) {
+      if (now < jumpAfter) return;
+      const target = requestedSec;
+      requestedSec = undefined;
+      if (!session.timeline.first || target < session.timeline.first.matchTimeSec || target > session.timeline.last!.matchTimeSec + 36) {
+        const id = ++sessionId;
+        void session.loadLocalDemo(data, target).catch(error => {
+          if (id === sessionId) {
+            store().setDemoTimeline(null);
+            report(error);
+          }
+        });
+        return;
+      }
+      session.advance(target);
+    }
+    if (data instanceof File && store().demoTimeline?.pendingSec !== undefined && !session.timeline.first) return;
     const frame = sync.frame(session, now, playing && (session.live || !platform.waiting), clock);
+    if (!frame && store().demoTimeline?.pendingSec !== undefined) return;
     if (frame !== lastFrame) {
       if (!identified && !session.live && frame) identifyDemo(frame);
       const prev = lastFrame;
@@ -112,7 +143,7 @@ export function createWatch3DStreamController(
       ) {
         store().setSelectedMapId(mapName);
       }
-      const importantChange = !frame || !prev
+      const importantChange = !frame || !prev || store().demoTimeline?.pendingSec !== undefined
         || frame.score.ctScore !== prev.score.ctScore
         || frame.score.tScore !== prev.score.tScore
         || frame.score.roundNumber !== prev.score.roundNumber
@@ -120,12 +151,15 @@ export function createWatch3DStreamController(
         || frame.observer?.name !== prev.observer?.name
         || frame.observer?.targetPlayerId !== prev.observer?.targetPlayerId
         || (frame.killFeed?.length ?? 0) !== (prev.killFeed?.length ?? 0);
-      if (importantChange || now - lastUiSyncMs >= 250) {
+      const { selectedPlayerId, showInputs, povId } = store();
+      const tracking = selectedPlayerId && (showInputs || povId);
+      if (importantChange || now - lastUiSyncMs >= (tracking ? 32 : 100)) {
         lastUiSyncMs = now;
         store().setCurrentFrame(frame);
         store().setDemoTimeline(sync.range(session));
       }
-    } else if (frame && now - lastUiSyncMs >= 250 && store().demoTimeline?.endSec !== session.timeline.last?.matchTimeSec) {
+    } else if (frame && now - lastUiSyncMs >= 250 && (store().demoTimeline?.endSec !== session.timeline.last?.matchTimeSec
+        || store().demoTimeline?.roundTicks !== session.index?.rounds)) {
       // A paused video pins the first frame while the decoder fills the range.
       lastUiSyncMs = now;
       store().setDemoTimeline(sync.range(session));
@@ -141,6 +175,7 @@ export function createWatch3DStreamController(
 
   async function loadFrames(source: string | File | null) {
     const id = ++sessionId;
+    requestedSec = undefined;
     identified = false;
     sync.resetFrames();
     lastFrame = null;
@@ -172,6 +207,7 @@ export function createWatch3DStreamController(
       platform.changeSource(source);
       if (source?.kind === 'local') {
         player.loadLocalVideo(source.file);
+        video.playbackRate = sync.locked ? sync.playbackRate : 1;
         playVideo();
         return;
       }
@@ -199,6 +235,10 @@ export function createWatch3DStreamController(
       else if (!player.live || !sync.locked && !adjust) playVideo();
       else adjust = true;
     },
+    setPlaybackRate(rate: number) {
+      sync.playbackRate = rate;
+      if (store().sources.video?.kind === 'local' && sync.locked) video.playbackRate = rate;
+    },
     setVolume(volume: number, muted: boolean) {
       platform.setVolume(volume, muted);
       video.volume = volume;
@@ -210,6 +250,7 @@ export function createWatch3DStreamController(
     },
     setSyncLocked(value: boolean) {
       sync.locked = value;
+      if (store().sources.video?.kind === 'local') video.playbackRate = value ? sync.playbackRate : 1;
       if (value) platform.update(performance.now());
     },
     setOffsetSec(value: number) { sync.offsetSec = value; },
@@ -226,7 +267,14 @@ export function createWatch3DStreamController(
         sync.locked = false;
         if (store().syncLocked) store().toggleSyncLock();
       }
-      const frame = sync.seek(session, matchTimeSec, vodClock());
+      const range = store().demoTimeline;
+      requestedSec = undefined;
+      const frame = sync.seek(session, matchTimeSec, vodClock(), range?.durationSec);
+      if (!frame && range) {
+        requestedSec = matchTimeSec;
+        jumpAfter = performance.now() + 120;
+        store().setDemoTimeline({ ...range, currentSec: matchTimeSec, pendingSec: matchTimeSec });
+      }
       if (frame) {
         lastFrame = frame;
         onSandboxFrame?.(frame);

@@ -20,6 +20,9 @@ interface DemoTimelineState {
   endSec: number;
   currentSec: number;
   isLive: boolean;
+  durationSec?: number;
+  pendingSec?: number;
+  roundTicks?: number[];
 }
 
 export type VideoLayout = 'split' | 'pip' | 'focus' | 'studio';
@@ -49,6 +52,9 @@ interface WatchStoreState {
   roofMode: RoofMode;
   cutHeight: number;
   selectedPlayerId: string | null;
+  povId: string | null;
+  showInputs: boolean;
+  playbackRate: number;
   showTrails: boolean;
   showUtility: boolean;
   revealLower: boolean;
@@ -80,6 +86,10 @@ interface WatchStoreState {
   setRoofMode: (mode: RoofMode) => void;
   setCutHeight: (meters: number) => void;
   selectPlayer: (id: string | null) => void;
+  setPov: (id: string | null) => void;
+  togglePov: () => void;
+  toggleInputs: () => void;
+  setPlaybackRate: (rate: number) => void;
   toggleTrails: () => void;
   toggleUtility: () => void;
   toggleRoofCut: () => void;
@@ -124,6 +134,9 @@ export const useWatchStore = create<WatchStoreState>((set, get) => ({
   roofMode: 'cut',
   cutHeight: DEFAULT_CUT_HEIGHT,
   selectedPlayerId: null,
+  povId: null,
+  showInputs: true,
+  playbackRate: 1,
   showTrails: true,
   showUtility: true,
   revealLower: false,
@@ -149,7 +162,10 @@ export const useWatchStore = create<WatchStoreState>((set, get) => ({
     ? sources.video.source.startSec : 0) =>
     set(state => ({
       sources, offsetSec, statusMessage: '', errorMessage: null,
-      selectedPlayerId: sources.data === state.sources.data ? state.selectedPlayerId : null,
+      ...(sources.data !== state.sources.data && {
+        selectedPlayerId: null, povId: null, playbackRate: 1,
+        cameraPreset: state.povId ? 'sandbox' as const : state.cameraPreset,
+      }),
       layout: !sources.video || sources.video.kind === 'host'
         || (state.layout === 'studio' && sources.video.kind === 'online') ? 'split' : state.layout,
     })),
@@ -161,6 +177,8 @@ export const useWatchStore = create<WatchStoreState>((set, get) => ({
     set(state => state.selectedMapId === selectedMapId ? state : {
       selectedMapId,
       selectedPlayerId: null,
+      povId: null,
+      cameraPreset: state.povId ? 'sandbox' : state.cameraPreset,
       floors: [],
       floorMode: 'auto',
       activeFloor: null,
@@ -170,12 +188,14 @@ export const useWatchStore = create<WatchStoreState>((set, get) => ({
   setCameraPreset: (cameraPreset) =>
     set({
       cameraPreset,
+      povId: null,
       directorEnabled: false,
     }),
 
   setDirectorEnabled: (directorEnabled) =>
     set((state) => ({
       directorEnabled,
+      povId: directorEnabled ? null : state.povId,
       cameraPreset: directorEnabled ? null : state.cameraPreset,
       floorMode: directorEnabled ? 'auto' : state.floorMode,
     })),
@@ -184,7 +204,23 @@ export const useWatchStore = create<WatchStoreState>((set, get) => ({
   setCutHeight: cutHeight => set({ cutHeight, roofMode: 'cut' }),
   selectPlayer: selectedPlayerId => set(state => ({
     selectedPlayerId, showTrails: !!selectedPlayerId || state.showTrails,
+    povId: state.povId ? selectedPlayerId : null,
+    cameraPreset: state.povId && !selectedPlayerId ? 'sandbox' : state.cameraPreset,
   })),
+  setPov: povId => set(state => povId ? {
+    povId, selectedPlayerId: povId, cameraPreset: null, directorEnabled: false, floorMode: 'all',
+  } : state.povId ? { povId, cameraPreset: 'sandbox' } : state),
+  togglePov: () => {
+    const { currentFrame, selectedPlayerId, setPov, povId } = get();
+    if (povId) return setPov(null);
+    const players = currentFrame?.players;
+    const player = players?.find(p => p.id === selectedPlayerId)
+      ?? players?.find(p => p.alive && p.id === currentFrame?.observer?.targetPlayerId)
+      ?? players?.find(p => p.alive);
+    if (player) setPov(player.id);
+  },
+  toggleInputs: () => set(state => ({ showInputs: !state.showInputs })),
+  setPlaybackRate: playbackRate => set({ playbackRate }),
   toggleTrails: () => set(state => ({ showTrails: !state.showTrails })),
   toggleUtility: () => set(state => ({ showUtility: !state.showUtility })),
   toggleRoofCut: () => {
@@ -193,8 +229,9 @@ export const useWatchStore = create<WatchStoreState>((set, get) => ({
   },
   toggleRevealLower: () => set(state => ({ revealLower: !state.revealLower })),
   setFloors: floors => set({ floors }),
-  setFloorMode: floorMode => set(typeof floorMode === 'number'
-    ? { floorMode, directorEnabled: false } : { floorMode }),
+  setFloorMode: floorMode => set(state => typeof floorMode === 'number'
+    ? { floorMode, directorEnabled: false, povId: null, cameraPreset: state.povId ? 'sandbox' : state.cameraPreset }
+    : { floorMode }),
   setActiveFloor: activeFloor => set({ activeFloor }),
   toggleLabels: () => set((state) => ({ showLabels: !state.showLabels })),
   toggleSightlines: () => set((state) => ({ showSightlines: !state.showSightlines })),

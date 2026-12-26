@@ -91,20 +91,70 @@ test('only a locked seek before an evicted Demo frame requires decoding again', 
   const video = { currentTime: 0, duration: 2000, paused: true };
   sync.offsetSec = 60;
   sync.frame(session, 0, true, video);
-  assert.equal(sync.needsRewind(session, video), false);
+  assert.equal(sync.videoJump(session, video), undefined);
   session.timeline.first.matchTimeSec = 400;
   video.currentTime = 450;
-  assert.equal(sync.needsRewind(session, video), false);
+  assert.equal(sync.videoJump(session, video), undefined);
   video.currentTime = 400;
-  assert.equal(sync.needsRewind(session, video), true);
+  assert.equal(sync.videoJump(session, video), 350);
   sync.locked = false;
-  assert.equal(sync.needsRewind(session, video), false);
+  assert.equal(sync.videoJump(session, video), undefined);
   sync.locked = true;
   session.live = true;
-  assert.equal(sync.needsRewind(session, video), false);
+  assert.equal(sync.videoJump(session, video), undefined);
   session.live = false;
   sync.resetFrames();
-  assert.equal(sync.needsRewind(session, video), false);
+  assert.equal(sync.videoJump(session, video), undefined);
+});
+
+test('speed changes affect independent demos while VOD and live clocks retain control', () => {
+  const session = demo();
+  const sync = new SyncEngine();
+  sync.playbackRate = 4;
+  sync.frame(session, 0, true);
+  assert.equal(sync.frame(session, 100, true), 10.4);
+  sync.playbackRate = 0.25;
+  assert.equal(sync.frame(session, 200, true), 10.425);
+  assert.equal(sync.frame(session, 300, false), 10.425);
+  const video = { currentTime: 10, paused: true, duration: 300, playbackRate: 1 };
+  assert.equal(sync.frame(session, 400, true, video), 20);
+  sync.resetFrames();
+  session.live = true;
+  sync.frame(session, 0, true);
+  assert.equal(sync.frame(session, 100, true), 995.6);
+});
+
+test('a seek holds the displayed frame, accepts a newer target and preserves the original offset', () => {
+  const session = demo();
+  session.durationSec = 2000;
+  const sync = new SyncEngine();
+  sync.offsetSec = 60;
+  const video = { currentTime: 1300, duration: 2400, paused: true, playbackRate: 1 };
+  assert.equal(sync.videoJump(session, video), 1250);
+  assert.equal(sync.seek(session, 1200, video), null);
+  assert.equal(video.currentTime, 1250);
+  assert.equal(sync.range(session).pendingSec, 1200);
+  assert.equal(sync.frame(session, 100, false, video), null);
+  session.timeline.first = session.timeline.last = undefined;
+  assert.equal(sync.seek(session, 1800, video, 2000), null);
+  assert.equal(video.currentTime, 1850);
+  session.timeline.first = { matchTimeSec: 1779 };
+  session.timeline.last = { matchTimeSec: 1810 };
+  assert.equal(sync.frame(session, 200, false, video), 1800);
+  assert.equal(sync.range(session).originSec, 10);
+  assert.equal(sync.range(session).pendingSec, undefined);
+  assert.equal(sync.seek(session, 10, video), null);
+  assert.equal(video.currentTime, 60);
+});
+
+test('a short final tick does not leave the seek indicator waiting at EOF', () => {
+  const session = demo();
+  session.durationSec = 1000.03;
+  session.ended = true;
+  const sync = new SyncEngine();
+  assert.equal(sync.seek(session, 1010), null);
+  assert.equal(sync.frame(session, 0, false), 1000);
+  assert.equal(sync.range(session).pendingSec, undefined);
 });
 
 function connectPlatform(t, kind = 'host') {

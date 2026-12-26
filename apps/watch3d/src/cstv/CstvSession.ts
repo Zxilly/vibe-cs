@@ -2,8 +2,13 @@ import { getWatch3DBridge } from '../types/bridge.ts';
 import type { SandboxFrame } from '../types/sandbox';
 import { FrameTimeline } from './FrameTimeline.ts';
 
+export interface DemoIndex {
+  rounds: number[];
+  packets: Record<number, number>;
+}
+
 type WorkerEvent =
-  | { type: 'ready'; sessionId: number }
+  | { type: 'ready'; sessionId: number; durationSec?: number }
   | { type: 'frames'; sessionId: number; frames: SandboxFrame[] }
   | { type: 'ended'; sessionId: number; error?: string }
   | { type: 'error'; sessionId: number; error: string }
@@ -13,6 +18,9 @@ export class CstvSession {
   readonly timeline = new FrameTimeline();
   live = false;
   ended = false;
+  durationSec?: number;
+  index?: DemoIndex;
+  private indexing?: Worker;
   private sessionId = 0;
   private worker?: Worker;
   private readyResolve?: () => void;
@@ -38,6 +46,7 @@ export class CstvSession {
         return;
       }
       if (msg.type === 'ready') {
+        this.durationSec = msg.durationSec;
         const resolve = this.readyResolve;
         this.readyResolve = undefined;
         this.readyReject = undefined;
@@ -104,23 +113,48 @@ export class CstvSession {
     });
   }
 
-  loadLocalDemo(file: File): Promise<void> {
-    const id = this.reset();
+  loadLocalDemo(file: File, targetSec?: number): Promise<void> {
+    // A new target supersedes any in-flight FullPacket scan.
+    if (targetSec !== undefined || this.ended) {
+      this.worker?.terminate();
+      this.worker = undefined;
+    }
+    const id = this.reset(targetSec !== undefined);
+    if (targetSec === undefined) {
+      // The rules-only scan never constructs player frames. It can finish
+      // independently while playback decodes the opening round.
+      const scan = new Worker(new URL('./cstv.worker.ts', import.meta.url), { type: 'module' });
+      this.indexing = scan;
+      const finish = (index?: DemoIndex) => {
+        scan.terminate();
+        if (this.indexing !== scan) return;
+        this.indexing = undefined;
+        this.index = index;
+      };
+      scan.onmessage = (event: MessageEvent<DemoIndex>) => finish(event.data);
+      scan.onerror = () => finish();
+      scan.postMessage({ type: 'index', file });
+    }
     const worker = this.ensureWorker();
     return new Promise((resolve, reject) => {
       this.readyResolve = resolve;
       this.readyReject = reject;
-      worker.postMessage({ type: 'demo', sessionId: id, file });
+      worker.postMessage({ type: 'demo', sessionId: id, file, targetSec: targetSec ?? 0, packets: this.index?.packets });
     });
   }
 
   advance(time: number) {
-    if (!this.live && !this.ended && this.worker && (this.timeline.last?.matchTimeSec ?? 0) < time + 5) {
+    if (!this.live && !this.ended && this.worker && (this.timeline.last?.matchTimeSec ?? 0) < time + 18) {
       this.worker.postMessage({ type: 'resume', sessionId: this.sessionId, playhead: time });
     }
   }
 
-  private reset() {
+  private reset(keepIndex = false) {
+    if (!keepIndex) {
+      this.indexing?.terminate();
+      this.indexing = undefined;
+      this.index = undefined;
+    }
     if (this.worker) {
       this.worker.postMessage({ type: 'dispose', sessionId: this.sessionId });
     }
@@ -128,6 +162,7 @@ export class CstvSession {
     this.readyResolve = undefined;
     this.readyReject = undefined;
     this.live = false;
+    this.durationSec = undefined;
     this.ended = false;
     this.timeline.clear();
     return ++this.sessionId;

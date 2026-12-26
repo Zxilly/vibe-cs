@@ -23,17 +23,43 @@ try {
   await button('暂停').click();
   await page.locator('.tactical-export button:enabled').first().waitFor({ timeout: 90000 });
 
-  // The decoder only runs a few seconds ahead of the playhead. Walk its
-  // buffered end until an opening kill is available, without using app hooks.
+  const seek = async seconds => {
+    const start = Number(await bar.getAttribute('min'));
+    await bar.fill(String(start + seconds));
+    await page.locator('.scrub-pending').waitFor({ state: 'hidden', timeout: 45000 });
+    assert.ok(Math.abs(Number(await bar.inputValue()) - start - seconds) < 0.1);
+  };
+  await bar.focus();
+  await page.keyboard.press('v');
+  await page.locator('.pov-hud').waitFor();
+  await page.keyboard.press('2');
+  assert.ok(await page.locator('.pov-hud').isHidden());
+  await button('0.25×').click();
+  assert.equal(await button('0.25×').getAttribute('aria-pressed'), 'true');
+  await button('1×').click();
+  await seek(18);
+  await button('后退 15 秒').click();
+  assert.ok(Math.abs(Number(await bar.inputValue()) - Number(await bar.getAttribute('min')) - 3) < 0.1);
+  await button('前进 5 秒').click();
+  assert.ok(Math.abs(Number(await bar.inputValue()) - Number(await bar.getAttribute('min')) - 8) < 0.1);
+  await page.locator('.scrub-round').first().waitFor({ timeout: 60000 });
+  await seek(240);
+  await seek(12);
+
+  // Walk the first few minutes without using app hooks or revealing later kills.
   const query = page.getByRole('combobox');
   let found = false;
-  for (let i = 0; i < 25; i++) {
-    const last = Number(await bar.getAttribute('max'));
-    await bar.press('End');
-    await page.waitForFunction(t => Number(document.querySelector('.watch-progress input').max) > t, last);
+  for (let i = 1; i <= 15; i++) {
+    await seek(i * 20);
     await page.keyboard.press('/');
     await query.fill('击杀');
     if (await page.getByRole('option').count()) {
+      await query.press('Escape');
+      await button('比赛事件').click();
+      await page.locator('.is-history li').first().waitFor();
+      await page.keyboard.press('Escape');
+      await page.keyboard.press('/');
+      await query.fill('击杀');
       const before = Number(await bar.inputValue());
       await query.press('Enter');
       assert.ok(Number(await bar.inputValue()) < before);
@@ -44,6 +70,15 @@ try {
     await query.press('Escape');
   }
   assert.ok(found, 'Use a competitive demo with a kill in the first five minutes');
+  await button('第一视角').click();
+  await page.locator('.pov-player').waitFor();
+  await page.locator('.input-hud').waitFor();
+  await button('关闭按键面板').click();
+  await button('沙盘显示选项').click();
+  await button('按键').click();
+  await page.keyboard.press('Escape');
+  await page.locator('.input-hud').waitFor();
+  await page.keyboard.press('v');
   await button('升高剖切面').click();
   assert.equal(await page.locator('.cut-height input').inputValue(), '6');
   await button('恢复默认剖切高度').click();
@@ -67,7 +102,7 @@ try {
   await button('English').click();
   await button('Save tactical map').waitFor();
   assert.deepEqual(errors, []);
-  console.log('PASS player search, kill replay, cutaway, focus, PNG, portrait and language change');
+  console.log('PASS demo index, skips, POV, inputs, events, cutaway, focus, PNG, portrait and language change');
 } finally {
   await browser.close();
   await server.close();

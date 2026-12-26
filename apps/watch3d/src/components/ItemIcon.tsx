@@ -1,11 +1,16 @@
-import { Bomb, Flame, Skull, Syringe } from 'lucide-react';
+import { Flame, Skull, Syringe } from 'lucide-react';
 import { category } from '../renderer/itemKey';
 
 // Silhouettes shared by the spectator HUD and event feed.
 export function ItemIcon({ item }: { item: string }) {
   const kind = category(item);
   if (/molotov|inferno|incgrenade/.test(item)) return <Flame size={15} />;
-  if (kind === 'c4') return <Bomb size={16} />;
+  if (kind === 'c4') return (
+    <svg viewBox="0 0 32 20" width="23" height="15" fill="currentColor" aria-hidden="true">
+      <path fillRule="evenodd" d="M1 4h30v14H1Zm4 3v7h8V7Zm13-1v2h10V6Zm0 4v2h2v-2Zm4 0v2h2v-2Zm4 0v2h2v-2Zm-8 4v2h2v-2Zm4 0v2h2v-2Zm4 0v2h2v-2Z" />
+      <path d="M6 6C6 0 16 0 16 5M9 6C12 0 22 0 24 5M9 12v7" fill="none" stroke="currentColor" strokeWidth="1.5" />
+    </svg>
+  );
   if (item === 'healthshot') return <Syringe size={16} />;
   if (/flash|decoy/.test(item)) return (
     <svg viewBox="0 0 16 20" width="14" height="18" fill="currentColor">
@@ -22,9 +27,29 @@ export function ItemIcon({ item }: { item: string }) {
       <path d="M5 1h7l5 8v4l-2-4-4-6v3a7 7 0 1 1-5 0V3H5Z" />
     </svg>
   );
+  if (item === 'knife_karambit' || item === 'knife_widowmaker') return (
+    <svg viewBox="0 0 48 20" width="32" height="15" fill="currentColor">
+      <path fillRule="evenodd" d="M3 11a4 4 0 1 1 5-6Q18 0 26 5l2-3 3 4q12 3 15 13Q39 13 30 12l-4 2 1-4-4-1-2 2-3-2-2 1-3-2-4 1Q6 13 3 11ZM6 9a2 2 0 1 0-2-4 2 2 0 0 0 2 4Z"/>
+    </svg>
+  );
+  if (item === 'knife_butterfly') return (
+    <svg viewBox="0 0 60 14" width="36" height="12" fill="currentColor">
+      <path fillRule="evenodd" d="M1 3q9-2 22 1h4l3-2 2 2Q40 1 50 4l9-1q-5 6-16 6l-10-1-3 2h-3Q8 7 2 11L0 8l22-1L1 6Zm24 2v2h2V5Zm5 0v2h2V5Z" />
+    </svg>
+  );
   if (kind === 'knife') return (
     <svg viewBox="0 0 32 14" width="27" height="13" fill="currentColor">
       <path d="M1 5h10V2h2v2l18-2q-4 7-18 7v3h-2V9H1Z" />
+    </svg>
+  );
+  if (item === 'usp_silencer') return (
+    <svg viewBox="0 0 42 18" width="32" height="15" fill="currentColor">
+      <path fillRule="evenodd" d="M4 1h3V0h2v1h13V0h2v2h17v3H24v2h-5l-2 4h-6l-1 6-8-1 3-8-2-1Zm8 6-1 3h5l1-3h-3l1 2-2-1Z"/>
+    </svg>
+  );
+  if (item === 'taser') return (
+    <svg viewBox="0 0 24 18" width="21" height="15" fill="currentColor">
+      <path fillRule="evenodd" d="M3 2h2V1h15v2h3v5h-8l-2 3H9l-2 6H1l3-9L1 7Zm7 5-1 3h3l2-3Z" />
     </svg>
   );
   if (kind === 'pistol') return (

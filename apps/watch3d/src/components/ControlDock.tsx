@@ -16,6 +16,7 @@ import { ReplayEvents, useReplayEvents } from './ReplayEvents';
 import '../transport.css';
 
 interface ControlDockProps {
+  killsOnly: boolean;
   timeline: FrameTimeline | null;
   xr: { supported: boolean; presenting: boolean };
   xrPending: boolean;
@@ -265,9 +266,9 @@ function AudioControl() {
   </div>;
 }
 
-export function ControlDock({ timeline, xr, xrPending, onToggleXR, onSelectPreset, onResetCamera, onSeekDemo, onCalibrate }: ControlDockProps) {
+export function ControlDock({ timeline, killsOnly, xr, xrPending, onToggleXR, onSelectPreset, onResetCamera, onSeekDemo, onCalibrate }: ControlDockProps) {
   const { t } = useLingui();
-  const { ref, menu, toggle, close } = useMenu<'sync' | 'display' | 'cameras' | 'events'>();
+  const { ref, menu, toggle, close } = useMenu<'sync' | 'display' | 'cameras' | 'events'>(killsOnly);
   const { data, video } = useWatchStore(s => s.sources);
   const playing = useWatchStore(s => s.isPlaying);
   const ready = useWatchStore(s => s.clockReady);
@@ -303,7 +304,8 @@ export function ControlDock({ timeline, xr, xrPending, onToggleXR, onSelectPrese
       {menu === 'cameras' && <CameraMenu onSelectPreset={onSelectPreset} onResetCamera={onResetCamera} close={close} />}
       {menu === 'sync' && (pairing || shift) && <SyncSettings linked={linked} onCalibrate={onCalibrate} />}
       {timeline && seekable && !pending && (!menu || menu === 'events') &&
-        <ReplayEvents timeline={timeline} seek={onSeekDemo} history={menu === 'events'} close={close} preset={onSelectPreset} />}
+        <ReplayEvents timeline={timeline} seek={onSeekDemo} killsOnly={killsOnly}
+          history={menu === 'events'} close={close} preset={onSelectPreset} />}
       <div className="watch-transport">
         <Transport timeline={timeline} onSeekDemo={onSeekDemo} />
         <div className="transport-row">

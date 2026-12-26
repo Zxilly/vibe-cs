@@ -1,24 +1,28 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useLingui } from '@lingui/react/macro';
-import { Bomb, Crosshair, Shield, ShieldCheck, Skull, Wrench, X } from 'lucide-react';
+import { Crosshair, Shield, ShieldCheck, Skull, Wrench, X } from 'lucide-react';
 import { teamRoster } from '../cstv/lineup';
 import { itemKey } from '../renderer/itemKey';
 import { weaponName } from '../renderer/weaponName';
+import { timecode } from '../sync/timecode';
 import { useWatchStore } from '../store/useWatchStore';
 import type { SandboxFrame, TeamSide } from '../types/sandbox';
 import { ItemIcon } from './ItemIcon';
 import '../scoreboard.css';
 
-export function Scoreboard({ frame, pov }: { frame: SandboxFrame; pov: string }) {
+export function Scoreboard({ frame, pov, children }: { frame: SandboxFrame; pov: string; children: ReactNode }) {
   const { t } = useLingui();
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLElement>(null);
   const [open, setOpen] = useState<{ mode: 'held' | 'click' | 'keyboard'; stage: Element } | null>(null);
   const select = useWatchStore(s => s.setPov);
-  const { players, score, bomb } = frame;
+  const { players, score } = frame;
   const label = t`计分板`;
+  const timer = score.roundPhase === 'bomb_planted'
+    ? 'C4 ' + timecode(frame.bomb?.fuseTimeRemainingSec ?? score.roundTimeRemainingSec)
+    : timecode(score.roundTimeRemainingSec);
 
   useEffect(() => {
     const button = trigger.current!;
@@ -87,7 +91,7 @@ export function Scoreboard({ frame, pov }: { frame: SandboxFrame; pov: string })
           aria-keyshortcuts={digit?.toString()} onClick={() => { select(id); setOpen(null); }}>
           <span className="scoreboard-name">
             <small>{digit}</small><b dir="auto" title={name}>{name}</b>
-            {alive && player.hasBomb && <Bomb size={13} aria-label="C4" />}
+            {alive && player.hasBomb && <span role="img" aria-label="C4"><ItemIcon item="c4" /></span>}
             {alive && player.hasDefuser && <Wrench size={13} aria-label={t`拆弹器`} />}
           </span>
           <span className="scoreboard-cash">${player.money}</span>
@@ -109,11 +113,11 @@ export function Scoreboard({ frame, pov }: { frame: SandboxFrame; pov: string })
   return <>
     <button type="button" ref={trigger} className="scoreboard-toggle" title={label + ' (Tab)'}
       aria-keyshortcuts="Tab" aria-expanded={!!open} aria-controls={open ? id : undefined}
+      aria-description={`CT ${score.ctScore} · ${timer} · T ${score.tScore}`}
       aria-label={label} onClick={e => setOpen(open ? null : {
         mode: e.detail === 0 ? 'keyboard' : 'click', stage: e.currentTarget.closest('.watch-stage')!,
       })}>
-      {bomb?.state === 'planted' && bomb.site ? bomb.site : 'R' + score.roundNumber}
-      <kbd>Tab</kbd>
+      {children}
     </button>
     {open && createPortal(
       <section className="observer-scoreboard" ref={panel} id={id} aria-label={label}>

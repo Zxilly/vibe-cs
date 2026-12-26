@@ -40,6 +40,7 @@ export function App() {
   const pov = useWatchStore(s => !!s.povId);
   const hasVideo = videoSource && videoSource.kind !== 'host';
   const view = hasVideo ? layout : 'map';
+  const cleanView = clean && view !== 'focus' && view !== 'studio';
 
   const attachClock = useCallback((clock: EmbedClock | null) => {
     streamRef.current?.attachEmbed(clock);
@@ -116,6 +117,7 @@ export function App() {
       if (state.renderQuality !== prev.renderQuality) scene.setQuality(state.renderQuality);
       if (state.selectedMapId !== prev.selectedMapId) void scene.setMap(state.selectedMapId);
       if (state.povId !== prev.povId) {
+        if (!!state.povId !== !!prev.povId) setClean(!!state.povId && state.layout !== 'studio');
         scene.setPov(state.povId);
         if (!state.povId && state.cameraPreset === 'sandbox') scene.setCameraPreset('sandbox');
       }
@@ -277,17 +279,21 @@ export function App() {
   return (
     <div data-watch-panel={hosted || undefined} data-view={view} className="watch-app"
       data-pov={pov || undefined}
-      data-clean={clean && view !== 'focus' && view !== 'studio' || undefined}>
+      data-clean={cleanView || undefined}
+      onClick={event => {
+        if (cleanView && pov && event.target instanceof HTMLCanvasElement &&
+            canvasContainerRef.current?.contains(event.target)) setClean(false);
+      }}>
       <ViewportStage
         canvasContainerRef={canvasContainerRef}
         rendererMounted={!!timeline}
         onRetryMap={() => void rendererRef.current?.setMap(useWatchStore.getState().selectedMapId)}
       >
         {timeline && <AnalysisTools timeline={timeline} seek={seekDemo}
-          clean={clean} toggleClean={toggleClean}
+          clean={cleanView} toggleClean={toggleClean}
           snapshot={() => rendererRef.current?.snapshot() ?? null} />}
         {!pov && <CutHeight />}
-        {!clean && <InputHud />}
+        {!cleanView && <InputHud />}
         {pov && radar && <Radar surface={radar} />}
         {pov && <PlayerHud />}
       </ViewportStage>
@@ -298,6 +304,7 @@ export function App() {
       <Broadcast videoRef={videoRef} onClock={attachClock} onLayout={changeLayout} />
       {!pov && <FloorPicker />}
       <ControlDock
+        killsOnly={cleanView && !!pov}
         timeline={timeline}
         xr={xr}
         xrPending={xrPending}

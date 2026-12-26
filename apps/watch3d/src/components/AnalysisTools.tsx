@@ -17,7 +17,7 @@ interface AnalysisProps {
   toggleClean: () => void;
 }
 
-function PlayerSearch({ frame, timeline, seek }: Pick<AnalysisProps, 'timeline' | 'seek'> & { frame: SandboxFrame }) {
+function PlayerSearch({ frame, timeline, seek, clean, toggleClean }: Omit<AnalysisProps, 'snapshot'> & { frame: SandboxFrame }) {
   const { t } = useLingui();
   const id = useId();
   const input = useRef<HTMLInputElement>(null);
@@ -35,13 +35,19 @@ function PlayerSearch({ frame, timeline, seek }: Pick<AnalysisProps, 'timeline' 
     const focus = (e: KeyboardEvent) => {
       if (e.key !== '/' || e.ctrlKey || e.altKey || e.metaKey || e.defaultPrevented ||
           (e.target instanceof HTMLElement && (e.target.matches('input:not([type=range]), textarea, select') || e.target.isContentEditable))) return;
+      if (clean && useWatchStore.getState().povId) {
+        e.preventDefault();
+        toggleClean();
+        requestAnimationFrame(() => input.current?.focus());
+        return;
+      }
       if (!input.current?.checkVisibility({ visibilityProperty: true })) return;
       e.preventDefault();
       input.current.focus();
     };
     window.addEventListener('keydown', focus);
     return () => window.removeEventListener('keydown', focus);
-  }, []);
+  }, [clean, toggleClean]);
 
   function choose(row: (typeof rows)[number]) {
     if (row.kind === 'player') select(row.player.id);
@@ -197,8 +203,8 @@ export function AnalysisTools({ timeline, seek, snapshot, clean, toggleClean }: 
   const label = clean ? t`退出专注模式` : t`专注模式`;
   return <div className="analysis-tools">
     {frame ? <>
-      <PlayerSearch frame={frame} timeline={timeline} seek={seek} />
-      {pov ? <ObserverScore frame={frame} pov={pov} /> : <MatchScore frame={frame} />}
+      <PlayerSearch frame={frame} timeline={timeline} seek={seek} clean={clean} toggleClean={toggleClean} />
+      {pov ? <ObserverScore frame={frame} pov={pov} clean={clean} /> : <MatchScore frame={frame} />}
       {!pov && <Legend />}
     </> : empty && <label className="open-demo">
       <FileUp size={15} />{t`打开本地 Demo`}

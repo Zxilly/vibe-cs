@@ -98,6 +98,39 @@ msgstr "Could not load {0}"
 msgid "{0} 张地图"
 msgstr "{0} maps"
 
+#: src/components/Inventory.tsx:25
+#: src/components/PlayerHud.tsx:67
+msgid "{owner} 的"
+msgstr "{owner}'s"
+
+#: src/components/ObserverScore.tsx:70
+msgid "{teamName} 赢得回合胜利"
+msgstr "{teamName} win the round"
+
+#: src/components/Callout.tsx:66
+msgid "A 大道"
+msgstr "Long A"
+
+#: src/components/Callout.tsx:67
+msgid "A 小道"
+msgstr "Short A"
+
+#: src/components/Callout.tsx:68
+msgid "A 门"
+msgstr "Long Doors"
+
+#: src/components/Callout.tsx:71
+msgid "B 平台"
+msgstr "B Platform"
+
+#: src/components/Callout.tsx:10
+msgid "B 点后方"
+msgstr "Back of B"
+
+#: src/components/Callout.tsx:70
+msgid "B 门"
+msgstr "B Doors"
+
 #: src/components/SourcePanel.tsx:218
 msgid "CSTV 地址"
 msgstr "CSTV URL"
@@ -118,7 +151,7 @@ msgstr "The demo map ({map}) does not match this video."
 msgid "Demo 对应 {match}，与当前录像不符。"
 msgstr "This demo is for {match}, a different replay."
 
-#: src/components/ControlDock.tsx:230
+#: src/components/ControlDock.tsx:231
 msgid "Demo 播放进度条"
 msgstr "Demo timeline"
 
@@ -130,7 +163,7 @@ msgstr "ECL Asia-Pacific Finals"
 msgid "Twitch / YouTube / 哔哩哔哩"
 msgstr "Twitch / YouTube / Bilibili"
 
-#: src/components/ControlDock.tsx:53
+#: src/components/ControlDock.tsx:54
 msgid "下穿通道"
 msgstr "Underpasses"
 
@@ -143,19 +176,39 @@ msgstr "Downloading {0}"
 msgid "不连接 CSTV"
 msgstr "No CSTV"
 
-#: src/components/AnalysisTools.tsx:197
+#: src/components/AnalysisTools.tsx:203
 msgid "专注模式"
 msgstr "Focus mode"
 
-#: src/components/ControlDock.tsx:45
+#: src/components/Callout.tsx:26
+msgid "丛林"
+msgstr "Jungle"
+
+#: src/components/ControlDock.tsx:46
 msgid "中"
 msgstr "Medium"
 
-#: src/components/ControlDock.tsx:92
+#: src/components/Callout.tsx:34
+msgid "中路"
+msgstr "Middle"
+
+#: src/components/Callout.tsx:52
+msgid "中路上方"
+msgstr "Top of Mid"
+
+#: src/components/Callout.tsx:30
+msgid "中路下方"
+msgstr "Lower Mid"
+
+#: src/components/Callout.tsx:33
+msgid "中门"
+msgstr "Mid Doors"
+
+#: src/components/ControlDock.tsx:93
 msgid "事件对齐"
 msgstr "Sync events"
 
-#: src/components/ControlDock.tsx:53
+#: src/components/ControlDock.tsx:54
 msgid "仅在上下通道重叠处切开桥面和上层地板"
 msgstr "Cut through bridges and upper floors only where paths overlap."
 
@@ -168,7 +221,7 @@ msgstr "Map only"
 msgid "仍然关联"
 msgstr "Link anyway"
 
-#: src/components/ControlDock.tsx:45
+#: src/components/ControlDock.tsx:46
 msgid "低"
 msgstr "Low"
 
@@ -176,17 +229,25 @@ msgstr "Low"
 msgid "使用待机动画"
 msgstr "Use idle"
 
-#: src/components/AnalysisTools.tsx:138
-#: src/components/AnalysisTools.tsx:138
+#: src/components/Callout.tsx:44
+msgid "侧巷"
+msgstr "Side Alley"
+
+#: src/components/Callout.tsx:42
+msgid "侧道"
+msgstr "Second Mid"
+
+#: src/components/AnalysisTools.tsx:144
+#: src/components/AnalysisTools.tsx:144
 msgid "保存战术图"
 msgstr "Save tactical map"
 
-#: src/components/ControlDock.tsx:43
+#: src/components/ControlDock.tsx:44
 msgid "保留屋顶和地板"
 msgstr "Keep roofs and floors visible"
 
-#: src/components/ControlDock.tsx:133
-#: src/components/ControlDock.tsx:159
+#: src/components/ControlDock.tsx:134
+#: src/components/ControlDock.tsx:160
 msgid "俯视"
 msgstr "Top"
 
@@ -199,16 +260,20 @@ msgstr "All floors"
 msgid "全屏"
 msgstr "Fullscreen"
 
-#: src/components/ControlDock.tsx:43
+#: src/components/ControlDock.tsx:44
 msgid "全景"
 msgstr "Full"
 
-#: src/components/ControlDock.tsx:42
+#: src/components/ControlDock.tsx:43
 msgid "全景保留屋顶，导播时让开目标上方的遮挡，手动选层时剖开屋顶"
 msgstr "Keep roofs in full view, clear obstructions in Director mode and cut away roofs on a selected floor."
 
-#: src/components/ReplayEvents.tsx:69
-#: src/components/Scoreboard.tsx:122
+#: src/components/Callout.tsx:7
+msgid "公寓"
+msgstr "Apartments"
+
+#: src/components/ReplayEvents.tsx:76
+#: src/components/Scoreboard.tsx:126
 msgid "关闭"
 msgstr "Close"
 
@@ -239,12 +304,11 @@ msgstr "Close panel"
 msgid "准备加载 {0}..."
 msgstr "Preparing {0}…"
 
-#: src/components/PlayerHud.tsx:52
-#: src/components/Scoreboard.tsx:86
+#: src/components/Scoreboard.tsx:90
 msgid "击杀 {kills}，助攻 {assists}，阵亡 {deaths}"
 msgstr "{kills} kills, {assists} assists, {deaths} deaths"
 
-#: src/components/ControlDock.tsx:110
+#: src/components/ControlDock.tsx:111
 msgid "切换到独立播放，将两边暂停在同一事件，再点「对齐此刻」。"
 msgstr "Turn off sync, pause both at the same event, then click Align now."
 
@@ -256,7 +320,7 @@ msgstr "Draw"
 msgid "刷新观看页，点击右侧的 Watch3D。"
 msgstr "Refresh the video page and click Watch3D on the right."
 
-#: src/components/ControlDock.tsx:295
+#: src/components/ControlDock.tsx:296
 msgid "前进 {n} 秒"
 msgstr "Skip forward {n} seconds"
 
@@ -268,48 +332,76 @@ msgstr "Cut"
 msgid "剖切高度"
 msgstr "Cut height"
 
-#: src/components/ControlDock.tsx:43
+#: src/components/ControlDock.tsx:44
 msgid "剖开"
 msgstr "Cutaway"
 
-#: src/components/ControlDock.tsx:43
+#: src/components/ControlDock.tsx:44
 msgid "剖开屋顶"
 msgstr "Cut away roofs"
+
+#: src/components/Callout.tsx:49
+msgid "匪家上层"
+msgstr "T Side Upper"
+
+#: src/components/Callout.tsx:48
+msgid "匪家斜坡"
+msgstr "T Ramp"
+
+#: src/components/Callout.tsx:51
+msgid "匪家楼梯"
+msgstr "T Stairs"
 
 #: src/components/CutHeight.tsx:31
 msgid "升高剖切面"
 msgstr "Raise cut height"
 
-#: src/components/ControlDock.tsx:45
+#: src/components/Callout.tsx:53
+msgid "卡车"
+msgstr "Truck"
+
+#: src/components/ControlDock.tsx:46
 msgid "原画"
 msgstr "Ultra"
+
+#: src/components/Callout.tsx:27
+msgid "厨房"
+msgstr "Kitchen"
 
 #: src/components/TopBar.tsx:78
 msgid "双屏"
 msgstr "Side by side"
+
+#: src/components/Callout.tsx:18
+msgid "反恐精英出生点"
+msgstr "CT Spawn"
 
 #: src/components/RigMenu.tsx:92
 #: src/components/SourcePanel.tsx:102
 msgid "取消"
 msgstr "Cancel"
 
-#: src/components/AnalysisTools.tsx:88
+#: src/components/AnalysisTools.tsx:94
 msgid "取消选中"
 msgstr "Clear selection"
 
-#: src/components/ControlDock.tsx:259
+#: src/components/ControlDock.tsx:260
 msgid "取消静音"
 msgstr "Unmute"
 
-#: src/components/ControlDock.tsx:36
+#: src/components/ControlDock.tsx:37
 msgid "右手"
 msgstr "Right"
 
-#: src/components/ControlDock.tsx:106
+#: src/components/ControlDock.tsx:107
 msgid "同步中"
 msgstr "Synced"
 
-#: src/components/ControlDock.tsx:295
+#: src/components/Callout.tsx:9
+msgid "后巷"
+msgstr "Back Alley"
+
+#: src/components/ControlDock.tsx:296
 msgid "后退 {n} 秒"
 msgstr "Rewind {n} seconds"
 
@@ -317,11 +409,23 @@ msgstr "Rewind {n} seconds"
 msgid "哔哩哔哩"
 msgstr "Bilibili"
 
-#: src/components/ControlDock.tsx:236
+#: src/components/Callout.tsx:43
+msgid "商店"
+msgstr "Shop"
+
+#: src/components/Callout.tsx:23
+msgid "喷泉"
+msgstr "Fountain"
+
+#: src/components/Callout.tsx:39
+msgid "四箱"
+msgstr "Quad"
+
+#: src/components/ControlDock.tsx:237
 msgid "回到实时直播点"
 msgstr "Go live"
 
-#: src/components/AnalysisTools.tsx:103
+#: src/components/AnalysisTools.tsx:109
 msgid "回合开始"
 msgstr "Round start"
 
@@ -334,11 +438,15 @@ msgstr "Replay index"
 msgid "回放索引 · 玩机器 / 官方"
 msgstr "Replays · Wanjiqi / Official"
 
-#: src/components/ReplayEvents.tsx:89
-#: src/components/ReplayEvents.tsx:89
-#: src/components/ReplayEvents.tsx:90
+#: src/components/ReplayEvents.tsx:96
+#: src/components/ReplayEvents.tsx:96
+#: src/components/ReplayEvents.tsx:97
 msgid "回看"
 msgstr "Replay"
+
+#: src/components/Callout.tsx:29
+msgid "图书馆"
+msgstr "Library"
 
 #: src/components/Broadcast.tsx:72
 msgid "在原站打开"
@@ -360,6 +468,10 @@ msgstr "Remember this demo and video in this browser"
 msgid "在视频页直接打开沙盘，或让独立播放器与 Demo 同步。"
 msgstr "Open the map on a video page or sync a demo with the standalone player."
 
+#: src/components/Callout.tsx:54
+msgid "地下通道"
+msgstr "Underpass"
+
 #. placeholder {0}: mapLoadProgress.emptyHost
 #: src/components/ViewportStage.tsx:52
 msgid "地图文件返回空响应。如果 IDM 接管了下载，请将 {0} 加入自动下载例外列表。"
@@ -373,21 +485,33 @@ msgstr "Following the match map"
 msgid "地图选择"
 msgstr "Select map"
 
-#: src/components/PlayerHud.tsx:73
+#: src/components/PlayerHud.tsx:78
 msgid "备用弹匣 {reserveAmmo}"
 msgstr "Spare magazines {reserveAmmo}"
 
-#: src/components/AnalysisTools.tsx:141
-#: src/components/AnalysisTools.tsx:141
+#: src/components/AnalysisTools.tsx:147
+#: src/components/AnalysisTools.tsx:147
 msgid "复制战术图"
 msgstr "Copy tactical map"
 
-#: src/components/PlayerHud.tsx:39
-#: src/components/Scoreboard.tsx:96
+#: src/components/Callout.tsx:59
+msgid "外场"
+msgstr "Outside"
+
+#: src/components/Callout.tsx:58
+msgid "大厅"
+msgstr "Lobby"
+
+#: src/components/Callout.tsx:38
+msgid "大坑"
+msgstr "Pit"
+
+#: src/components/PlayerHud.tsx:36
+#: src/components/Scoreboard.tsx:100
 msgid "头盔和护甲 {armor}"
 msgstr "Helmet and armor {armor}"
 
-#: src/components/AnalysisTools.tsx:179
+#: src/components/AnalysisTools.tsx:185
 msgid "姓名"
 msgstr "Names"
 
@@ -395,9 +519,12 @@ msgstr "Names"
 msgid "存在多场对阵，请从回放索引中选择。"
 msgstr "Several matches found. Choose one in the replay index."
 
-#: src/components/AnalysisTools.tsx:151
-#: src/components/AnalysisTools.tsx:151
-#: src/components/ObserverScore.tsx:37
+#: src/components/ObserverScore.tsx:23
+msgid "存活"
+msgstr "Alive"
+
+#: src/components/AnalysisTools.tsx:157
+#: src/components/AnalysisTools.tsx:157
 msgid "存活人数"
 msgstr "Players alive"
 
@@ -413,29 +540,49 @@ msgstr "Install script"
 msgid "安装脚本后可联动播放器"
 msgstr "Install the script to link your player"
 
-#: src/components/ControlDock.tsx:108
+#: src/components/Callout.tsx:37
+msgid "宫殿内部"
+msgstr "Palace Interior"
+
+#: src/components/Callout.tsx:36
+msgid "宫殿小巷"
+msgstr "Palace Alley"
+
+#: src/components/ControlDock.tsx:109
 msgid "对齐此刻"
 msgstr "Align now"
 
-#: src/components/ControlDock.tsx:133
-#: src/components/ControlDock.tsx:161
+#: src/components/ControlDock.tsx:134
+#: src/components/ControlDock.tsx:162
 msgid "导播"
 msgstr "Director"
+
+#: src/components/Callout.tsx:62
+msgid "小屋"
+msgstr "Hut"
+
+#: src/components/Callout.tsx:6
+msgid "小巷"
+msgstr "Alley"
 
 #: src/components/TopBar.tsx:78
 msgid "小窗"
 msgstr "Mini player"
 
-#: src/components/ControlDock.tsx:55
+#: src/components/Callout.tsx:20
+msgid "小道"
+msgstr "Catwalk"
+
 #: src/components/ControlDock.tsx:56
+#: src/components/ControlDock.tsx:57
 msgid "屋顶"
 msgstr "Roofs"
 
-#: src/components/ControlDock.tsx:36
+#: src/components/ControlDock.tsx:37
 msgid "左手"
 msgstr "Left"
 
-#: src/components/ControlDock.tsx:117
+#: src/components/ControlDock.tsx:118
 msgid "已在此浏览器记住录像和偏移"
 msgstr "Video and offset saved in this browser"
 
@@ -444,7 +591,7 @@ msgstr "Video and offset saved in this browser"
 msgid "已联动"
 msgstr "Linked"
 
-#: src/components/ControlDock.tsx:238
+#: src/components/ControlDock.tsx:239
 msgid "已解码至"
 msgstr "Decoded through"
 
@@ -452,18 +599,26 @@ msgstr "Decoded through"
 msgid "已记住"
 msgstr "Saved"
 
-#: src/components/AnalysisTools.tsx:86
-#: src/components/AnalysisTools.tsx:97
-#: src/components/ControlDock.tsx:170
-#: src/components/ObserverScore.tsx:23
-#: src/components/PlayerHud.tsx:61
-#: src/components/Scoreboard.tsx:102
+#: src/components/AnalysisTools.tsx:92
+#: src/components/AnalysisTools.tsx:103
+#: src/components/ControlDock.tsx:171
+#: src/components/ObserverScore.tsx:29
+#: src/components/PlayerHud.tsx:68
+#: src/components/Scoreboard.tsx:106
 msgid "已阵亡"
 msgstr "Dead"
+
+#: src/components/Callout.tsx:22
+msgid "平台"
+msgstr "Deck"
 
 #: src/components/RigMenu.tsx:94
 msgid "应用模型"
 msgstr "Apply model"
+
+#: src/components/Callout.tsx:40
+msgid "废墟"
+msgstr "Ruins"
 
 #: src/components/CutHeight.tsx:18
 msgid "开启剖切"
@@ -477,19 +632,19 @@ msgstr "Follow the target’s floor in Director mode, or show all floors when it
 msgid "开火"
 msgstr "Fire"
 
-#: src/components/PlayerHud.tsx:70
+#: src/components/PlayerHud.tsx:73
 msgid "弹药 {ammo}"
 msgstr "Ammo {ammo}"
 
-#: src/components/ControlDock.tsx:284
+#: src/components/ControlDock.tsx:285
 msgid "当前浏览器或设备不支持 WebXR"
 msgstr "WebXR is unavailable on this browser or device"
 
-#: src/components/AnalysisTools.tsx:91
+#: src/components/AnalysisTools.tsx:97
 msgid "当前缓存中没有匹配项"
 msgstr "No matches in the current buffer"
 
-#: src/components/ReplayEvents.tsx:71
+#: src/components/ReplayEvents.tsx:78
 msgid "当前进度之前暂无事件"
 msgstr "No events yet at this point in the replay."
 
@@ -505,21 +660,29 @@ msgstr "Idle"
 msgid "忘记"
 msgstr "Forget"
 
+#: src/components/Callout.tsx:50
+msgid "恐怖分子出生点"
+msgstr "T Spawn"
+
 #: src/components/CutHeight.tsx:19
 msgid "恢复默认剖切高度"
 msgstr "Reset cut height"
 
-#: src/components/AnalysisTools.tsx:133
+#: src/components/AnalysisTools.tsx:139
 msgid "战术图保存失败"
 msgstr "Could not save the tactical map"
 
-#: src/components/AnalysisTools.tsx:181
+#: src/components/AnalysisTools.tsx:187
 msgid "战术图层"
 msgstr "Tactical layers"
 
-#: src/components/AnalysisTools.tsx:123
+#: src/components/AnalysisTools.tsx:129
 msgid "战术图已复制"
 msgstr "Tactical map copied"
+
+#: src/components/Callout.tsx:25
+msgid "房屋"
+msgstr "House"
 
 #: src/components/TopBar.tsx:84
 msgid "打开信号源与地图设置"
@@ -534,25 +697,26 @@ msgstr "Open part {0}"
 msgid "打开对应录像"
 msgstr "Open matching video"
 
-#: src/components/AnalysisTools.tsx:204
+#: src/components/AnalysisTools.tsx:210
 msgid "打开本地 Demo"
 msgstr "Open local demo"
 
-#: src/components/AnalysisTools.tsx:177
+#: src/components/AnalysisTools.tsx:183
 msgid "投掷物"
 msgstr "Utility"
 
-#: src/components/AnalysisTools.tsx:177
+#: src/components/AnalysisTools.tsx:183
 msgid "投掷物轨迹"
 msgstr "Grenade trajectories"
 
-#: src/components/PlayerHud.tsx:39
-#: src/components/Scoreboard.tsx:96
+#: src/components/PlayerHud.tsx:36
+#: src/components/Scoreboard.tsx:100
 msgid "护甲 {armor}"
 msgstr "Armor {armor}"
 
+#: src/components/Inventory.tsx:29
 #: src/components/PlayerHud.tsx:28
-#: src/components/Scoreboard.tsx:91
+#: src/components/Scoreboard.tsx:95
 msgid "拆弹器"
 msgstr "Defuse kit"
 
@@ -560,7 +724,11 @@ msgstr "Defuse kit"
 msgid "拖动面板，双击复位"
 msgstr "Drag to move, double-click to reset"
 
-#: src/components/ControlDock.tsx:51
+#: src/components/Callout.tsx:8
+msgid "拱门"
+msgstr "Arch"
+
+#: src/components/ControlDock.tsx:52
 msgid "按键"
 msgstr "Inputs"
 
@@ -576,16 +744,16 @@ msgstr "Reloading"
 msgid "搜索回放"
 msgstr "Search replays"
 
-#: src/components/AnalysisTools.tsx:61
-#: src/components/AnalysisTools.tsx:63
+#: src/components/AnalysisTools.tsx:67
+#: src/components/AnalysisTools.tsx:69
 msgid "搜索选手、回合或击杀"
 msgstr "Find players, rounds or kills"
 
-#: src/components/ControlDock.tsx:285
+#: src/components/ControlDock.tsx:286
 msgid "播放"
 msgstr "Play"
 
-#: src/components/ControlDock.tsx:247
+#: src/components/ControlDock.tsx:248
 msgid "播放速度"
 msgstr "Playback speed"
 
@@ -593,7 +761,7 @@ msgstr "Playback speed"
 msgid "放大视频"
 msgstr "Enlarge video"
 
-#: src/components/Radar.tsx:119
+#: src/components/Radar.tsx:143
 msgid "放大雷达"
 msgstr "Expand radar"
 
@@ -619,6 +787,10 @@ msgstr "Douyu live"
 msgid "斗鱼需要油猴桥接"
 msgstr "Douyu requires Watch3D Bridge"
 
+#: src/components/Callout.tsx:57
+msgid "斜坡"
+msgstr "Ramp"
+
 #: src/components/SourcePanel.tsx:94
 msgid "断开 CSTV"
 msgstr "Disconnect CSTV"
@@ -639,7 +811,7 @@ msgstr "Singapore Major B"
 msgid "无法删除已保存的关联"
 msgstr "Could not remove the saved link."
 
-#: src/components/AnalysisTools.tsx:133
+#: src/components/AnalysisTools.tsx:139
 msgid "无法复制，请改用保存战术图"
 msgstr "Could not copy. Try saving the tactical map."
 
@@ -647,8 +819,8 @@ msgstr "Could not copy. Try saving the tactical map."
 msgid "无法读取此文件，请选择 GLB 2.0 模型。"
 msgstr "Unable to read this file. Choose a GLB 2.0 model."
 
-#: src/components/ControlDock.tsx:327
-#: src/components/ControlDock.tsx:327
+#: src/components/ControlDock.tsx:329
+#: src/components/ControlDock.tsx:329
 msgid "时移延迟与对齐"
 msgstr "Delay and sync"
 
@@ -660,16 +832,16 @@ msgstr "Map actions"
 msgid "显示所有楼层"
 msgstr "Show all floors"
 
-#: src/components/ControlDock.tsx:160
+#: src/components/ControlDock.tsx:161
 msgid "智能导播"
 msgstr "Auto director"
 
-#: src/components/ControlDock.tsx:285
+#: src/components/ControlDock.tsx:286
 msgid "暂停"
 msgstr "Pause"
 
-#: src/components/ControlDock.tsx:133
-#: src/components/ControlDock.tsx:142
+#: src/components/ControlDock.tsx:134
+#: src/components/ControlDock.tsx:143
 msgid "更多视角"
 msgstr "More cameras"
 
@@ -689,7 +861,11 @@ msgstr "Unverified demo"
 msgid "未记录按键"
 msgstr "No inputs recorded"
 
-#: src/components/AnalysisTools.tsx:176
+#: src/components/PlayerHud.tsx:56
+msgid "本回合击杀 {roundKills}"
+msgstr "{roundKills} kills this round"
+
+#: src/components/AnalysisTools.tsx:182
 msgid "本回合走位"
 msgstr "Movement this round"
 
@@ -709,13 +885,29 @@ msgstr "Demo stays on your device"
 msgid "极限之地"
 msgstr "eXTREMESLAND"
 
-#: src/components/ControlDock.tsx:49
+#: src/components/ControlDock.tsx:50
 msgid "标签"
 msgstr "Labels"
+
+#: src/components/Callout.tsx:16
+msgid "桥"
+msgstr "Bridge"
+
+#: src/components/Callout.tsx:28
+msgid "梯子"
+msgstr "Ladder"
 
 #: src/components/RigMenu.tsx:45
 msgid "检视"
 msgstr "Inspect"
+
+#: src/components/Callout.tsx:55
+msgid "楼上"
+msgstr "Upstairs"
+
+#: src/components/Callout.tsx:46
+msgid "楼梯"
+msgstr "Stairs"
 
 #: src/components/RigMenu.tsx:42
 msgid "模型中没有可用的蒙皮或骨骼。"
@@ -733,7 +925,7 @@ msgstr "Setting up the 3D map…"
 msgid "正在安放炸弹"
 msgstr "Planting"
 
-#: src/components/ControlDock.tsx:239
+#: src/components/ControlDock.tsx:240
 msgid "正在定位"
 msgstr "Seeking"
 
@@ -745,14 +937,18 @@ msgstr "Defusing"
 msgid "正在解析直播间…"
 msgstr "Looking up the stream…"
 
+#: src/components/Callout.tsx:32
+msgid "正门"
+msgstr "Main"
+
 #: src/components/SourcePanel.tsx:271
 msgid "此场没有已核实的 Demo，可从回放索引手动选择。"
 msgstr "No verified demo for this match. Choose a replay manually."
 
-#: src/components/ControlDock.tsx:314
-#: src/components/ControlDock.tsx:314
-#: src/components/ReplayEvents.tsx:66
-#: src/components/ReplayEvents.tsx:68
+#: src/components/ControlDock.tsx:316
+#: src/components/ControlDock.tsx:316
+#: src/components/ReplayEvents.tsx:73
+#: src/components/ReplayEvents.tsx:75
 msgid "比赛事件"
 msgstr "Match events"
 
@@ -760,15 +956,23 @@ msgstr "Match events"
 msgid "比赛地图"
 msgstr "Match map"
 
-#: src/components/ControlDock.tsx:238
+#: src/components/ControlDock.tsx:239
 msgid "比赛时长"
 msgstr "Match duration"
 
-#: src/components/ControlDock.tsx:138
+#: src/components/Callout.tsx:74
+msgid "水下"
+msgstr "Water"
+
+#: src/components/Callout.tsx:19
+msgid "水道"
+msgstr "Canal"
+
+#: src/components/ControlDock.tsx:139
 msgid "沙盘"
 msgstr "Map"
 
-#: src/components/AnalysisTools.tsx:118
+#: src/components/AnalysisTools.tsx:124
 msgid "沙盘尚未就绪"
 msgstr "The map is still loading"
 
@@ -776,8 +980,8 @@ msgstr "The map is still loading"
 msgid "沙盘数据"
 msgstr "Match data"
 
-#: src/components/ControlDock.tsx:332
-#: src/components/ControlDock.tsx:332
+#: src/components/ControlDock.tsx:334
+#: src/components/ControlDock.tsx:334
 msgid "沙盘显示选项"
 msgstr "Map display options"
 
@@ -793,11 +997,15 @@ msgstr "No replays found. Go back to Sources and paste a video link."
 msgid "油猴桥接已连接"
 msgstr "Bridge connected"
 
+#: src/components/Callout.tsx:75
+msgid "洞穴"
+msgstr "Cave"
+
 #: src/components/SourcePanel.tsx:172
 msgid "浏览器无法保存，请取消记住后重试"
 msgstr "Could not save the link. Uncheck Remember and try again."
 
-#: src/components/ControlDock.tsx:118
+#: src/components/ControlDock.tsx:119
 msgid "浏览器无法保存关联"
 msgstr "Could not save the link."
 
@@ -805,64 +1013,80 @@ msgstr "Could not save the link."
 msgid "浏览器未允许全屏显示"
 msgstr "Your browser blocked fullscreen."
 
-#: src/components/ReplayEvents.tsx:38
+#: src/components/Callout.tsx:13
+msgid "炸弹安放区 A"
+msgstr "Bombsite A"
+
+#: src/components/Callout.tsx:14
+msgid "炸弹安放区 B"
+msgstr "Bombsite B"
+
+#: src/components/ReplayEvents.tsx:45
 msgid "烟雾弹"
 msgstr "Smoke grenade"
 
-#: src/components/ReplayEvents.tsx:39
+#: src/components/ReplayEvents.tsx:46
 msgid "燃烧弹"
 msgstr "Incendiary grenade"
 
-#: src/components/ReplayEvents.tsx:39
+#: src/components/ReplayEvents.tsx:46
 msgid "燃烧瓶"
 msgstr "Molotov"
 
-#: src/components/ReplayEvents.tsx:86
-#: src/components/ReplayEvents.tsx:86
+#: src/components/ReplayEvents.tsx:93
+#: src/components/ReplayEvents.tsx:93
 msgid "爆头"
 msgstr "Headshot"
 
-#: src/components/ControlDock.tsx:106
+#: src/components/Callout.tsx:45
+msgid "狙击点"
+msgstr "Snipers Nest"
+
+#: src/components/ControlDock.tsx:107
 msgid "独立播放"
 msgstr "Independent"
 
-#: src/components/PlayerHud.tsx:43
-#: src/components/Scoreboard.tsx:95
+#: src/components/PlayerHud.tsx:44
+#: src/components/Scoreboard.tsx:99
 msgid "生命值 {health}"
 msgstr "Health {health}"
 
-#: src/components/ControlDock.tsx:69
 #: src/components/ControlDock.tsx:70
+#: src/components/ControlDock.tsx:71
 msgid "画质"
 msgstr "Quality"
 
-#: src/components/ControlDock.tsx:133
-#: src/components/ControlDock.tsx:158
+#: src/components/ControlDock.tsx:134
+#: src/components/ControlDock.tsx:159
 msgid "直播"
 msgstr "Live"
 
-#: src/components/ControlDock.tsx:91
+#: src/components/ControlDock.tsx:92
 msgid "直播时移"
 msgstr "Live delay"
 
-#: src/components/ControlDock.tsx:94
+#: src/components/ControlDock.tsx:95
 msgid "直播时移延迟"
 msgstr "Live stream delay"
 
-#: src/components/ControlDock.tsx:160
+#: src/components/ControlDock.tsx:161
 msgid "真实导播 · {observer}"
 msgstr "Observer · {observer}"
 
-#: src/components/AnalysisTools.tsx:178
-#: src/components/AnalysisTools.tsx:178
+#: src/components/AnalysisTools.tsx:184
+#: src/components/AnalysisTools.tsx:184
 msgid "瞄准线"
 msgstr "Aim lines"
 
-#: src/components/ControlDock.tsx:50
+#: src/components/Callout.tsx:15
+msgid "砖块"
+msgstr "Bricks"
+
+#: src/components/ControlDock.tsx:51
 msgid "视线"
 msgstr "Sightlines"
 
-#: src/components/ControlDock.tsx:134
+#: src/components/ControlDock.tsx:135
 msgid "视角"
 msgstr "Camera"
 
@@ -882,6 +1106,14 @@ msgstr "Video player"
 msgid "视频源"
 msgstr "Video source"
 
+#: src/components/Callout.tsx:76
+msgid "神殿"
+msgstr "Temple"
+
+#: src/components/Callout.tsx:60
+msgid "秘密通道"
+msgstr "Secret"
+
 #: src/components/RigMenu.tsx:120
 msgid "移除模型"
 msgstr "Remove model"
@@ -892,13 +1124,13 @@ msgstr "Remove model"
 msgid "第一人称模型"
 msgstr "Viewmodels"
 
-#: src/components/ControlDock.tsx:136
-#: src/components/ControlDock.tsx:164
+#: src/components/ControlDock.tsx:137
+#: src/components/ControlDock.tsx:165
 msgid "第一视角"
 msgstr "POV"
 
-#: src/components/ControlDock.tsx:62
 #: src/components/ControlDock.tsx:63
+#: src/components/ControlDock.tsx:64
 msgid "第一视角持枪"
 msgstr "Viewmodel"
 
@@ -906,7 +1138,7 @@ msgstr "Viewmodel"
 msgid "等待原站播放"
 msgstr "Waiting for playback"
 
-#: src/components/ControlDock.tsx:110
+#: src/components/ControlDock.tsx:111
 msgid "等待播放器连接，可切到独立播放继续看 Demo。"
 msgstr "Waiting for the player. Turn off sync to keep watching the demo."
 
@@ -922,7 +1154,7 @@ msgstr "Paste a video or stream URL, or BV ID"
 msgid "绑定武器"
 msgstr "Weapon binding"
 
-#: src/components/Radar.tsx:119
+#: src/components/Radar.tsx:143
 msgid "缩小雷达"
 msgstr "Collapse radar"
 
@@ -930,7 +1162,11 @@ msgstr "Collapse radar"
 msgid "联动脚本"
 msgstr "Player bridge"
 
-#: src/components/ControlDock.tsx:42
+#: src/components/Callout.tsx:41
+msgid "脚手架"
+msgstr "Scaffolding"
+
+#: src/components/ControlDock.tsx:43
 #: src/components/FloorPicker.tsx:21
 msgid "自动"
 msgstr "Auto"
@@ -943,17 +1179,22 @@ msgstr "Match demo automatically"
 msgid "自定义 CSTV"
 msgstr "Custom CSTV"
 
-#: src/components/ControlDock.tsx:138
+#: src/components/ControlDock.tsx:139
 msgid "自由"
 msgstr "Free"
 
-#: src/components/ReplayEvents.tsx:77
+#: src/components/ReplayEvents.tsx:84
 msgid "落点"
 msgstr "Landing"
 
-#: src/components/Scoreboard.tsx:73
-#: src/components/Scoreboard.tsx:74
-#: src/components/Scoreboard.tsx:74
+#: src/components/Callout.tsx:47
+msgid "街道"
+msgstr "Street"
+
+#: src/components/Inventory.tsx:15
+#: src/components/Scoreboard.tsx:77
+#: src/components/Scoreboard.tsx:78
+#: src/components/Scoreboard.tsx:78
 msgid "装备"
 msgstr "Equipment"
 
@@ -979,11 +1220,11 @@ msgstr "Decoding {0} textures and geometry…"
 msgid "解除 Demo"
 msgstr "Unlink demo"
 
-#: src/components/Scoreboard.tsx:21
+#: src/components/Scoreboard.tsx:22
 msgid "计分板"
 msgstr "Scoreboard"
 
-#: src/components/ControlDock.tsx:119
+#: src/components/ControlDock.tsx:120
 msgid "记住关联"
 msgstr "Save link"
 
@@ -992,7 +1233,7 @@ msgstr "Save link"
 msgid "语言"
 msgstr "Language"
 
-#: src/components/ReplayEvents.tsx:39
+#: src/components/ReplayEvents.tsx:46
 msgid "诱饵弹"
 msgstr "Decoy"
 
@@ -1000,7 +1241,7 @@ msgstr "Decoy"
 msgid "请使用完整房间号，或安装联动脚本解析短号。"
 msgstr "Use the full room ID or install the bridge to resolve short IDs."
 
-#: src/components/ControlDock.tsx:320
+#: src/components/ControlDock.tsx:322
 msgid "请使用平台播放器的控制栏"
 msgstr "Use the original player controls"
 
@@ -1036,9 +1277,17 @@ msgstr "Choose a .dem file."
 msgid "请选择一个视频文件"
 msgstr "Choose a video file."
 
-#: src/components/AnalysisTools.tsx:176
+#: src/components/Callout.tsx:17
+msgid "警家上层"
+msgstr "CT Side Upper"
+
+#: src/components/AnalysisTools.tsx:182
 msgid "走位"
 msgstr "Movement"
+
+#: src/components/Callout.tsx:56
+msgid "走廊"
+msgstr "Walkway"
 
 #: src/components/SourcePanel.tsx:295
 msgid "跟随比赛"
@@ -1048,9 +1297,13 @@ msgstr "Following match"
 msgid "跟随浏览器"
 msgstr "Use browser language"
 
-#: src/components/ControlDock.tsx:36
+#: src/components/ControlDock.tsx:37
 msgid "跟随选手"
 msgstr "Follow player"
+
+#: src/components/Callout.tsx:61
+msgid "车库"
+msgstr "Garage"
 
 #: src/components/RigMenu.tsx:103
 #: src/components/RigMenu.tsx:104
@@ -1070,7 +1323,7 @@ msgstr "Back to sources"
 msgid "还原视频"
 msgstr "Restore video"
 
-#: src/components/ControlDock.tsx:284
+#: src/components/ControlDock.tsx:285
 msgid "进入 VR"
 msgstr "Enter VR"
 
@@ -1078,15 +1331,19 @@ msgstr "Enter VR"
 msgid "连接"
 msgstr "Connect"
 
+#: src/components/Callout.tsx:21
+msgid "连接处"
+msgstr "Connector"
+
 #: src/components/SourcePanel.tsx:272
 msgid "连接时将读取 Demo 队名与地图。没有唯一匹配时仅播放沙盘。"
 msgstr "We use the teams and map in the demo to find a replay. If there is no unique match, only the 3D map will play."
 
-#: src/components/ControlDock.tsx:284
+#: src/components/ControlDock.tsx:285
 msgid "退出 VR"
 msgstr "Exit VR"
 
-#: src/components/AnalysisTools.tsx:197
+#: src/components/AnalysisTools.tsx:203
 msgid "退出专注模式"
 msgstr "Exit focus mode"
 
@@ -1094,11 +1351,11 @@ msgstr "Exit focus mode"
 msgid "退出全屏"
 msgstr "Exit fullscreen"
 
-#: src/components/AnalysisTools.tsx:90
+#: src/components/AnalysisTools.tsx:96
 msgid "选手和已播放片段"
 msgstr "Players and past events"
 
-#: src/components/AnalysisTools.tsx:179
+#: src/components/AnalysisTools.tsx:185
 msgid "选手姓名"
 msgstr "Player names"
 
@@ -1106,7 +1363,7 @@ msgstr "Player names"
 msgid "选手操作（默认键位）"
 msgstr "Player inputs (default bindings)"
 
-#: src/components/AnalysisTools.tsx:85
+#: src/components/AnalysisTools.tsx:91
 msgid "选手暂离"
 msgstr "Unavailable"
 
@@ -1130,12 +1387,17 @@ msgstr "Choose idle clip"
 msgid "选择视频"
 msgstr "Choose video"
 
+#: src/components/Callout.tsx:64
+#: src/components/Callout.tsx:65
+msgid "通风管道"
+msgstr "Vents"
+
 #: src/components/ReplayPicker.tsx:77
 #: src/components/SourcePanel.tsx:264
 msgid "部分转播"
 msgstr "Partial coverage"
 
-#: src/components/ControlDock.tsx:162
+#: src/components/ControlDock.tsx:163
 msgid "重置视角"
 msgstr "Reset camera"
 
@@ -1143,11 +1405,19 @@ msgstr "Reset camera"
 msgid "重试加载"
 msgstr "Retry"
 
-#: src/components/Scoreboard.tsx:72
+#: src/components/Scoreboard.tsx:76
 msgid "金钱"
 msgstr "Money"
 
-#: src/components/ReplayEvents.tsx:38
+#: src/components/Callout.tsx:63
+msgid "铁门"
+msgstr "Squeaky"
+
+#: src/components/Callout.tsx:35
+msgid "长道外侧"
+msgstr "Outside Long"
+
+#: src/components/ReplayEvents.tsx:45
 msgid "闪光弹"
 msgstr "Flashbang"
 
@@ -1155,7 +1425,11 @@ msgstr "Flashbang"
 msgid "队名、地图、日期、BV 或 Demo ID"
 msgstr "Team, map, date, BV or demo ID"
 
-#: src/components/ReplayEvents.tsx:77
+#: src/components/Callout.tsx:11
+msgid "阳台"
+msgstr "Balcony"
+
+#: src/components/ReplayEvents.tsx:84
 msgid "阵亡视角"
 msgstr "See death"
 
@@ -1163,15 +1437,28 @@ msgstr "See death"
 msgid "降低剖切面"
 msgstr "Lower cut height"
 
-#: src/components/ControlDock.tsx:36
+#: src/components/ControlDock.tsx:37
 msgid "隐藏"
 msgstr "Hide"
 
-#: src/components/ControlDock.tsx:259
+#: src/components/Callout.tsx:72
+#: src/components/Callout.tsx:73
+msgid "隧道"
+msgstr "Tunnel"
+
+#: src/components/Callout.tsx:69
+msgid "隧道上层"
+msgstr "Upper Tunnel"
+
+#: src/components/Callout.tsx:31
+msgid "隧道下层"
+msgstr "Lower Tunnel"
+
+#: src/components/ControlDock.tsx:260
 msgid "静音"
 msgstr "Mute"
 
-#: src/components/ControlDock.tsx:264
+#: src/components/ControlDock.tsx:265
 msgid "音量"
 msgstr "Volume"
 
@@ -1179,11 +1466,19 @@ msgstr "Volume"
 msgid "页内连接 CSTV 需服务器允许跨域访问。"
 msgstr "The CSTV server must allow cross-origin requests for in-page playback."
 
-#: src/components/ControlDock.tsx:45
+#: src/components/Callout.tsx:12
+msgid "香蕉道"
+msgstr "Banana"
+
+#: src/components/ControlDock.tsx:46
 msgid "高"
 msgstr "High"
 
-#: src/components/ReplayEvents.tsx:38
+#: src/components/Callout.tsx:24
+msgid "高台"
+msgstr "Heaven"
+
+#: src/components/ReplayEvents.tsx:45
 msgid "高爆手雷"
 msgstr "HE grenade"
 

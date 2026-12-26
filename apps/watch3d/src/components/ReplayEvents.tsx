@@ -21,18 +21,25 @@ interface Props {
   seek: (seconds: number) => void;
   preset: (preset: CameraPreset) => void;
   history: boolean;
+  killsOnly: boolean;
   close: () => void;
 }
 
-export function ReplayEvents({ timeline, seek, preset, history, close }: Props) {
+export function ReplayEvents({ timeline, seek, preset, history, killsOnly, close }: Props) {
   const { t } = useLingui();
   const events = useReplayEvents(timeline);
   const now = useWatchStore(s => history ? 0 : s.demoTimeline?.currentSec ?? 0);
   const origin = useWatchStore(s => s.demoTimeline?.originSec ?? 0);
   const round = useWatchStore(s => s.currentFrame?.score.roundNumber);
   const viewer = useWatchStore(s => s.povId);
-  const rows = history ? [...events].reverse()
-    : events.slice(-4).filter(event => event.round === round && now - event.time < 6);
+  const rows = history ? [...events].reverse() : [];
+  if (!history) {
+    for (let i = events.length - 1; i >= 0 && rows.length < 4; --i) {
+      const event = events[i];
+      if (event.round !== round || now - event.time >= 6) break;
+      if (!killsOnly || event.kind === 'kill') rows.unshift(event);
+    }
+  }
   if (!history && !rows.length) return null;
   const utilities = {
     smoke: t`烟雾弹`, he: t`高爆手雷`, flash: t`闪光弹`,

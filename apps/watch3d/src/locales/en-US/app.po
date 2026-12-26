@@ -118,7 +118,7 @@ msgstr "The demo map ({map}) does not match this video."
 msgid "Demo 对应 {match}，与当前录像不符。"
 msgstr "This demo is for {match}, a different replay."
 
-#: src/components/ControlDock.tsx:196
+#: src/components/ControlDock.tsx:206
 msgid "Demo 播放进度条"
 msgstr "Demo timeline"
 
@@ -130,7 +130,7 @@ msgstr "ECL Asia-Pacific Finals"
 msgid "Twitch / YouTube / 哔哩哔哩"
 msgstr "Twitch / YouTube / Bilibili"
 
-#: src/components/ControlDock.tsx:48
+#: src/components/ControlDock.tsx:51
 msgid "下穿通道"
 msgstr "Underpasses"
 
@@ -147,15 +147,15 @@ msgstr "No CSTV"
 msgid "专注模式"
 msgstr "Focus mode"
 
-#: src/components/ControlDock.tsx:40
+#: src/components/ControlDock.tsx:43
 msgid "中"
 msgstr "Medium"
 
-#: src/components/ControlDock.tsx:80
+#: src/components/ControlDock.tsx:90
 msgid "事件对齐"
 msgstr "Sync events"
 
-#: src/components/ControlDock.tsx:48
+#: src/components/ControlDock.tsx:51
 msgid "仅在上下通道重叠处切开桥面和上层地板"
 msgstr "Cut through bridges and upper floors only where paths overlap."
 
@@ -168,7 +168,7 @@ msgstr "Map only"
 msgid "仍然关联"
 msgstr "Link anyway"
 
-#: src/components/ControlDock.tsx:40
+#: src/components/ControlDock.tsx:43
 msgid "低"
 msgstr "Low"
 
@@ -177,12 +177,12 @@ msgstr "Low"
 msgid "保存战术图"
 msgstr "Save tactical map"
 
-#: src/components/ControlDock.tsx:38
+#: src/components/ControlDock.tsx:41
 msgid "保留屋顶和地板"
 msgstr "Keep roofs and floors visible"
 
-#: src/components/ControlDock.tsx:121
-#: src/components/ControlDock.tsx:147
+#: src/components/ControlDock.tsx:131
+#: src/components/ControlDock.tsx:157
 msgid "俯视"
 msgstr "Top"
 
@@ -195,11 +195,11 @@ msgstr "All floors"
 msgid "全屏"
 msgstr "Fullscreen"
 
-#: src/components/ControlDock.tsx:38
+#: src/components/ControlDock.tsx:41
 msgid "全景"
 msgstr "Full"
 
-#: src/components/ControlDock.tsx:37
+#: src/components/ControlDock.tsx:40
 msgid "全景保留屋顶，导播时让开目标上方的遮挡，手动选层时剖开屋顶"
 msgstr "Keep roofs in full view, clear obstructions in Director mode and cut away roofs on a selected floor."
 
@@ -234,7 +234,7 @@ msgstr "Close panel"
 msgid "准备加载 {0}..."
 msgstr "Preparing {0}…"
 
-#: src/components/ControlDock.tsx:98
+#: src/components/ControlDock.tsx:108
 msgid "切换到独立播放，将两边暂停在同一事件，再点「对齐此刻」。"
 msgstr "Turn off sync, pause both at the same event, then click Align now."
 
@@ -242,7 +242,7 @@ msgstr "Turn off sync, pause both at the same event, then click Align now."
 msgid "刷新观看页，点击右侧的 Watch3D。"
 msgstr "Refresh the video page and click Watch3D on the right."
 
-#: src/components/ControlDock.tsx:261
+#: src/components/ControlDock.tsx:271
 msgid "前进 {n} 秒"
 msgstr "Skip forward {n} seconds"
 
@@ -254,11 +254,11 @@ msgstr "Cut"
 msgid "剖切高度"
 msgstr "Cut height"
 
-#: src/components/ControlDock.tsx:38
+#: src/components/ControlDock.tsx:41
 msgid "剖开"
 msgstr "Cutaway"
 
-#: src/components/ControlDock.tsx:38
+#: src/components/ControlDock.tsx:41
 msgid "剖开屋顶"
 msgstr "Cut away roofs"
 
@@ -266,7 +266,7 @@ msgstr "Cut away roofs"
 msgid "升高剖切面"
 msgstr "Raise cut height"
 
-#: src/components/ControlDock.tsx:40
+#: src/components/ControlDock.tsx:43
 msgid "原画"
 msgstr "Ultra"
 
@@ -282,15 +282,19 @@ msgstr "Cancel"
 msgid "取消选中"
 msgstr "Clear selection"
 
-#: src/components/ControlDock.tsx:225
+#: src/components/ControlDock.tsx:235
 msgid "取消静音"
 msgstr "Unmute"
 
-#: src/components/ControlDock.tsx:94
+#: src/components/ControlDock.tsx:34
+msgid "右手"
+msgstr "Right"
+
+#: src/components/ControlDock.tsx:104
 msgid "同步中"
 msgstr "Synced"
 
-#: src/components/ControlDock.tsx:261
+#: src/components/ControlDock.tsx:271
 msgid "后退 {n} 秒"
 msgstr "Rewind {n} seconds"
 
@@ -298,7 +302,7 @@ msgstr "Rewind {n} seconds"
 msgid "哔哩哔哩"
 msgstr "Bilibili"
 
-#: src/components/ControlDock.tsx:202
+#: src/components/ControlDock.tsx:212
 msgid "回到实时直播点"
 msgstr "Go live"
 
@@ -390,12 +394,12 @@ msgstr "Install script"
 msgid "安装脚本后可联动播放器"
 msgstr "Install the script to link your player"
 
-#: src/components/ControlDock.tsx:96
+#: src/components/ControlDock.tsx:106
 msgid "对齐此刻"
 msgstr "Align now"
 
-#: src/components/ControlDock.tsx:121
-#: src/components/ControlDock.tsx:149
+#: src/components/ControlDock.tsx:131
+#: src/components/ControlDock.tsx:159
 msgid "导播"
 msgstr "Director"
 
@@ -403,12 +407,16 @@ msgstr "Director"
 msgid "小窗"
 msgstr "Mini player"
 
-#: src/components/ControlDock.tsx:50
-#: src/components/ControlDock.tsx:51
+#: src/components/ControlDock.tsx:53
+#: src/components/ControlDock.tsx:54
 msgid "屋顶"
 msgstr "Roofs"
 
-#: src/components/ControlDock.tsx:105
+#: src/components/ControlDock.tsx:34
+msgid "左手"
+msgstr "Left"
+
+#: src/components/ControlDock.tsx:115
 msgid "已在此浏览器记住录像和偏移"
 msgstr "Video and offset saved in this browser"
 
@@ -417,7 +425,7 @@ msgstr "Video and offset saved in this browser"
 msgid "已联动"
 msgstr "Linked"
 
-#: src/components/ControlDock.tsx:204
+#: src/components/ControlDock.tsx:214
 msgid "已解码至"
 msgstr "Decoded through"
 
@@ -427,7 +435,7 @@ msgstr "Saved"
 
 #: src/components/AnalysisTools.tsx:85
 #: src/components/AnalysisTools.tsx:96
-#: src/components/ControlDock.tsx:156
+#: src/components/ControlDock.tsx:166
 #: src/components/PlayerHud.tsx:35
 msgid "已阵亡"
 msgstr "Dead"
@@ -444,7 +452,7 @@ msgstr "Follow the target’s floor in Director mode, or show all floors when it
 msgid "弹药 {ammo}"
 msgstr "Ammo {ammo}"
 
-#: src/components/ControlDock.tsx:250
+#: src/components/ControlDock.tsx:260
 msgid "当前浏览器或设备不支持 WebXR"
 msgstr "WebXR is unavailable on this browser or device"
 
@@ -517,7 +525,7 @@ msgstr "Defuse kit"
 msgid "拖动面板，双击复位"
 msgstr "Drag to move, double-click to reset"
 
-#: src/components/ControlDock.tsx:46
+#: src/components/ControlDock.tsx:49
 msgid "按键"
 msgstr "Inputs"
 
@@ -530,11 +538,11 @@ msgstr "Search replays"
 msgid "搜索选手、回合或击杀"
 msgstr "Find players, rounds or kills"
 
-#: src/components/ControlDock.tsx:251
+#: src/components/ControlDock.tsx:261
 msgid "播放"
 msgstr "Play"
 
-#: src/components/ControlDock.tsx:213
+#: src/components/ControlDock.tsx:223
 msgid "播放速度"
 msgstr "Playback speed"
 
@@ -584,8 +592,8 @@ msgstr "Could not remove the saved link."
 msgid "无法复制，请改用保存战术图"
 msgstr "Could not copy. Try saving the tactical map."
 
-#: src/components/ControlDock.tsx:293
-#: src/components/ControlDock.tsx:293
+#: src/components/ControlDock.tsx:303
+#: src/components/ControlDock.tsx:303
 msgid "时移延迟与对齐"
 msgstr "Delay and sync"
 
@@ -593,16 +601,16 @@ msgstr "Delay and sync"
 msgid "显示所有楼层"
 msgstr "Show all floors"
 
-#: src/components/ControlDock.tsx:148
+#: src/components/ControlDock.tsx:158
 msgid "智能导播"
 msgstr "Auto director"
 
-#: src/components/ControlDock.tsx:251
+#: src/components/ControlDock.tsx:261
 msgid "暂停"
 msgstr "Pause"
 
-#: src/components/ControlDock.tsx:121
-#: src/components/ControlDock.tsx:130
+#: src/components/ControlDock.tsx:131
+#: src/components/ControlDock.tsx:140
 msgid "更多视角"
 msgstr "More cameras"
 
@@ -642,7 +650,7 @@ msgstr "Demo stays on your device"
 msgid "极限之地"
 msgstr "eXTREMESLAND"
 
-#: src/components/ControlDock.tsx:44
+#: src/components/ControlDock.tsx:47
 msgid "标签"
 msgstr "Labels"
 
@@ -658,7 +666,7 @@ msgstr "Setting up the 3D map…"
 msgid "正在安放炸弹"
 msgstr "Planting"
 
-#: src/components/ControlDock.tsx:205
+#: src/components/ControlDock.tsx:215
 msgid "正在定位"
 msgstr "Seeking"
 
@@ -674,8 +682,8 @@ msgstr "Looking up the stream…"
 msgid "此场没有已核实的 Demo，可从回放索引手动选择。"
 msgstr "No verified demo for this match. Choose a replay manually."
 
-#: src/components/ControlDock.tsx:280
-#: src/components/ControlDock.tsx:280
+#: src/components/ControlDock.tsx:290
+#: src/components/ControlDock.tsx:290
 #: src/components/ReplayEvents.tsx:104
 #: src/components/ReplayEvents.tsx:106
 msgid "比赛事件"
@@ -685,11 +693,11 @@ msgstr "Match events"
 msgid "比赛地图"
 msgstr "Match map"
 
-#: src/components/ControlDock.tsx:204
+#: src/components/ControlDock.tsx:214
 msgid "比赛时长"
 msgstr "Match duration"
 
-#: src/components/ControlDock.tsx:126
+#: src/components/ControlDock.tsx:136
 msgid "沙盘"
 msgstr "Map"
 
@@ -701,8 +709,8 @@ msgstr "The map is still loading"
 msgid "沙盘数据"
 msgstr "Match data"
 
-#: src/components/ControlDock.tsx:298
-#: src/components/ControlDock.tsx:298
+#: src/components/ControlDock.tsx:308
+#: src/components/ControlDock.tsx:308
 msgid "沙盘显示选项"
 msgstr "Map display options"
 
@@ -722,7 +730,7 @@ msgstr "Bridge connected"
 msgid "浏览器无法保存，请取消记住后重试"
 msgstr "Could not save the link. Uncheck Remember and try again."
 
-#: src/components/ControlDock.tsx:106
+#: src/components/ControlDock.tsx:116
 msgid "浏览器无法保存关联"
 msgstr "Could not save the link."
 
@@ -747,7 +755,7 @@ msgstr "Molotov"
 msgid "爆头"
 msgstr "Headshot"
 
-#: src/components/ControlDock.tsx:94
+#: src/components/ControlDock.tsx:104
 msgid "独立播放"
 msgstr "Independent"
 
@@ -755,25 +763,25 @@ msgstr "Independent"
 msgid "生命值 {health}"
 msgstr "Health {health}"
 
-#: src/components/ControlDock.tsx:57
-#: src/components/ControlDock.tsx:58
+#: src/components/ControlDock.tsx:67
+#: src/components/ControlDock.tsx:68
 msgid "画质"
 msgstr "Quality"
 
-#: src/components/ControlDock.tsx:121
-#: src/components/ControlDock.tsx:146
+#: src/components/ControlDock.tsx:131
+#: src/components/ControlDock.tsx:156
 msgid "直播"
 msgstr "Live"
 
-#: src/components/ControlDock.tsx:79
+#: src/components/ControlDock.tsx:89
 msgid "直播时移"
 msgstr "Live delay"
 
-#: src/components/ControlDock.tsx:82
+#: src/components/ControlDock.tsx:92
 msgid "直播时移延迟"
 msgstr "Live stream delay"
 
-#: src/components/ControlDock.tsx:148
+#: src/components/ControlDock.tsx:158
 msgid "真实导播 · {observer}"
 msgstr "Observer · {observer}"
 
@@ -782,11 +790,11 @@ msgstr "Observer · {observer}"
 msgid "瞄准线"
 msgstr "Aim lines"
 
-#: src/components/ControlDock.tsx:45
+#: src/components/ControlDock.tsx:48
 msgid "视线"
 msgstr "Sightlines"
 
-#: src/components/ControlDock.tsx:122
+#: src/components/ControlDock.tsx:132
 msgid "视角"
 msgstr "Camera"
 
@@ -806,16 +814,21 @@ msgstr "Video player"
 msgid "视频源"
 msgstr "Video source"
 
-#: src/components/ControlDock.tsx:124
-#: src/components/ControlDock.tsx:152
+#: src/components/ControlDock.tsx:134
+#: src/components/ControlDock.tsx:162
 msgid "第一视角"
 msgstr "POV"
+
+#: src/components/ControlDock.tsx:60
+#: src/components/ControlDock.tsx:61
+msgid "第一视角持枪"
+msgstr "Viewmodel"
 
 #: src/components/SourcePanel.tsx:87
 msgid "等待原站播放"
 msgstr "Waiting for playback"
 
-#: src/components/ControlDock.tsx:98
+#: src/components/ControlDock.tsx:108
 msgid "等待播放器连接，可切到独立播放继续看 Demo。"
 msgstr "Waiting for the player. Turn off sync to keep watching the demo."
 
@@ -831,7 +844,7 @@ msgstr "Paste a video or stream URL, or BV ID"
 msgid "联动脚本"
 msgstr "Player bridge"
 
-#: src/components/ControlDock.tsx:37
+#: src/components/ControlDock.tsx:40
 #: src/components/FloorPicker.tsx:21
 msgid "自动"
 msgstr "Auto"
@@ -844,7 +857,7 @@ msgstr "Match demo automatically"
 msgid "自定义 CSTV"
 msgstr "Custom CSTV"
 
-#: src/components/ControlDock.tsx:126
+#: src/components/ControlDock.tsx:136
 msgid "自由"
 msgstr "Free"
 
@@ -874,7 +887,7 @@ msgstr "Decoding {0} textures and geometry…"
 msgid "解除 Demo"
 msgstr "Unlink demo"
 
-#: src/components/ControlDock.tsx:107
+#: src/components/ControlDock.tsx:117
 msgid "记住关联"
 msgstr "Save link"
 
@@ -891,7 +904,7 @@ msgstr "Decoy"
 msgid "请使用完整房间号，或安装联动脚本解析短号。"
 msgstr "Use the full room ID or install the bridge to resolve short IDs."
 
-#: src/components/ControlDock.tsx:286
+#: src/components/ControlDock.tsx:296
 msgid "请使用平台播放器的控制栏"
 msgstr "Use the original player controls"
 
@@ -939,7 +952,7 @@ msgstr "Back to sources"
 msgid "还原视频"
 msgstr "Restore video"
 
-#: src/components/ControlDock.tsx:250
+#: src/components/ControlDock.tsx:260
 msgid "进入 VR"
 msgstr "Enter VR"
 
@@ -951,7 +964,7 @@ msgstr "Connect"
 msgid "连接时将读取 Demo 队名与地图。没有唯一匹配时仅播放沙盘。"
 msgstr "We use the teams and map in the demo to find a replay. If there is no unique match, only the 3D map will play."
 
-#: src/components/ControlDock.tsx:250
+#: src/components/ControlDock.tsx:260
 msgid "退出 VR"
 msgstr "Exit VR"
 
@@ -996,7 +1009,7 @@ msgstr "Choose video"
 msgid "部分转播"
 msgstr "Partial coverage"
 
-#: src/components/ControlDock.tsx:150
+#: src/components/ControlDock.tsx:160
 msgid "重置视角"
 msgstr "Reset camera"
 
@@ -1020,11 +1033,15 @@ msgstr "See death"
 msgid "降低剖切面"
 msgstr "Lower cut height"
 
-#: src/components/ControlDock.tsx:225
+#: src/components/ControlDock.tsx:34
+msgid "隐藏"
+msgstr "Hide"
+
+#: src/components/ControlDock.tsx:235
 msgid "静音"
 msgstr "Mute"
 
-#: src/components/ControlDock.tsx:230
+#: src/components/ControlDock.tsx:240
 msgid "音量"
 msgstr "Volume"
 
@@ -1032,7 +1049,7 @@ msgstr "Volume"
 msgid "页内连接 CSTV 需服务器允许跨域访问。"
 msgstr "The CSTV server must allow cross-origin requests for in-page playback."
 
-#: src/components/ControlDock.tsx:40
+#: src/components/ControlDock.tsx:43
 msgid "高"
 msgstr "High"
 

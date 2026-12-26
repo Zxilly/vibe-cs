@@ -29,6 +29,9 @@ function DisplaySettings() {
   const labels = useWatchStore(s => s.showLabels);
   const sightlines = useWatchStore(s => s.showSightlines);
   const inputs = useWatchStore(s => s.showInputs);
+  const weapon = useWatchStore(s => s.weaponView);
+  const setWeapon = useWatchStore(s => s.setWeaponView);
+  const hands = [['right', t`右手`], ['left', t`左手`], ['hidden', t`隐藏`]] as const;
   const lower = useWatchStore(s => s.revealLower);
   const roof = useWatchStore(s => s.roofMode);
   const quality = useWatchStore(s => s.renderQuality);
@@ -51,6 +54,13 @@ function DisplaySettings() {
         <div role="group" aria-label={t`屋顶`} aria-keyshortcuts="C" className="watch-segment">
           {modes.map(([id, label, title]) => (
             <button type="button" key={id} title={title} aria-pressed={roof === id} onClick={() => setRoofMode(id)}>{label}</button>
+          ))}
+        </div>
+      </div>
+      <div className="dock-row">{t`第一视角持枪`}
+        <div role="group" aria-label={t`第一视角持枪`} className="watch-segment">
+          {hands.map(([id, label]) => (
+            <button type="button" key={id} aria-pressed={weapon === id} onClick={() => setWeapon(id)}>{label}</button>
           ))}
         </div>
       </div>

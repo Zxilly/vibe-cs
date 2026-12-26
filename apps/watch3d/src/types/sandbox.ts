@@ -8,6 +8,7 @@ export type TeamSide = 'CT' | 'T';
 
 export type CameraPreset = 'stream' | 'sandbox' | 'free' | 'overhead';
 export type RenderQuality = 'low' | 'medium' | 'high' | 'ultra';
+export type WeaponView = 'right' | 'left' | 'hidden';
 
 export type MapLoadProgress = { mapId: string; mapName: string } & ({
   phase: 'manifest' | 'downloading' | 'decoding' | 'detail';

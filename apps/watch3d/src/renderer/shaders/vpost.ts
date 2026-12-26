@@ -11,7 +11,7 @@ export interface VPostController {
   setLighting(light?: MapLighting): void;
   setColorLut(lut?: Data3DTexture): void;
   setQuality(quality: RenderQuality): boolean;
-  setActorsVisible(visible: boolean): boolean;
+  setActorsVisible(visible: boolean, armed?: boolean): boolean;
   setFlash(duration: number): void;
   dispose(): void;
 }
@@ -60,6 +60,7 @@ export function createCS2VPost(
   sceneColor: any,
   actorColor: any,
   contact?: Node<'float'>,
+  weaponColor?: Node<'vec4'>,
 ): VPostController {
   const uCurve = uniform(new Vector4(0.22, 0.3, 0.1, 0.2));
   const uRamp = uniform(new Vector4(0.01, 0.3, 11.2, 1.0));
@@ -89,7 +90,7 @@ export function createCS2VPost(
     return clamp(num.mul(uRamp.w).div(den), vec3(0), vec3(1));
   });
 
-  const composite = (withBloom: boolean, withActors: boolean) => Fn(() => {
+  const composite = (withBloom: boolean, withActors: boolean, withWeapon = false) => Fn(() => {
     const baseRgb = sceneColor.rgb.toVar();
     if (withBloom && contact) baseRgb.mulAssign(contact);
     if (withActors) {
@@ -102,6 +103,12 @@ export function createCS2VPost(
     if (withBloom) {
       exposed.mulAssign(float(1).sub(uStrengths.w));
       exposed.addAssign(bloomNode.rgb.mul(uStrengths.z.mul(uExposure).add(uStrengths.x)));
+    }
+    // The viewmodel has its own lights and depth buffer but shares the map
+    // tonemap, display LUT and flashbang fade. The pass is premultiplied.
+    if (withWeapon && weaponColor) {
+      exposed.mulAssign(float(1).sub(weaponColor.a));
+      exposed.addAssign(weaponColor.rgb);
     }
     const display = (sRGBTransferOETF(filmic(exposed)) as Node<'vec3'>).toVar();
     if (withBloom) {
@@ -123,11 +130,14 @@ export function createCS2VPost(
   const basic = composite(false, false);
   const lit = composite(true, false);
   const outlined = composite(true, true);
+  const armedBasic = composite(false, false, true);
+  const armedLit = composite(true, false, true);
   let low = false;
   let actors = false;
+  let armed = false;
   let outputNode = lit;
   function syncOutput() {
-    const next = low ? basic : actors ? outlined : lit;
+    const next = armed ? (low ? armedBasic : armedLit) : low ? basic : actors ? outlined : lit;
     if (next === outputNode) return false;
     outputNode = next;
     return true;
@@ -157,8 +167,9 @@ export function createCS2VPost(
       low = quality === 'low';
       return syncOutput();
     },
-    setActorsVisible(visible) {
+    setActorsVisible(visible, weapon = false) {
       actors = visible;
+      armed = weapon;
       return syncOutput();
     },
     dispose() {

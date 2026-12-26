@@ -98,7 +98,7 @@ export function App() {
     scene.setRoofCut(initial.roofMode, initial.revealLower);
     scene.setCutHeight(initial.cutHeight);
     scene.setAnalysis(initial.selectedPlayerId, initial.showTrails, initial.showUtility);
-    scene.setTacticalVisibility({ showLabels: initial.showLabels, showSightlines: initial.showSightlines });
+    scene.setTacticalVisibility(initial);
     controller.setVolume(initial.volume, initial.isMuted);
     controller.setPlaying(initial.isPlaying);
     controller.setVideoDelaySec(initial.videoDelaySec);
@@ -124,8 +124,9 @@ export function App() {
       if (state.roofMode !== prev.roofMode || state.revealLower !== prev.revealLower) {
         scene.setRoofCut(state.roofMode, state.revealLower);
       }
-      if (state.showLabels !== prev.showLabels || state.showSightlines !== prev.showSightlines) {
-        scene.setTacticalVisibility({ showLabels: state.showLabels, showSightlines: state.showSightlines });
+      if (state.showLabels !== prev.showLabels || state.showSightlines !== prev.showSightlines ||
+          state.weaponView !== prev.weaponView) {
+        scene.setTacticalVisibility(state);
       }
       if (state.volume !== prev.volume || state.isMuted !== prev.isMuted) {
         controller.setVolume(state.volume, state.isMuted);

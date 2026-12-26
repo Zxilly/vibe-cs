@@ -75,6 +75,12 @@ try {
   await page.locator('.input-hud').waitFor();
   await button('关闭按键面板').click();
   await button('沙盘显示选项').click();
+  const view = page.getByRole('group', { name: '第一视角持枪' });
+  for (const name of ['左手', '隐藏', '右手']) {
+    const hand = view.getByRole('button', { name, exact: true });
+    await hand.click();
+    assert.equal(await hand.getAttribute('aria-pressed'), 'true');
+  }
   await button('按键').click();
   await page.keyboard.press('Escape');
   await page.locator('.input-hud').waitFor();

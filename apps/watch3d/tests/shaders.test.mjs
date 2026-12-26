@@ -44,7 +44,8 @@ test('VPOST removes inactive render passes and reuses each graph across quality 
   const camera = new PerspectiveCamera();
   const scene = pass(new Scene(), camera);
   const actors = pass(new Scene(), camera);
-  const post = createCS2VPost(scene.getTextureNode(), actors.getTextureNode());
+  const weapon = pass(new Scene(), new PerspectiveCamera());
+  const post = createCS2VPost(scene.getTextureNode(), actors.getTextureNode(), undefined, weapon.getTextureNode());
   const scheduled = () => {
     const material = new NodeMaterial();
     material.fragmentNode = post.outputNode;
@@ -59,12 +60,20 @@ test('VPOST removes inactive render passes and reuses each graph across quality 
   assert.equal(post.setQuality('low'), true);
   assert.equal(post.setActorsVisible(false), false);
   assert.deepEqual(scheduled(), [scene]);
+  assert.equal(post.setActorsVisible(false, true), true);
+  assert.deepEqual(scheduled(), [scene, weapon]);
   assert.equal(post.setQuality('medium'), true);
+  const armed = scheduled();
+  assert.ok(armed.includes(weapon));
+  assert.ok(!armed.includes(actors));
+  assert.equal(armed.length, 3); // Scene, bloom, viewmodel
+  assert.equal(post.setActorsVisible(false), true);
   assert.equal(post.setQuality('high'), false);
   assert.equal(post.outputNode, empty);
   post.dispose();
   scene.dispose();
   actors.dispose();
+  weapon.dispose();
 });
 
 test('VPOST accepts tightly packed RGBA volumes without decoding or flipping display values', () => {

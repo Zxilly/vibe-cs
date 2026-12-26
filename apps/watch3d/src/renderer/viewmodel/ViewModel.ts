@@ -1,0 +1,178 @@
+import {
+  AdditiveBlending, Color, CylinderGeometry, DirectionalLight, Group, HemisphereLight, Mesh,
+  MeshStandardMaterial, PerspectiveCamera, PointLight, Scene, Sprite, SpriteMaterial, Vector3,
+} from 'three';
+import type { FrameTimeline } from '../../cstv/FrameTimeline';
+import type { SandboxFrame, SandboxPlayer } from '../../types/sandbox';
+import type { ActorAssets } from '../Operator';
+import { itemKey } from '../itemKey.ts';
+import { paintedTexture } from '../resources';
+import { ViewHands } from './hands.ts';
+import { sampleMotion, type WeaponMotion } from './motion.ts';
+import { WeaponRig } from './weaponRig.ts';
+
+type Loadout = { right: WeaponRig; left?: WeaponRig };
+
+function place(grip: Group, rig: WeaponRig, m: WeaponMotion, side: number, active: boolean) {
+  const blade = rig.kind === 'knife';
+  const long = rig.kind === 'rifle';
+  grip.position.set(side * (long ? .159 : blade ? .174 : .14), long ? -.201 : -.151,
+    long ? -.314 : blade ? -.378 : -.393);
+  grip.rotation.set(blade ? -.67 : long ? .018 : .047, side * (blade ? .27 : .125), side * (blade ? .23 : -.025));
+  if (active) {
+    grip.position.x += side * m.position.x;
+    grip.position.y += m.position.y;
+    grip.position.z += m.position.z;
+    grip.rotation.x += m.rotation.x;
+    grip.rotation.y += side * m.rotation.y;
+    grip.rotation.z += side * m.rotation.z;
+  }
+}
+
+function muzzleFlash() {
+  return paintedTexture(256, 256, ctx => {
+    ctx.translate(128, 128);
+    ctx.globalCompositeOperation = 'lighter';
+    const flame = ctx.createRadialGradient(0, 0, 0, 0, 0, 124);
+    flame.addColorStop(0, '#ffffff');
+    flame.addColorStop(.24, '#ffdb78c0');
+    flame.addColorStop(.55, '#ff762346');
+    flame.addColorStop(1, '#ff460000');
+    ctx.fillStyle = flame;
+    ctx.globalAlpha = .25;
+    ctx.fillRect(-128, -128, 256, 256);
+    ctx.globalAlpha = 1;
+    for (let i = 0; i < 9; i++) {
+      ctx.rotate(2.4);
+      ctx.save();
+      ctx.scale(.53 + Math.sin(i * 7.6) * .45, .063 + (i % 3) * .039);
+      ctx.fillRect(0, -128, 128, 256);
+      ctx.restore();
+    }
+  });
+}
+
+/** Camera-local pass with independent depth. Pose only depends on the sampled
+ * game frame, including when the template arrives while playback is paused. */
+export class ViewModel {
+  readonly scene = new Scene();
+  readonly camera = new PerspectiveCamera(60, 1, .01, 3);
+  private readonly right = new Group();
+  private readonly left = new Group();
+  private readonly ejection = new Group();
+  private readonly support = new Vector3();
+  private readonly bolt = new Vector3();
+  private readonly cache = new Map<string, Loadout>();
+  private active?: Loadout;
+  private hands?: ViewHands;
+  private readonly flash = new Sprite(new SpriteMaterial({ map: muzzleFlash(),
+    color: new Color(8, 3.4, 1.4), blending: AdditiveBlending, depthWrite: false }));
+  private readonly fireLight = new PointLight(0xffa258, 0, .92);
+  private readonly cases: Mesh[] = [];
+
+  constructor() {
+    const key = new DirectionalLight(0xffefe3, 2.4);
+    key.position.set(-4, 6, 1);
+    const edge = new DirectionalLight(0xadcfff, 1.8);
+    edge.position.set(4, 3, -5);
+    this.scene.add(new HemisphereLight(0xf0f5ff, 0xa28a76, 1.68), key, edge,
+      this.right, this.left, this.flash, this.fireLight);
+    this.left.scale.x = -1;
+    const shell = new CylinderGeometry(.0044, .005, .032, 10);
+    const brass = new MeshStandardMaterial({ color: 0xe1a94f, metalness: .42, roughness: .3 });
+    for (let i = 0; i < 10; i++) {
+      const casing = new Mesh(shell, brass);
+      this.cases.push(casing);
+      this.scene.add(casing);
+    }
+  }
+
+  update(assets: ActorAssets, aspect: number, frame: SandboxFrame, p: SandboxPlayer, timeline?: FrameTimeline) {
+    const key = itemKey(p.activeWeapon, p.weaponDefIndex);
+    let loadout = this.cache.get(key);
+    if (!loadout) {
+      const asset = assets.get(key);
+      if (!asset) return false;
+      const right = new WeaponRig(key, asset.scene);
+      const left = key === 'elite' || key === 'knife_push' ? new WeaponRig(key, asset.scene) : undefined;
+      this.right.add(right.model);
+      if (left) this.left.add(left.model);
+      loadout = { right, left };
+      this.cache.set(key, loadout);
+    }
+    if (this.active !== loadout) {
+      if (this.active) {
+        this.active.right.model.visible = false;
+        if (this.active.left) this.active.left.model.visible = false;
+      }
+      this.active = loadout;
+    }
+    if (!this.hands) {
+      this.hands = new ViewHands();
+      this.scene.add(this.hands.group);
+    }
+    if (aspect !== this.camera.aspect) {
+      this.camera.aspect = aspect;
+      // Preserve the vertical framing on desktop and fit both wrists on phones.
+      this.camera.fov = 360 / Math.PI * Math.atan(Math.max(.57735, .55 / aspect));
+      this.camera.updateProjectionMatrix();
+    }
+    const { right, left } = loadout;
+    const m = sampleMotion(frame, p, timeline);
+    const dualShot = left && m.action === 'fire';
+    place(this.right, right, m, 1, !dualShot || !m.leftFire);
+    right.pose(m, p.silenced ?? true, !dualShot || !m.leftFire);
+    if (left) {
+      place(this.left, left, m, -1, !dualShot || m.leftFire);
+      left.pose(m, true, !dualShot || m.leftFire);
+    }
+    this.bolt.copy(right.boltTarget);
+    this.bolt.z += m.bolt;
+    this.support.copy(right.support).multiplyScalar(1 - m.grip - m.charge)
+      .addScaledVector(right.magazineGrip, m.grip).addScaledVector(this.bolt, m.charge).add(m.support);
+    this.hands.pose(this.right, {
+      team: p.team, kind: right.kind, support: this.support, gripMix: m.grip + m.charge,
+      release: right.kind === 'grenade' ? 1 : m.release, trigger: m.trigger, rightBolt: m.rightBolt,
+      boltTarget: this.bolt, leftGrip: left ? this.left : undefined, leftFire: m.leftFire,
+      rightRelease: m.hideItem ? 1 : right.kind === 'grenade' && m.action === 'fire' ? m.release : 0,
+    });
+    this.effects(right, m, frame, p, timeline);
+    return true;
+  }
+
+  private effects(rig: WeaponRig, m: WeaponMotion, frame: SandboxFrame, p: SandboxPlayer, timeline?: FrameTimeline) {
+    const grip = m.leftFire ? this.left : this.right;
+    this.flash.visible = m.flash > 0;
+    this.fireLight.intensity = m.flash * .23;
+    if (this.flash.visible) {
+      this.flash.position.copy(rig.muzzle);
+      this.flash.position.z -= .036;
+      this.flash.position.applyQuaternion(grip.quaternion).add(grip.position);
+      this.fireLight.position.copy(this.flash.position);
+      this.flash.material.rotation = (p.weaponAction?.startTick ?? 0) * .71;
+      this.flash.scale.setScalar(.05 + .27 * m.flash);
+      this.flash.material.opacity = m.flash;
+    }
+    for (const [i, casing] of this.cases.entries()) {
+      const shot = m.shots[i];
+      casing.visible = !!shot;
+      if (!shot) continue;
+      const { age, seed, left } = shot;
+      // Anchor at ejection, so a shell in flight does not follow a reload.
+      const launch = timeline?.atTime(frame.matchTimeSec - age);
+      const owner = launch?.players.find(v => v.id === p.id);
+      const side = left ? -1 : 1;
+      const variation = Math.sin(seed * 42.13);
+      const wrist = this.ejection;
+      place(wrist, rig, launch && owner ? sampleMotion(launch, owner) : m, side, true);
+      casing.position.copy(rig.port);
+      casing.position.x *= side;
+      casing.position.applyQuaternion(wrist.quaternion).add(wrist.position);
+      casing.position.x += side * age * (1.52 + .29 * variation);
+      casing.position.y += age * (1.24 + .37 * variation - age * 4.905);
+      casing.position.z += age * (.16 + .34 * variation);
+      casing.scale.y = rig.kind === 'pistol' ? .65 : 1.28;
+      casing.rotation.set(1.3 + age * 34, age * 18, variation + age * 29);
+    }
+  }
+}

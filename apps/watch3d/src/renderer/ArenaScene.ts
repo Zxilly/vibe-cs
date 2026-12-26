@@ -8,11 +8,12 @@ import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
 import { createPlinth } from './tabletop';
 import { MAP_WIDTH, sourceDirection } from './coords';
 import type { FrameTimeline } from '../cstv/FrameTimeline';
-import type { CameraPreset, MapLighting, MapLoadProgress, RenderQuality, SandboxFrame } from '../types/sandbox';
+import type { CameraPreset, MapLighting, MapLoadProgress, RenderQuality, SandboxFrame, WeaponView } from '../types/sandbox';
 import { DEFAULT_QUALITY, TRANSLUCENT_LAYER, configureShadow, renderResolution, sceneSamples } from './quality';
 import { roofView, type RoofMode } from './roofMode';
 import { CameraRig } from './CameraRig';
 import { PlayerPov } from './playerPov';
+import { ViewModel } from './viewmodel/ViewModel';
 import { contactVisibility } from './contactVisibility';
 import { DirectorTracker, type DirectorShot } from './DirectorTracker';
 import { WebXRBridge } from './WebXRBridge';
@@ -46,6 +47,9 @@ export class ArenaScene {
   private readonly post: RenderPipeline;
   private readonly scenePass: ReturnType<typeof pass>;
   private readonly actorPass: ReturnType<typeof pass>;
+  private readonly viewModel = new ViewModel();
+  private showWeapon = true;
+  private readonly weaponPass: ReturnType<typeof pass>;
   private readonly actorMask = new MeshBasicNodeMaterial();
   private readonly filtered = new Map<VPostController['outputNode'], ReturnType<typeof fxaa>>();
   private readonly plinth = createPlinth();
@@ -163,10 +167,12 @@ export class ArenaScene {
     const actorPass = this.actorPass = pass(this.tactical.root, this.rig.camera, { samples: 0 });
     actorPass.setLayers(masks);
     actorPass.overrideMaterial = this.actorMask;
+    this.weaponPass = pass(this.viewModel.scene, this.viewModel.camera, { samples: 0 });
     this.vpost = createCS2VPost(
       scenePass.getTextureNode('output'),
       actorPass.getTextureNode('output'),
       contactVisibility(scenePass.getTextureNode('depth'), this.rig.camera, this.sandbox.effects.uWaterScale),
+      this.weaponPass.getTextureNode('output'),
     );
     this.syncPost();
 
@@ -306,6 +312,12 @@ export class ArenaScene {
         if (immersive) {
           renderer.render(scene, this.xr.camera);
           return;
+        }
+        if (this.pov && this.frame) {
+          const viewer = this.frame.players.find(p => p.id === this.pov?.id && p.alive && !p.isScoped);
+          const armed = this.showWeapon && !!viewer && this.sandbox.mapReady &&
+            this.viewModel.update(this.tactical.assets, this.rig.camera.aspect, this.frame, viewer, this.timeline);
+          if (this.vpost.setActorsVisible(false, armed)) this.syncPost();
         }
         this.post.render();
         this.tactical.renderLabels(this.rig.camera, top || this.rig.focusDistance >= MAP_WIDTH * 0.8);
@@ -467,7 +479,9 @@ export class ArenaScene {
     this.key.shadow.needsUpdate = true;
   }
 
-  setTacticalVisibility(opts: { showLabels: boolean; showSightlines: boolean }) {
+  setTacticalVisibility(opts: { showLabels: boolean; showSightlines: boolean; weaponView: WeaponView }) {
+    this.showWeapon = opts.weaponView !== 'hidden';
+    this.viewModel.scene.scale.x = opts.weaponView === 'left' ? -1 : 1;
     this.tactical.setVisibility(opts.showLabels, opts.showSightlines);
   }
 
@@ -485,10 +499,11 @@ export class ArenaScene {
     // Refraction copies the opaque depth buffer. WebGPU cannot copy a
     // multisampled depth texture into a single-sample viewport texture.
     const samples = sceneSamples(this.quality, this.sandbox.effects.hasWater, this.mobile);
-    const { renderTarget, options } = this.scenePass;
-    if (options.samples !== samples) {
-      renderTarget.dispose();
-      renderTarget.samples = options.samples = samples;
+    for (const { renderTarget, options } of [this.scenePass, this.weaponPass]) {
+      if (options.samples !== samples) {
+        renderTarget.dispose();
+        renderTarget.samples = options.samples = samples;
+      }
     }
     const composite = this.vpost.outputNode;
     let output = this.filtered.get(composite);
@@ -529,7 +544,7 @@ export class ArenaScene {
     this.sandbox.effects.pushFrame(slice);
     const viewer = this.pov && slice?.players.find(p => p.id === this.pov?.id && p.alive);
     this.vpost.setFlash(viewer?.flashDuration ?? 0);
-    if (this.vpost.setActorsVisible(!this.pov && !!slice?.players.some(p => p.alive))) this.syncPost();
+    if ((!this.pov || !frame) && this.vpost.setActorsVisible(!!slice?.players.some(p => p.alive))) this.syncPost();
   }
 
   dispose() {
@@ -542,7 +557,7 @@ export class ArenaScene {
     this.rig.dispose();
     this.screen.dispose();
     this.sandbox.dispose();
-    this.tactical.dispose();
+    this.tactical.dispose(this.viewModel.scene);
     disposeTree(this.plinth);
     for (const filter of this.filtered.values()) {
       filter.textureNode.dispose();
@@ -550,6 +565,7 @@ export class ArenaScene {
     }
     this.actorMask.dispose();
     this.actorPass.dispose();
+    this.weaponPass.dispose();
     this.scenePass.dispose();
     this.vpost.dispose();
     this.post.dispose();

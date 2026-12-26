@@ -12,6 +12,7 @@ import {
   type MatchScore,
   type RenderQuality,
   type SandboxFrame,
+  type WeaponView,
 } from '../types/sandbox.ts';
 
 interface DemoTimelineState {
@@ -54,6 +55,7 @@ interface WatchStoreState {
   selectedPlayerId: string | null;
   povId: string | null;
   showInputs: boolean;
+  weaponView: WeaponView;
   playbackRate: number;
   showTrails: boolean;
   showUtility: boolean;
@@ -89,6 +91,7 @@ interface WatchStoreState {
   setPov: (id: string | null) => void;
   togglePov: () => void;
   toggleInputs: () => void;
+  setWeaponView: (view: WeaponView) => void;
   setPlaybackRate: (rate: number) => void;
   toggleTrails: () => void;
   toggleUtility: () => void;
@@ -136,6 +139,7 @@ export const useWatchStore = create<WatchStoreState>((set, get) => ({
   selectedPlayerId: null,
   povId: null,
   showInputs: true,
+  weaponView: 'right',
   playbackRate: 1,
   showTrails: true,
   showUtility: true,
@@ -220,6 +224,7 @@ export const useWatchStore = create<WatchStoreState>((set, get) => ({
     if (player) setPov(player.id);
   },
   toggleInputs: () => set(state => ({ showInputs: !state.showInputs })),
+  setWeaponView: weaponView => set({ weaponView }),
   setPlaybackRate: playbackRate => set({ playbackRate }),
   toggleTrails: () => set(state => ({ showTrails: !state.showTrails })),
   toggleUtility: () => set(state => ({ showUtility: !state.showUtility })),

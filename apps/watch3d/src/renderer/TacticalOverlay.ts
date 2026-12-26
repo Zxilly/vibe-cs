@@ -45,7 +45,7 @@ export class TacticalOverlay {
   private utility = false;
   private readonly tags: Operator['tag'][] = [];
   private readonly projected = new Vector3();
-  private readonly assets = new ActorAssets();
+  readonly assets = new ActorAssets();
   private readonly players = new Pool(this.root, Operator);
   private readonly contacts = new ContactShadows(radialTexture());
   private readonly shadows: ActorShadows;
@@ -247,10 +247,10 @@ export class TacticalOverlay {
     }
   }
 
-  dispose() {
+  dispose(viewModel: Scene) {
     this.pushFrame(null);
     this.labels.remove();
     this.shadows.dispose();
-    disposeTree(this.root, ...this.assets.release());
+    disposeTree(this.root, viewModel, ...this.assets.release());
   }
 }

@@ -38,6 +38,8 @@ export interface Source2Surface {
 }
 
 interface SharedNodes {
+  transmitSun: boolean;
+  reflectionSky?: Node<'vec3'>;
   colorNode: any;
   roughnessNode: any;
   metalnessNode: any;
@@ -155,6 +157,7 @@ type DirectLight = Parameters<PhysicalLightingModel['direct']>[0];
 class Source2Lighting extends PhysicalLightingModel {
   private readonly nodes: SharedNodes;
   private readonly surface: Source2Surface;
+  private sunlight?: Node<'vec3'>;
 
   constructor(nodes: SharedNodes, surface: Source2Surface) {
     super();
@@ -172,9 +175,17 @@ class Source2Lighting extends PhysicalLightingModel {
     const l = input.lightDirection as Node<'vec3'>;
     const nDotL = max(dot(normalView, l), 0);
     // ArenaScene scales the key by pi for Three's Lambert materials.
-    const sun = (input.lightColor as Node<'vec3'>).mul(1 / Math.PI).mul(this.nodes.sunVisibility).mul(nDotL);
+    const incident = (input.lightColor as Node<'vec3'>).mul(1 / Math.PI).mul(this.nodes.sunVisibility);
+    const sun = incident.mul(nDotL);
+    if (this.nodes.reflectionSky) this.sunlight = sun;
     const diffuse = input.reflectedLight.directDiffuse as Node<'vec3'>;
     diffuse.addAssign(sun.mul(diffuseContribution));
+    if (this.nodes.transmitSun) {
+      // As in map_full.wgsl, a thin leaf transmits sunlight through its
+      // geometric back face. The mapped normal still shades the front.
+      const through = max(dot(select(frontFacing, normalViewGeometry.negate(), normalViewGeometry), l), 0);
+      diffuse.addAssign(incident.mul(through).mul(diffuseContribution));
+    }
     if (this.surface.generic && !this.surface.specular[0]) return;
 
     const h = normalize(l.add(positionViewDirection));
@@ -206,6 +217,17 @@ class Source2Lighting extends PhysicalLightingModel {
     if (bakedRgb) {
       const indirect = reflectedLight.indirectDiffuse as Node<'vec3'>;
       indirect.assign(diffuseContribution.mul(bakedRgb));
+      if (this.nodes.reflectionSky && this.sunlight) {
+        // map_full.wgsl normalizes local reflections by the sum of direct
+        // and indirect irradiance. Our environment is sky-only. On upward
+        // faces use the lit/sky ratio to temper blue glare under cover.
+        const incoming = bakedRgb.add(this.sunlight);
+        const scale = min(float(1.75).div(max(length(incoming), 1e-4)), 1);
+        const env = reflectedLight.indirectSpecular as Node<'vec3'>;
+        const skyWeight = clamp(incoming.div(max(this.nodes.reflectionSky, vec3(.001))), 0, 1);
+        const exposure = mix(vec3(1), skyWeight, clamp(normalLocal.z, 0, 1));
+        env.mulAssign(incoming.mul(scale).mul(normalize(bakedRgb.add(.001)).mul(.5).add(1)).mul(exposure));
+      }
     }
     const directSpec = reflectedLight.directSpecular as Node<'vec3'>;
     if (!this.surface.generic || this.surface.specular[0]) directSpec.mulAssign(materialAO);
@@ -326,7 +348,7 @@ function assignToneRows(
   }
 }
 
-type SurfaceFinish = 'plaster' | 'render' | 'flowers' | undefined;
+type SurfaceFinish = 'plaster' | 'render' | 'flowers' | 'masonry' | 'stucco' | 'trim' | undefined;
 
 // The compact scene contains vertex paint but omits the original per-pixel
 // tint masks. Identify the measured material families by scene revision and
@@ -335,6 +357,10 @@ export function infernoFinish(map: string, revision: string,
   slots?: { base?: number; layer?: number; material: number }): SurfaceFinish {
   if (map !== 'de_inferno' || revision !== 'ac9390a2' || !slots) return;
   if (slots.base === 603) return 'flowers';
+  if (slots.base === 66 && slots.material === 36) return 'trim';
+  if (slots.base === 108 && slots.layer === 29 && (slots.material === 89 || slots.material === 90)) return 'stucco';
+  if ((slots.base === 292 && slots.material === 234) || (slots.base === 699 && slots.material === 440)
+    || (slots.base === 95 && slots.material >= 56 && slots.material <= 59)) return 'masonry';
   if (slots.base !== 108 || slots.layer !== 109) return;
   if (slots.material === 80 || slots.material === 81) return 'render';
   if (slots.material >= 74 && slots.material <= 79) return 'plaster';
@@ -370,7 +396,14 @@ function getSharedMapNodes(
   const existing = cache.get(key);
   if (existing) return existing;
 
-  const normalSample: Node<'vec4'> = matTexRef('normalMap', NEUTRAL_NORMAL[opts.normalTexCoord]);
+  // The compact stone normal maps have half the colour tile resolution.
+  // Restore slope contrast before evaluating both the directional lightmap
+  // and the sun. Leave the packed roughness and geometric normals alone.
+  const detail: Node<'vec4'> = matTexRef('normalMap', NEUTRAL_NORMAL[opts.normalTexCoord]);
+  const transmitSun = opts.finish === 'flowers';
+  const stone = opts.finish === 'masonry' || opts.finish === 'stucco' || opts.finish === 'plaster';
+  const boost = opts.finish === 'plaster' ? 1.5 : 2;
+  const normalSample = stone || opts.finish === 'trim' ? vec4(detail.xy.sub(.5).mul(boost).add(.5), detail.zw) : detail;
   const tint = attribute('color', 'vec4');
 
   let composedRgb: any;
@@ -445,20 +478,30 @@ function getSharedMapNodes(
   const outside = diorama.uFloorRange.y.greaterThanEqual(UNBOUNDED_Z);
   if (bakedRgb) {
     const sky = effects.uSkyColor.mul(clamp(normalLocal.z.mul(-0.5).add(0.5), 0, 1));
-    bakedRgb = select(frontFacing, bakedRgb.mul(materialAO), select(outside, sky, vec3(0.16)));
+    // The two sides of a leaf share the same baked sample and sun mask.
+    bakedRgb = transmitSun ? bakedRgb.mul(materialAO) :
+      select(frontFacing, bakedRgb.mul(materialAO), select(outside, sky, vec3(0.16)));
   }
   const smokeVis = getSmokeVisibility(effects);
-  const visibility = select(frontFacing, bakedAlpha, select(outside, float(1), float(0)));
+  const visibility = transmitSun ? bakedAlpha : select(frontFacing, bakedAlpha, select(outside, float(1), float(0)));
   const sunVisibility = clamp(visibility.mul(smokeVis), 0, 1);
   let pigment = tint.rgb;
   if (opts.finish === 'flowers') {
     // The authored red tint is for the petals. Green texels are leaves.
-    const green = smoothstep(-.012, .043, composedRgb.g.sub(composedRgb.r));
-    pigment = mix(tint.rgb.mul(1.55), vec3(1.38, 1.39, .49), green);
-  } else if (opts.finish) {
+    const green = smoothstep(-.006, .036, composedRgb.g.sub(composedRgb.r));
+    pigment = mix(tint.rgb.mul(1.55), vec3(1.33, 1.39, .68), green);
+  } else if (opts.finish === 'trim') {
+    // The pale stone edging is a blended decal. Recover its coverage
+    // without using the alpha channel as the stone cavity mask below.
+    pigment = tint.rgb.mul(1.18);
+    composedAlpha = smoothstep(.15, .85, composedAlpha);
+  } else if (opts.finish === 'stucco') {
+    const warm = clamp(tint.r.sub(tint.b).mul(3.5), 0, 1);
+    pigment = mix(tint.rgb, pow(tint.rgb, vec3(.69)).mul(1.74), warm);
+  } else if (opts.finish === 'plaster' || opts.finish === 'render') {
     // On the walls the lower render and flaked edges expose pale mortar.
-    // Keep neutral instances intact and let the paint field break up at
-    // the seams in the existing AO and roughness maps. A neutral fallback
+    // Let neutral walls weather towards mortar and break up the coloured
+    // paint along seams in the AO and roughness maps. A neutral fallback
     // normal has alpha 1, so use paint alone until detail arrives.
     const warm = clamp(tint.r.sub(tint.b).mul(3.5), 0, 1);
     const mortar = vec3(.88, .79, .71);
@@ -470,10 +513,15 @@ function getSharedMapNodes(
       const crease = select(normalSample.a.lessThan(.999), normalSample.a.sub(.63).mul(4), float(0));
       const chip = smoothstep(.625, .734, wear.add(cavity.add(crease).mul(.62)));
       const binder = pow(tint.rgb, vec3(.55)).mul(1.52);
-      pigment = mix(tint.rgb, mix(binder, mortar.mul(1.55), chip), warm);
+      pigment = mix(mix(tint.rgb, mortar, sqrt(wear)), mix(binder, mortar.mul(1.55), chip), warm);
     }
   }
   let colorNode = composedRgb.mul(pigment);
+  if (stone) {
+    // These opaque tiles also carry cavity detail in their colour alpha.
+    // Limit darkening to the deep seams, preserving the broad AO gradient.
+    colorNode = colorNode.mul(clamp(composedAlpha.mul(1.07), .5, 1));
+  }
   const normalNode = normalMap(normalSample.xyz);
   const raw = materialRoughness.mul(normalSample.a);
   const roughnessNode = surfaceRoughness(clamp(opts.hasGlass ? raw.mul(tint.a) : raw, 0.04, 1), opts.filterNormals);
@@ -504,6 +552,8 @@ function getSharedMapNodes(
   const maskNode = maskShadowNode.and(createSightlineMask(diorama));
   const built: SharedNodes = {
     colorNode, normalNode, roughnessNode, metalnessNode, bakedRgb, sunVisibility, opacityNode, maskNode, maskShadowNode,
+    transmitSun,
+    reflectionSky: stone || opts.finish === 'trim' ? effects.uSkyColor : undefined,
   };
   cache.set(key, built);
   return built;

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
   BufferAttribute, CustomBlending, DirectionalLight, Group, Mesh, MeshStandardMaterial, OneFactor,
@@ -29,6 +30,7 @@ function surfaces() {
 function shader(material) {
   const geometry = new PlaneGeometry();
   geometry.setAttribute('_paint', new BufferAttribute(new Float32Array(16), 4));
+  geometry.setAttribute('_vlight', new BufferAttribute(new Float32Array(16), 4));
   geometry.setAttribute('_layers', new BufferAttribute(new Float32Array(16), 4));
   geometry.setAttribute('color', new BufferAttribute(new Float32Array(16).fill(1), 4));
   const renderer = new WebGPURenderer({ canvas: { width: 128, height: 128 } });
@@ -41,6 +43,30 @@ function shader(material) {
   builder.lightsNode = lights([new DirectionalLight()]);
   return builder.build();
 }
+
+test('finish selection matches shipped Inferno materials and leaves all other maps alone', () => {
+  const assets = new URL('../public/', import.meta.url);
+  const read = path => JSON.parse(readFileSync(new URL(path, assets)));
+  for (const { id, sceneRevision, glbUrl } of read('maps/manifest.json').maps) {
+    const selected = {};
+    for (const [material, m] of read(glbUrl.slice(1)).materials.entries()) {
+      const base = m.pbrMetallicRoughness.baseColorTexture?.index;
+      const finish = infernoFinish(id, sceneRevision, { material, base, layer: m.extras.layer });
+      if (!finish) continue;
+      (selected[finish] ??= []).push(material);
+      if (finish === 'flowers') assert.equal(m.alphaMode, 'MASK');
+      else if (finish === 'trim') assert.equal(m.alphaMode, 'BLEND');
+      else {
+        assert.equal(m.alphaMode, 'OPAQUE');
+        assert.equal(m.extras.metalAlpha, false);
+      }
+    }
+    assert.deepEqual(selected, id === 'de_inferno' ? {
+      trim: [36], masonry: [56, 57, 58, 59, 234, 440], plaster: [74, 75, 76, 77, 78, 79],
+      render: [80, 81], stucco: [89, 90], flowers: [401],
+    } : {}, id);
+  }
+});
 
 test('Inferno plaster, exposed mortar and petals only use the measured texture families', () => {
   const wall = { base: 108, layer: 109, material: 75 };
@@ -57,7 +83,7 @@ test('Inferno plaster, exposed mortar and petals only use the measured texture f
   const effects = new MapEffects();
   const make = kind => createSource2MapMaterial(
     new MeshStandardMaterial({ map: new Texture() }),
-    { mode: 'paint', layer: 0, third: null, tones: [], alpha: 'Opaque', specular: [false, false] },
+    { mode: 'paint', layer: 0, third: null, tones: [], vertexLight: true, alpha: 'Opaque', specular: [false, false] },
     [new Texture()], new Group(), { sunShadow: { min_roughness: .04 } }, cut, effects, 0, 0, kind,
   );
   const ordinary = make(undefined);
@@ -66,7 +92,17 @@ test('Inferno plaster, exposed mortar and petals only use the measured texture f
   assert.notEqual(painted.colorNode, make('render').colorNode);
   const fragment = shader(painted).fragmentShader;
   assert.match(fragment, /smoothstep\( 0\.625/);
-  assert.equal(fragment.match(/textureSample\(/g).length, shader(ordinary).fragmentShader.match(/textureSample\(/g).length);
+  const plain = shader(ordinary).fragmentShader;
+  assert.doesNotMatch(plain, /indirectSpecular = .*1\.75/);
+  const taps = plain.match(/textureSample\(/g).length;
+  for (const kind of ['plaster', 'masonry', 'trim', 'stucco']) {
+    const code = shader(make(kind)).fragmentShader;
+    assert.match(code, /indirectSpecular = .*1\.75.*normalLocal\.z/);
+    assert.equal(code.match(/textureSample\(/g).length, taps);
+  }
+  const flowers = shader(make('flowers')).fragmentShader;
+  assert.equal(flowers.match(/directDiffuse = \( directDiffuse \+/g).length, 2);
+  assert.equal(flowers.match(/textureSample\(/g).length, taps);
 });
 
 test('Source 2 filters normal-map highlights with a single roughness assignment and no extra samples', () => {
